@@ -1,10 +1,12 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import { RunPanel } from "./RunPanel";
-import type { BetKind, FormationBound, Options, Preferences, Preset } from "./types";
+import type { BetKind, FormationBound, Options, PlayersIndex, Preferences, Preset } from "./types";
+import { PlayerSearch } from "../players/PlayerSearch";
+import type { Player } from "../players/search";
 import "./preferences.css";
 
-const NO_OPTIONS: Options = { gameweek: null, positions: [], players: [] };
+const NO_OPTIONS: Options = { gameweek: null, positions: [] };
 
 function numberOrNull(value: string): number | null {
   return value.trim() === "" ? null : Number(value);
@@ -16,6 +18,8 @@ export function PreferencesPage({ pollMs = 2000 }: { pollMs?: number }) {
   const [prefs, setPrefs] = useState<Preferences | null>(null);
   const [presets, setPresets] = useState<Preset[]>([]);
   const [options, setOptions] = useState<Options>(NO_OPTIONS);
+  const [players, setPlayers] = useState<Player[]>([]);
+  const [snapshotTime, setSnapshotTime] = useState<string | null>(null);
   const [status, setStatus] = useState<Status>({ kind: "idle" });
   const [loadError, setLoadError] = useState<string | null>(null);
 
@@ -29,12 +33,13 @@ export function PreferencesPage({ pollMs = 2000 }: { pollMs?: number }) {
     api<Options>("/preferences/options")
       .then(setOptions)
       .catch(() => setOptions(NO_OPTIONS));
+    api<PlayersIndex>("/players").then((index) => { setPlayers(index.players); setSnapshotTime(index.snapshot_time); }).catch(() => setPlayers([]));
   }, []);
 
   const playerLabel = useMemo(() => {
-    const byId = new Map(options.players.map((p) => [p.id, `${p.name} (${p.team})`]));
+    const byId = new Map(players.map((p) => [p.id, `${p.web_name} (${p.club_code})`]));
     return (id: number) => byId.get(id) ?? `player ${id}`;
-  }, [options.players]);
+  }, [players]);
 
   if (loadError) return <p role="alert">Could not load preferences: {loadError}</p>;
   if (!prefs) return <p>Loading preferences…</p>;
@@ -101,7 +106,8 @@ export function PreferencesPage({ pollMs = 2000 }: { pollMs?: number }) {
           </div>
         </fieldset>
 
-        <ConvictionBets prefs={prefs} options={options} label={playerLabel} update={update} />
+        <ConvictionBets prefs={prefs} options={options} players={players} label={playerLabel} update={update} />
+        {snapshotTime && <p className="hint">Prices as of {new Date(snapshotTime).toLocaleString()}</p>}
         <Formation prefs={prefs} options={options} update={update} />
 
         <fieldset>
@@ -183,20 +189,20 @@ interface SectionProps {
   update: (patch: Partial<Preferences>) => void;
 }
 
-function ConvictionBets({ prefs, options, update, label }: SectionProps & { label: (id: number) => string }) {
-  const [player, setPlayer] = useState("");
+function ConvictionBets({ prefs, options, players, update, label }: SectionProps & { players: Player[]; label: (id: number) => string }) {
+  const [playerId, setPlayerId] = useState<number | null>(null);
   const [kind, setKind] = useState<BetKind>("lock");
   const [until, setUntil] = useState("");
   const taken = new Set(prefs.conviction_bets.map((b) => b.player_id));
-  const choices = options.players.filter((p) => !taken.has(p.id));
-  const chosen = choices.find((p) => `${p.name} (${p.team})` === player);
+  const choices = players.filter((p) => !taken.has(p.id));
+  const chosen = choices.find((p) => p.id === playerId);
 
   const add = () => {
     if (!chosen) return;
     update({
       conviction_bets: [...prefs.conviction_bets, { player_id: chosen.id, kind, until_gw: numberOrNull(until) }],
     });
-    setPlayer("");
+    setPlayerId(null);
     setUntil("");
   };
 
@@ -225,20 +231,7 @@ function ConvictionBets({ prefs, options, update, label }: SectionProps & { labe
         </ul>
       )}
       <div className="row">
-        <label>
-          Player
-          <input
-            list="prefs-players"
-            value={player}
-            placeholder={options.players.length ? "Start typing a name" : "Fetch a Snapshot first"}
-            onChange={(e) => setPlayer(e.target.value)}
-          />
-        </label>
-        <datalist id="prefs-players">
-          {choices.map((p) => (
-            <option key={p.id} value={`${p.name} (${p.team})`} />
-          ))}
-        </datalist>
+        <PlayerSearch label="Player" players={choices} selectedId={playerId} onSelect={(p) => setPlayerId(p.id)} placeholder={players.length ? "Start typing a name" : "Fetch a Snapshot first"} />
         <label>
           Bet
           <select value={kind} onChange={(e) => setKind(e.target.value as BetKind)}>

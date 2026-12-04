@@ -77,6 +77,11 @@ def preference_options(request: Request) -> dict[str, Any]:
     return _svc(request).options()
 
 
+@workflow_router.get("/players")
+def players_index(request: Request) -> dict[str, Any]:
+    return _svc(request).players_index()
+
+
 @workflow_router.post("/runs", status_code=202)
 def start_run(request: Request) -> dict[str, str]:
     try:

@@ -85,9 +85,25 @@ def test_options_list_positions_and_players_from_the_snapshot(client: TestClient
 
     assert body["gameweek"] == 14
     assert [p["id"] for p in body["positions"]] == [1, 2, 3, 4]
-    p14 = next(p for p in body["players"] if p["id"] == 14)
-    assert (p14["name"], p14["position"]) == ("Kaoson", 3)
-    assert isinstance(p14["team"], str) and p14["team"]
+    assert "players" not in body
+
+
+def test_players_index_has_snapshot_grounded_details_and_image_fallback_paths(
+    client: TestClient,
+) -> None:
+    body = client.get("/api/players").json()
+
+    assert body["gameweek"] == 14
+    assert body["snapshot_time"]
+    player = next(p for p in body["players"] if p["id"] == 14)
+    assert player["web_name"] == "Kaoson"
+    assert player["full_name"]
+    assert player["club_name"]
+    assert player["club_code"]
+    assert player["position"] == "Midfielder"
+    assert player["price"] > 0
+    assert "availability" in player
+    assert player["photo_url"] is None or player["photo_url"].startswith("/assets/players/")
 
 
 def test_a_run_on_demand_returns_the_explained_plan(tmp_path: Path) -> None:
@@ -196,7 +212,7 @@ def test_the_app_serves_the_workflow_routes(tmp_path: Path) -> None:
 
     assert client.get("/api/preferences").status_code == 200
     assert client.get("/api/runs/latest").status_code == 404
-    assert client.get("/api/preferences/options").json()["players"] == []
+    assert client.get("/api/preferences/options").json() == {"gameweek": None, "positions": []}
 
 
 def test_the_app_finishes_a_run_cut_off_by_a_restart(tmp_path: Path) -> None:

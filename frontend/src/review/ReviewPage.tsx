@@ -11,6 +11,7 @@ import type { Player as SearchPlayer } from "../players/search";
 import type { PlayersIndex, Run } from "../preferences/types";
 import type { Options } from "../preferences/types";
 import { RunPanel } from "../preferences/RunPanel";
+import { ImageWarmupStatus } from "../ui/ImageWarmupStatus";
 import { CollapsibleSection } from "../ui/CollapsibleSection";
 import "./review.css";
 
@@ -152,6 +153,7 @@ export function ReviewPage() {
         <button type="button" className="button-quiet" aria-current="step">2 <span>Plan</span></button>
         <button type="button" className="button-quiet" onClick={() => setApproving(true)} disabled={approvalDisabled} aria-describedby={approvalDisabled ? "approval-run-reason" : undefined}>3 <span>Approve</span></button>
       </nav>
+      <ImageWarmupStatus />
       <RunPanel pollMs={2000} playerLabel={(id) => players.find((p) => p.id === id)?.web_name ?? `player ${id}`} positions={options.positions} onRunStart={() => { cachedReview = null; setLatestRunState("checking"); }} onComplete={load} showExplanation={false} runButtonVariant="secondary" planGameweek={review.gameweek} />
       {playersSnapshotTime && <p className="muted">Prices as of {new Date(playersSnapshotTime).toLocaleString()}</p>}
       {error && <p role="alert">{error}</p>}

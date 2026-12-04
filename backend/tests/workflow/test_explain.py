@@ -14,10 +14,17 @@ PLAN = make_plan(SNAP, team())
 
 
 def test_a_grounded_explanation_is_used() -> None:
-    explanation, notice = explain_plan(PLAN, SNAP, router_factory([reply(GOOD_EXPLANATION)])())
+    grounding_checks = []
+    explanation, notice = explain_plan(
+        PLAN,
+        SNAP,
+        router_factory([reply(GOOD_EXPLANATION)])(),
+        on_grounding_check=lambda: grounding_checks.append(True),
+    )
 
     assert explanation == {**GOOD_EXPLANATION, "source": "llm"}
     assert notice is None
+    assert grounding_checks == [True]
 
 
 def test_numbers_from_the_plan_facts_are_allowed() -> None:
@@ -46,3 +53,9 @@ def test_a_failing_backend_gives_the_plain_summary() -> None:
 
     assert explanation["source"] == "deterministic"
     assert notice is not None
+
+
+def test_deterministic_fallback_still_reports_the_grounding_stage() -> None:
+    grounding_checks = []
+    explain_plan(PLAN, SNAP, None, on_grounding_check=lambda: grounding_checks.append(True))
+    assert grounding_checks == [True]

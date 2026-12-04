@@ -49,6 +49,8 @@ class Run:
     outcome: dict[str, Any] | None = None
     finished_at: str | None = None
     elapsed_s: float | None = None
+    progress: dict[str, Any] = field(default_factory=dict)
+    chip_report: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         doc = asdict(self)

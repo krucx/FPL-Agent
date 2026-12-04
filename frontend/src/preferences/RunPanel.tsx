@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, api } from "../api";
 import { CollapsibleSection } from "../ui/CollapsibleSection";
+import { ProgressIndicator } from "../ui/ProgressIndicator";
 import type { Position, Run, SolverRules } from "./types";
 
 interface Props {
@@ -53,7 +54,7 @@ export function RunPanel({ pollMs, playerLabel, positions, onComplete, onRunStar
     try {
       const { run_id } = await api<{ run_id: string }>("/runs", { method: "POST" });
       onRunStart?.();
-      setRun(null);
+      setRun({ run_id, status: "running", started_at: new Date().toISOString(), gameweek: null, plan: null, rules: null, explanation: null, notices: [], lessons_applied: [], failure: null, llm_calls: 0, finished_at: null, elapsed_s: null, progress: { stage: "fetch data", context: "Getting the latest FPL data and your team.", percent: 0, state: "running" } });
       follow(run_id);
     } catch (e) {
       setError((e as Error).message);
@@ -66,7 +67,7 @@ export function RunPanel({ pollMs, playerLabel, positions, onComplete, onRunStar
       <div className="run-head">
         <h2 id="run-heading">Recommendation run</h2>
         <button type="button" className={`button-${runButtonVariant}`} onClick={() => void start()} disabled={running}>
-          {running ? "Running…" : "Run now"}
+          {running ? "Running…" : run?.status === "failed" ? "Retry run" : "Run now"}
         </button>
       </div>
       {error && (
@@ -75,13 +76,15 @@ export function RunPanel({ pollMs, playerLabel, positions, onComplete, onRunStar
         </p>
       )}
       {!run && !error && <p className="hint">No run yet. Save your preferences, then run.</p>}
+      {running && run.progress && <ProgressIndicator progress={run.progress} />}
       {run?.status === "done" && run.gameweek === planGameweek && (
         <p className="hint">This Plan was produced by a Run at <time dateTime={run.started_at}>{formatRunTime(run.started_at)}</time>.</p>
       )}
       {run?.status === "done" && planGameweek !== undefined && run.gameweek !== planGameweek && (
         <p className="hint">The latest Run was for Gameweek {run.gameweek ?? "unknown"}. Run again for Gameweek {planGameweek} before approving this Plan.</p>
-      )}
+       )}
       {run?.failure && <div role="alert" className="failure"><strong>The run failed at the {run.failure.stage} step.</strong><p>{run.failure.message}</p><p>{run.failure.manual_fallback.text} <a href={run.failure.manual_fallback.url} target="_blank" rel="noreferrer">Open FPL transfers</a></p></div>}
+      {run?.status === "done" && <a className="button-secondary" href="/">Open the proposed Plan</a>}
       {run && <CollapsibleSection id="run-panel-details" title="Run details" defaultOpen={false}>
         <RunDetails run={run} playerLabel={playerLabel} positions={positions} showExplanation={showExplanation} />
       </CollapsibleSection>}

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
 import { CollapsibleSection } from "../ui/CollapsibleSection";
+import { ProgressIndicator, type ProgressInfo } from "../ui/ProgressIndicator";
 import { LoadError } from "../ui/LoadError";
 import "./retro.css";
 
@@ -17,16 +18,35 @@ export function RetrospectivePage() {
   const [lessons, setLessons] = useState<Lesson[]>([]);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
+  const [jobId, setJobId] = useState<string | null>(null);
+  const [jobProgress, setJobProgress] = useState<ProgressInfo | null>(null);
   const load = () => { setLoading(true); void api<{ retrospectives: Review[]; lessons: Lesson[]; auto_error: string | null }>("/retrospectives").then((x) => { setReviews(x.retrospectives); setLessons(x.lessons); setError(x.auto_error ?? ""); }).catch((e: Error) => setError(e.message)).finally(() => setLoading(false)); };
   useEffect(() => { void load(); }, []);
+  useEffect(() => {
+    if (!jobId) return;
+    let timer: number;
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const job = await api<{ status: string; progress: ProgressInfo; error?: string }>(`/retrospective-jobs/${jobId}`);
+        if (cancelled) return;
+        setJobProgress(job.progress);
+        if (job.status === "done") { setJobId(null); setLoading(true); await load(); }
+        else if (job.status === "failed") { setError(job.error ?? "Retrospective failed."); setJobId(null); }
+        else timer = window.setTimeout(poll, 1000);
+      } catch (e) { if (!cancelled) { setError((e as Error).message); setJobId(null); } }
+    };
+    void poll();
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [jobId]);
   async function runLatest() {
     setError("");
     try {
       const options = await api<{ gameweek: number | null }>("/preferences/options");
       if (options.gameweek === null) throw new Error("Fetch a Snapshot first.");
-      await api(`/retrospectives/${Math.max(1, options.gameweek - 1)}`, { method: "POST" });
-      setLoading(true);
-      await load();
+      const job = await api<{ job_id: string }>(`/retrospectives/${Math.max(1, options.gameweek - 1)}`, { method: "POST" });
+      setJobProgress({ stage: "fetch results", context: "Getting the final scores and your decisions.", percent: 0, state: "running" });
+      setJobId(job.job_id);
     } catch (e) { setError((e as Error).message); }
   }
   async function toggle(lesson: Lesson) {
@@ -38,9 +58,10 @@ export function RetrospectivePage() {
   return <section className="retro-page" aria-labelledby="retrospective-title">
     <header className="retro-heading">
       <div><p className="eyebrow">LEARN FROM THE SEASON</p><h1 id="retrospective-title">Retrospective</h1><p>See how each Gameweek compared with the projection and Plan.</p></div>
-      <button className="button-secondary retro-run" onClick={() => void runLatest()}>Run latest finished Gameweek</button>
+      <button className="button-secondary retro-run" disabled={Boolean(jobId)} onClick={() => void runLatest()}>{jobId ? "Retrospective running…" : "Run latest finished Gameweek"}</button>
     </header>
     {error && <LoadError message={error} onRetry={load} label="Retrospective is unavailable" />}
+    {jobProgress && <ProgressIndicator progress={jobProgress} />}
     <CollapsibleSection id="retro-season-trend" title="Season trend" summary={`${reviews.length} Gameweeks`}>
       {loading ? <p role="status">Loading retrospective…</p> : reviews.length === 0 ? <p className="retro-empty">No finished Gameweeks to review yet.</p> : <div className="retro-table-wrap" role="region" aria-label="Season trend table" tabIndex={0}><table className="retro-table"><caption className="sr-only">Season points compared with projection</caption><thead><tr><th scope="col">Gameweek</th><th scope="col">Projected</th><th scope="col">Actual</th><th scope="col">Difference</th></tr></thead><tbody>{reviews.map((x) => <tr key={x.gameweek}><th scope="row">GW {x.gameweek}</th><td>{x.projected_points ?? "—"}</td><td>{x.actual_points}</td><td className={x.projection_delta !== null && x.projection_delta >= 0 ? "delta-positive" : ""}>{x.projection_delta === null ? "—" : `${x.projection_delta > 0 ? "+" : ""}${x.projection_delta}`}</td></tr>)}</tbody></table></div>}
     </CollapsibleSection>

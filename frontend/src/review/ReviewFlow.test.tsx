@@ -56,6 +56,24 @@ test("returns from navigation using the in-memory Plan and revalidates in the ba
   second.unmount();
 });
 
+test("This Gameweek keeps Run now secondary while it is running", async () => {
+  routes["GET /api/runs/latest"] = () => ({ status: 404, json: { detail: "no Run yet" } });
+  routes["POST /api/runs"] = () => ({ status: 202, json: { run_id: "progress-run" } });
+  routes["GET /api/runs/progress-run"] = () => ({ json: {
+    run_id: "progress-run", status: "running", started_at: "2026-12-04T12:00:00Z", gameweek: 14,
+    plan: null, rules: null, explanation: null, notices: [], lessons_applied: [], failure: null,
+    llm_calls: 0, finished_at: null, elapsed_s: null,
+    progress: { stage: "project", context: "Working out expected points.", percent: 20, state: "running" },
+  } });
+  const user = userEvent.setup();
+  render(<ReviewPage />);
+  const runButton = await screen.findByRole("button", { name: "Run now" });
+  expect(runButton.className).toContain("button-secondary");
+  await user.click(runButton);
+  const runningButton = await screen.findByRole("button", { name: "Running…" });
+  expect(runningButton.className).toContain("button-secondary");
+});
+
 test("an edit made during background revalidation stays on screen", async () => {
   let finishRevalidation: ((value: Response) => void) | undefined;
   routes["POST /api/review/revalidate"] = () => ({ json: { stale: false, reasons: [] } });

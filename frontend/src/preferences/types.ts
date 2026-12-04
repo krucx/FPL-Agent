@@ -80,4 +80,5 @@ export interface Run {
   llm_calls: number;
   finished_at: string | null;
   elapsed_s: number | null;
+  progress?: { stage: string; context: string; percent: number; state: "running" | "complete" | "failed" };
 }

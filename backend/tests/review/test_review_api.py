@@ -52,6 +52,8 @@ def recommend_chip(monkeypatch, name):
         gameweek=GW,
         reason="test recommendation",
         value=1.0,
+        window_start=GW,
+        window_stop=GW,
     )
     report = ChipReport((), (advice,), advice, ())
     monkeypatch.setattr("fpl_agent.review.service.advise", lambda *_args, **_kwargs: report)

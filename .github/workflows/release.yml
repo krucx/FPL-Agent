@@ -1,11 +1,13 @@
 name: Release
 
-# Push a `v*` tag to publish. workflow_dispatch is a dry run: it runs the checks and builds
+# Push a `v*` tag to publish. workflow_dispatch and PRs touching this file are dry runs: it runs the checks and builds
 # and uploads the artifacts to the run, but creates no GitHub Release.
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+  pull_request:
+    paths: [.github/workflows/release.yml]
 
 permissions:
   contents: read

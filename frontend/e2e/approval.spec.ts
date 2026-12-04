@@ -8,7 +8,7 @@ test("run, review, and dry-run approve a grounded Recommendation", async ({ page
   await expect(page.getByRole("heading", { name: "Why this Plan" })).toBeVisible();
   await expect(page.getByText("Keep the squad as it is and roll the free transfer.")).toBeVisible();
 
-  await page.getByRole("link", { name: "Review" }).click();
+  await page.getByRole("link", { name: "This Gameweek" }).click();
   await expect(page.getByRole("heading", { name: /Gameweek 14 review/ })).toBeVisible();
 
   const plan = page.getByRole("region", { name: "Proposed Plan" });

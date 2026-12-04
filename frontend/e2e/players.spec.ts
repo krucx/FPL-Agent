@@ -2,13 +2,14 @@ import { expect, test } from "@playwright/test";
 import { expectNoSeriousA11yIssues } from "./accessibility";
 
 test("PlayerSearch works from the keyboard, passes axe, and captures U2 screens", async ({ page }) => {
-  await page.goto("/preferences");
+  await page.goto("/settings/bets");
+  await page.getByRole("button", { name: "Add a player" }).click();
   const search = page.getByRole("combobox", { name: "Player" });
   await search.fill("P99");
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Enter");
   await page.getByRole("button", { name: "Add bet" }).click();
-  await expect(page.getByText(/Lock P99/)).toBeVisible();
+  await expect(page.getByText("P99", { exact: true })).toBeVisible();
   await expectNoSeriousA11yIssues(page);
 
   for (const theme of ["light", "dark"] as const) {

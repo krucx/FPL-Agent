@@ -9,6 +9,10 @@ After the owner re-copied the token into Keychain item `fpl-agent` / `fpl-oidc-r
 
 Recommendation for T10 (#12): do not build it on this evidence. v1 ships the manual checklist as its apply (ADR 0003). Reopen only if someone finds a working token source (for example capturing the token request the FPL web app itself sends, to see what the real refresh token and client look like), then rerun `read_team` and, with the owner's OK, the single no-op picks re-post.
 
+## Retry with token from .env (also FAIL)
+
+The owner pasted a different, longer token (945 chars, 3 dot-separated parts) as `FPL_OIDC_REFRESH_TOKEN` in `.env`; `DotenvFallbackStore` reads it once, then moves the rotated token to the Keychain and removes the line. PingOne again returned `400 invalid_grant: Failed to decode refresh token`. Still unexplained: a possible cause is that the token was issued to a different OIDC client than the id hard-coded here (the web app's localStorage key is `oidc.user:<authority>:<client_id>`, so its key name shows the real client id and is not secret). Nothing was written to FPL.
+
 ## Evidence so far (no credentials used)
 - Scripted email/password login is not the method any more: FPL signs in through PingOne OIDC at `account.premierleague.com/as`.
 - Usable method: refresh-token grant with the web app's public client id, token copied once from the owner's logged-in browser (`oidc.user:*` in localStorage), kept in the Keychain. It rotates on every exchange, so the code stores the new one before using the access token.

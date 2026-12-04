@@ -1,10 +1,11 @@
 import { useState } from "react";
 import type { Player, Plan } from "./types";
-import { money, pts, signed } from "./format";
+import { signed } from "./format";
 import { Pitch } from "./Pitch";
 import { PlayerSearch } from "../players/PlayerSearch";
 import type { Player as SearchPlayer } from "../players/search";
 import { CollapsibleSection } from "../ui/CollapsibleSection";
+import { PlanSummary } from "./PlanSummary";
 
 export interface EditBody {
   swap?: { out: number; in: number };
@@ -39,44 +40,13 @@ export function PlanDiff({
   const spendable = (plan.bank_after + (selectedOut?.price ?? 0)) / 10;
   const unaffordable = (player: SearchPlayer) => player.price > spendable;
   const overBank = (player: SearchPlayer) => unaffordable(player) ? `£${(player.price - spendable).toFixed(1)}m over your bank` : undefined;
-  const transferSummary = `${plan.transfers.length} transfer${plan.transfers.length === 1 ? "" : "s"}, ${plan.hit_cost === 0 ? "no hit" : `−${plan.hit_cost} point hit`}`;
+  const firstTransfer = plan.transfers[0];
+  const transferSummary = firstTransfer
+    ? `${firstTransfer.out.name} → ${firstTransfer.in.name}, ${plan.hit_cost === 0 ? "no hit" : `−${plan.hit_cost} point hit`}, ${signed(plan.net_gain)} pts`
+    : `No transfers, ${plan.hit_cost === 0 ? "no hit" : `−${plan.hit_cost} point hit`}, ${signed(plan.net_gain)} pts`;
   return (
     <CollapsibleSection id="proposed-plan" title={`Proposed Plan for GW${plan.gameweek}`} regionLabel="Proposed Plan" summary={transferSummary}>
-      <ul className="transfers">
-        {plan.transfers.length === 0 && <li>No transfers; the free transfer is banked.</li>}
-        {plan.transfers.map((t) => (
-          <li key={t.in.id}>
-            <span className="out">
-              {t.out.name} out ({money(t.out.price)})
-            </span>{" "}
-            →{" "}
-            <span className="in">
-              {t.in.name} in ({money(t.in.price)})
-            </span>{" "}
-            <span className="muted">{signed(t.points_diff)} over {plan.horizon} GWs</span>
-          </li>
-        ))}
-      </ul>
-      <dl className="facts">
-        <dt>Bank after</dt>
-        <dd>{money(plan.bank_after)}</dd>
-        <dt>Hit cost</dt>
-        <dd>{plan.hit_cost === 0 ? "No hit" : `−${plan.hit_cost} points`}</dd>
-        <dt>Captain</dt>
-        <dd>{plan.captain.name}</dd>
-        <dt>Vice-captain</dt>
-        <dd>{plan.vice_captain.name}</dd>
-        <dt>Projected points</dt>
-        <dd>
-          {pts(plan.projected_points)} vs {pts(plan.keep_points)} keeping the current team (
-          {signed(plan.net_gain)} {plan.hit_cost > 0 ? "after the hit" : "net"})
-        </dd>
-      </dl>
-      <div className="plan-summary" role="group" aria-label="Current Plan summary">
-        <strong>Current Plan summary</strong>
-        <p>{plan.transfers.length ? plan.transfers.map((t) => `${t.out.name} out, ${t.in.name} in`).join("; ") : "No transfers are proposed."}</p>
-        <p>Projected points: {pts(plan.projected_points)} vs {pts(plan.keep_points)} keeping the current team ({signed(plan.net_gain)} {plan.hit_cost > 0 ? "net after the hit" : "net"}).</p>
-      </div>
+      <PlanSummary plan={plan} players={players} />
       <Pitch
         label="Proposed team"
         xi={plan.xi}
@@ -85,8 +55,7 @@ export function PlanDiff({
         vice={plan.vice_captain.id}
         players={players}
       />
-      <details className="edit">
-        <summary>Edit this Plan</summary>
+      <CollapsibleSection id="edit-proposed-plan" title="Edit this Plan" defaultOpen={false}>
         <PlayerSearch label="Captain" players={plan.xi.map(toSearch)} selectedId={plan.captain.id} mineIds={plan.xi.map((p) => p.id)} allow={() => !busy} onSelect={(p) => onEdit({ captain: p.id })} />
         <PlayerSearch label="Vice-captain" players={plan.xi.map(toSearch)} selectedId={plan.vice_captain.id} mineIds={plan.xi.map((p) => p.id)} allow={() => !busy} onSelect={(p) => onEdit({ vice_captain: p.id })} />
         <fieldset>
@@ -101,7 +70,7 @@ export function PlanDiff({
             Re-optimise with this swap
           </button>
         </fieldset>
-      </details>
+      </CollapsibleSection>
     </CollapsibleSection>
   );
 }

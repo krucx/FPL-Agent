@@ -58,10 +58,11 @@ test("fixture grid highlights doubles and blanks", async () => {
 test("plan diff shows transfers, bank, hit, captains and the comparison", async () => {
   render(<ReviewPage />);
   const plan = await screen.findByRole("region", { name: "Proposed Plan" });
-  expect(within(plan).getByText(/Saka out \(£10\.0m\)/)).toBeTruthy();
-  expect(within(plan).getByText(/Palmer in \(£10\.5m\)/)).toBeTruthy();
+  expect(within(plan).getByRole("group", { name: /Transfer: out Saka, in Palmer/ })).toBeTruthy();
+  expect(within(plan).getByRole("group", { name: /Out: Saka/ })).toBeTruthy();
+  expect(within(plan).getByRole("group", { name: /In: Palmer/ })).toBeTruthy();
   expect(within(plan).getByText("No hit")).toBeTruthy();
-  expect(plan.textContent).toContain("61.3 vs 57.8 keeping the current team (+3.5 net)");
+  expect(within(plan).getByRole("group", { name: "Plan summary" }).textContent).toContain("61.3 vs 57.8 · +3.5 net");
   expect(plan.textContent).not.toContain("after the hit");
 });
 
@@ -82,9 +83,9 @@ test("a previous Run explanation is hidden when it may describe a different Plan
   render(<ReviewPage />);
   await screen.findByRole("region", { name: "Proposed Plan" });
   expect(screen.queryByText("Keep the squad as it is and roll the free transfer.")).toBeNull();
-  const summary = screen.getByRole("group", { name: "Current Plan summary" });
-  expect(within(summary).getByText(/Saka out, Palmer in/)).toBeTruthy();
-  expect(summary.textContent).toContain("Projected points: 61.3 vs 57.8 keeping the current team (+3.5 net)");
+  const summary = screen.getByRole("group", { name: "Plan summary" });
+  expect(within(summary).getByRole("group", { name: /Transfer: out Saka, in Palmer/ })).toBeTruthy();
+  expect(summary.textContent).toContain("61.3 vs 57.8 · +3.5 net");
 });
 
 test("approve opens warnings and a validity check, then shows the manual checklist", async () => {
@@ -154,8 +155,7 @@ test("changing the captain re-optimises through the backend and shows the new pl
   await user.type(screen.getByLabelText("Captain"), "Palmer");
   await user.click(await screen.findByRole("option", { name: /Palmer/ }));
   await waitFor(() => expect(calls.find((c) => c.path.endsWith("/edit"))?.body).toEqual({ captain: 9 }));
-  const facts = await screen.findByText("Captain", { selector: "dt" });
-  expect(facts.nextElementSibling?.textContent).toBe("Palmer");
+  expect(await screen.findByRole("group", { name: /Captain: Palmer/ })).toBeTruthy();
 });
 
 test("vice-captain search is restricted to the starting XI", async () => {

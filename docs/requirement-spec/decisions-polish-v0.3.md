@@ -2,7 +2,7 @@
 
 - **Date:** 2026-12-05
 - **Applies to:** the product after UI polish rounds 1 and 2 ([v0.1](decisions-ui-polish-v0.1.md), [v0.2](decisions-ui-polish-v0.2.md)). Where this file differs from them, this file wins. Terms are in [../GLOSSARY.md](../GLOSSARY.md).
-- **How this was agreed:** the owner wrote the list and left it to the Product Owner to ticket it. *Assumption* marks a Product Owner default the owner can overrule. The Docker Compose stack is held back until the owner answers one architecture question (see C10).
+- **How this was agreed:** the owner wrote the list and left it to the Product Owner to ticket it. *Assumption* marks a Product Owner default the owner can overrule. The Docker question was answered by the owner on 2026-12-05 (C10).
 
 ## Confirmed requirements (from the owner)
 
@@ -34,7 +34,7 @@
 | C7 | Progress | *Assumption.* The backend reports real stages and a percentage for each long job (the Run: fetch data, project, optimise, chips, explain, grounding check); the screen shows a bar, the percentage, the stage name and a short line of context per stage. No fake progress: percentages come from stage weights, never from timers. Other waits (re-checks, retrospective, image warm-up) use the same component. |
 | C8 | Photos | Root cause first: why some players, mainly outside the XI and bench, are still without a photo, and what the initial load waits on. Warm-up never blocks the first paint, prioritises players on screen, and reuses everything already in the data folder (a cache hit never touches the network). Players added later are fetched on arrival. |
 | C9 | UI/UX review | A worker runs the app and audits every screen against the decision docs, accessibility and the owner's feedback, and reports ranked, ticket-sized suggestions (no code). The Product Owner reviews the report with the owner and turns approved items into tickets. |
-| C10 | Docker Compose | **Held for the owner's decision:** whether the whole app runs in containers (Keychain credentials and macOS notifications do not work inside a container) or only the telemetry stack does. Langfuse already has a compose file in `infra/langfuse`. Telemetry today is traces only; metrics are new. |
+| C10 | Docker Compose | **Owner decision, 2026-12-05: the whole app runs in containers.** One Compose stack: backend (with the scheduler), frontend, and telemetry (OpenTelemetry Collector, Prometheus, Grafana, Langfuse). Containers cannot reach the macOS Keychain or macOS notifications, so: FPL credentials come from a secret file outside the repo mounted into the backend container (never in the image, repo, logs or traces); notifications go through a small host-side helper that the backend hands a message to; the data folder (database, Snapshots, image cache) is a mounted volume so photos and state survive rebuilds. Bind to localhost only; dry-run stays the default. Traces keep going to Langfuse; metrics are new (Run duration and stages, LLM calls, tokens and cost, grounding failures, cache hit rates) with no player data or prompt text in them. The change to credential storage and notifications gets an ADR. |
 | C11 | Prompts | Each prompt becomes a file with a version and its model parameters, kept apart from code, with a loader that records the prompt version on every trace and eval result. A new version is a new file; an old one is never edited. The eval runner selects prompts by name and version. |
 | C12 | Evals | CI stays deterministic: schema, grounding, preference adherence, chip and plan maths, source checks. A local-only mode adds an LLM judge, using a different model from the generator where one is configured. Three questions are tested: are the prompts right (rubric scores per prompt version), are the inputs right (the Snapshot fields a claim cites exist and are fresh), and is the alpha real (the agent's Plan against the owner's actual choice and against simple baselines such as keep the team and follow the template, in points, with captain, hit and chip effects separated). |
 | C13 | Running evals | *Assumption.* First run: every completed Gameweek of the current season, current prompts, with the per-session call cap and the total cost printed before and after. The result is a written report with the numbers, committed under `docs/`. No prompt is changed in this round. |
@@ -54,7 +54,7 @@
 | S7 | Prompts as versioned files | none |
 | S8 | Eval suite: deterministic in CI, LLM judge locally | none |
 | S9 | Run the evals and write the report | S8 |
-| S10 | Docker Compose stack with metrics and traces | owner's decision C10 |
+| S10 | Whole app in Docker Compose with metrics and traces | none |
 | S11 | Workflow walkthrough docs | S7, S10 |
 
 S1, S2, S3, S4, S6, S7 and S8 run in parallel. S5 follows S4; S1, S2 and S5 all touch the Plan screen, so they merge one at a time.

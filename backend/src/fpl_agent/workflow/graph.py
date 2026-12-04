@@ -11,10 +11,11 @@ from __future__ import annotations
 
 import json
 import operator
+import os
 import sqlite3
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -23,7 +24,7 @@ from typing import Annotated, Any, TypedDict
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
-from opentelemetry import trace
+from opentelemetry import metrics, trace
 from opentelemetry.trace import Tracer
 
 from fpl_agent.fpl_client import FplApiError, FplClient
@@ -126,6 +127,7 @@ class RecommendationWorkflow:
         interrupt_before: tuple[str, ...] = (),
         tracer: Tracer | None = None,
         prompt_version: str | None = None,
+        prompt_versions: Mapping[str, str] | None = None,
         review_swipes: bool = False,
         swipe_cutoff_hours: float = 4.0,
     ) -> None:
@@ -136,6 +138,7 @@ class RecommendationWorkflow:
         self._budget, self._reserve, self._now = time_budget_s, llm_reserve_s, now
         self._tracer = tracer or trace.get_tracer("fpl_agent.workflow")
         self._prompt_version = prompt_version
+        self._prompt_versions = dict(prompt_versions) if prompt_versions is not None else None
         self._swipe_cutoff_hours = swipe_cutoff_hours
         self._review_swipes = review_swipes
         self._routers: dict[str, Router] = {}
@@ -174,6 +177,14 @@ class RecommendationWorkflow:
             span.set_attribute("run.llm_calls", result.llm_calls)
             if result.elapsed_s is not None:
                 span.set_attribute("run.duration_s", result.elapsed_s)
+                if os.getenv("FPL_METRICS_ENABLED") == "1":
+                    meter = metrics.get_meter("fpl_agent.runs")
+                    meter.create_histogram("fpl_run_duration_seconds").record(result.elapsed_s)
+                    meter.create_counter("fpl_run_total").add(1, {"status": result.status})
+                    meter.create_counter("fpl_run_llm_calls_total").add(result.llm_calls)
+                    meter.create_counter("fpl_grounding_failures_total").add(
+                        int((result.metrics or {}).get("grounding_rejections", 0))
+                    )
             self.store.save_run(result)
             return result
 
@@ -445,7 +456,11 @@ class RecommendationWorkflow:
             snap,
             router,
             last_good=self.store.load_last_good(),
-            **({"prompt_version": self._prompt_version} if self._prompt_version else {}),
+            **(
+                {"prompt_version": self._prompt_version_for("interpret")}
+                if self._prompt_version_for("interpret")
+                else {}
+            ),
         )
         if result.output is not None:
             last = LastGood(result.output, prefs.strategy, s["started_at"], snap.gameweek)
@@ -505,7 +520,12 @@ class RecommendationWorkflow:
         )
         notice = None
         if self._review_swipes:
-            cards, notice = reason_cards(cards, self._snap(s), router)
+            cards, notice = reason_cards(
+                cards,
+                self._snap(s),
+                router,
+                prompt_version=self._prompt_version_for("shortlist-reasons"),
+            )
         return {
             "shortlist": cards,
             "waiting_for_swipes": True,
@@ -544,7 +564,11 @@ class RecommendationWorkflow:
             plan,
             self._snap(s),
             router,
-            **({"prompt_version": self._prompt_version} if self._prompt_version else {}),
+            **(
+                {"prompt_version": self._prompt_version_for("explain")}
+                if self._prompt_version_for("explain")
+                else {}
+            ),
         )
         latency, rejections = _router_metrics(router, record_before)
         return {
@@ -578,6 +602,17 @@ class RecommendationWorkflow:
             self._routers[run_id] = self._router_factory()
         return self._routers[run_id]
 
+    def _prompt_version_for(self, name: str) -> str | None:
+        if self._prompt_versions is not None:
+            return self._prompt_versions.get(name)
+        if (
+            self._prompt_version
+            and "-" in self._prompt_version
+            and not self._prompt_version.startswith(f"{name}-")
+        ):
+            return None
+        return self._prompt_version
+
 
 def _calls(router: Router | None) -> int:
     return len(router.records) if router else 0
@@ -607,9 +642,14 @@ def _guarded(stage: str, fn: Callable[[State], State], tracer: Tracer) -> Callab
     def node(state: State) -> State:
         with tracer.start_as_current_span(f"workflow.node.{stage}") as span:
             span.set_attribute("run.id", state.get("run_id", ""))
+            stage_started = time.monotonic()
             try:
                 result = fn(state)
                 span.set_attribute("node.status", "ok")
+                if os.getenv("FPL_METRICS_ENABLED") == "1":
+                    metrics.get_meter("fpl_agent.workflow").create_histogram(
+                        "fpl_workflow_stage_duration_seconds"
+                    ).record(time.monotonic() - stage_started, {"stage": stage})
                 return result
             except _Failure as e:
                 message, failure_type = str(e), type(e).__name__
@@ -618,6 +658,13 @@ def _guarded(stage: str, fn: Callable[[State], State], tracer: Tracer) -> Callab
                 failure_type = type(e).__name__
             span.set_attribute("node.status", "failed")
             span.set_attribute("node.failure", failure_type)
+            if os.getenv("FPL_METRICS_ENABLED") == "1":
+                metrics.get_meter("fpl_agent.workflow").create_histogram(
+                    "fpl_workflow_stage_duration_seconds"
+                ).record(time.monotonic() - stage_started, {"stage": stage})
+                metrics.get_meter("fpl_agent.workflow").create_counter(
+                    "fpl_workflow_stage_failures_total"
+                ).add(1, {"stage": stage})
             return {"failure": failure_state(stage, message)}
 
     return node

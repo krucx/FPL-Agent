@@ -14,28 +14,48 @@ import { RunPanel } from "../preferences/RunPanel";
 import { CollapsibleSection } from "../ui/CollapsibleSection";
 import "./review.css";
 
+let cachedReview: Review | null = null;
+let cachedPlayers: SearchPlayer[] = [];
+let cachedPlayersSnapshotTime: string | null = null;
+let cachedOptions: Options = { gameweek: null, positions: [] };
+export function clearReviewMemoryCache() { cachedReview = null; cachedPlayers = []; cachedPlayersSnapshotTime = null; cachedOptions = { gameweek: null, positions: [] }; }
+
 export function ReviewPage() {
-  const [review, setReview] = useState<Review | null>(null);
-  const [players, setPlayers] = useState<SearchPlayer[]>([]);
-  const [playersSnapshotTime, setPlayersSnapshotTime] = useState<string | null>(null);
-  const [plan, setPlan] = useState<Plan | null>(null);
+  const [review, setReview] = useState<Review | null>(cachedReview);
+  const [players, setPlayers] = useState<SearchPlayer[]>(cachedPlayers);
+  const [playersSnapshotTime, setPlayersSnapshotTime] = useState<string | null>(cachedPlayersSnapshotTime);
+  const [plan, setPlan] = useState<Plan | null>(cachedReview?.plan ?? null);
   const [error, setError] = useState<string | null>(null);
+  const [staleReasons, setStaleReasons] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [undoAvailable, setUndoAvailable] = useState(false);
   const [approving, setApproving] = useState(false);
-  const [options, setOptions] = useState<Options>({ gameweek: null, positions: [] });
+  const [options, setOptions] = useState<Options>(cachedOptions);
   const [latestRun, setLatestRun] = useState<{ approved?: boolean; status?: string } | null>(null);
 
   const load = useCallback(() => {
-    setError(null);
-    api<Review>("/review")
-      .then((r) => {
-        setReview(r);
-        setPlan(r.plan);
-      })
-      .catch((e: Error) => setError(e.message));
-    api<PlayersIndex>("/players").then((index) => { setPlayers(index.players); setPlayersSnapshotTime(index.snapshot_time); }).catch(() => setPlayers([]));
-    api<Options>("/preferences/options").then(setOptions).catch(() => undefined);
+    if (cachedReview) {
+      setReview(cachedReview);
+      setPlan(cachedReview.plan);
+      setError(null);
+      api<{ stale: boolean; reasons: string[] }>("/review/revalidate", { method: "POST" })
+        .then((result) => setStaleReasons(result.stale ? result.reasons : []))
+        .catch(() => undefined);
+    } else {
+      setError(null);
+      api<Review>("/review")
+        .then((r) => {
+          cachedReview = r;
+          setReview(r);
+          setPlan(r.plan);
+          api<{ stale: boolean; reasons: string[] }>("/review/revalidate", { method: "POST" })
+            .then((result) => setStaleReasons(result.stale ? result.reasons : []))
+            .catch(() => undefined);
+        })
+        .catch((e: Error) => setError(e.message));
+    }
+    api<PlayersIndex>("/players").then((index) => { cachedPlayers = index.players; cachedPlayersSnapshotTime = index.snapshot_time; setPlayers(index.players); setPlayersSnapshotTime(index.snapshot_time); }).catch(() => setPlayers(cachedPlayers));
+    api<Options>("/preferences/options").then((value) => { cachedOptions = value; setOptions(value); }).catch(() => undefined);
     api<{ approved?: boolean; status?: string }>("/runs/latest").then(setLatestRun).catch(() => setLatestRun(null));
   }, []);
   useEffect(load, [load]);
@@ -50,7 +70,9 @@ export function ReviewPage() {
     setBusy(true);
     setError(null);
     try {
-      setPlan(await api<Plan>(`/plans/${plan.id}/edit`, { method: "POST", body }));
+      const updated = await api<Plan>(`/plans/${plan.id}/edit`, { method: "POST", body });
+      setPlan(updated);
+      if (cachedReview) cachedReview = { ...cachedReview, plan: updated };
       setUndoAvailable(!("reset" in body) && !("undo" in body));
     } catch (e) {
       setError((e as Error).message);
@@ -78,6 +100,7 @@ export function ReviewPage() {
         chip={review.chips.recommended}
         dryRun={review.dry_run}
         transfersWriteVerified={review.transfers_write_verified}
+        onApproved={() => { cachedReview = null; }}
         onUpdatedPlan={(updated) => {
           setPlan(updated);
           setApproving(false);
@@ -96,9 +119,10 @@ export function ReviewPage() {
         <button type="button" className="button-quiet" aria-current="step">2 <span>Plan</span></button>
         <button type="button" className="button-quiet" onClick={() => setApproving(true)}>3 <span>Approve</span></button>
       </nav>
-      <RunPanel pollMs={2000} playerLabel={(id) => players.find((p) => p.id === id)?.web_name ?? `player ${id}`} positions={options.positions} onComplete={load} showExplanation={false} runButtonVariant="secondary" />
+      <RunPanel pollMs={2000} playerLabel={(id) => players.find((p) => p.id === id)?.web_name ?? `player ${id}`} positions={options.positions} onRunStart={() => { cachedReview = null; }} onComplete={load} showExplanation={false} runButtonVariant="secondary" />
       {playersSnapshotTime && <p className="muted">Prices as of {new Date(playersSnapshotTime).toLocaleString()}</p>}
       {error && <p role="alert">{error}</p>}
+      {staleReasons.length > 0 && <p className="warnings" role="status">The Snapshot changed while this Plan was open. Review it before approval. {staleReasons.join(" ")}</p>}
       <TeamComparison current={review.current_team} proposed={plan} players={players} busy={busy} onEdit={edit} />
       <FixturesSection grid={review.fixture_grid} players={players} />
       <PlanDiff plan={plan} players={players} busy={busy} onEdit={edit} />

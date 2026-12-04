@@ -1,6 +1,7 @@
 """The review flow through the HTTP API: open, check, edit, approve. No FPL write anywhere."""
 
 import json
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -180,6 +181,7 @@ def test_check_fails_when_a_target_price_rises(tmp_path):
     ]
     write_data(tmp_path, risen)
     r = client.post(f"/api/plans/{plan_id}/check").json()
+
     assert r["valid"] is False and any("P99" in x and "price" in x for x in r["reasons"])
     assert r["plan_changed"] is True
     assert r["replacement"]["id"] != plan_id
@@ -249,6 +251,7 @@ def test_check_fails_when_a_player_in_the_plan_is_flagged(tmp_path):
     ]
     write_data(tmp_path, hurt)
     r = client.post(f"/api/plans/{plan_id}/check").json()
+
     assert r["valid"] is False and any("P99" in x for x in r["reasons"])
 
 
@@ -388,8 +391,10 @@ def test_end_to_end_approval_flow(client, tmp_path):
     first = open_review(client)["plan"]
     other = next(p for p in first["xi"] if p["id"] != first["captain"]["id"])
     edited = client.post(f"/api/plans/{first['id']}/edit", json={"captain": other["id"]}).json()
+
     assert client.post(f"/api/plans/{edited['id']}/check").json()["valid"] is True
     out = client.post(f"/api/plans/{edited['id']}/approve").json()
+
     assert any(other["name"] in s["text"] for s in out["checklist"]["steps"])
     log = json.loads((tmp_path / "approvals.jsonl").read_text().splitlines()[0])
     assert log["captain"] == other["id"]
@@ -449,6 +454,7 @@ def test_manual_undo_restores_plan_before_last_edit(client):
     plan = open_review(client)["plan"]
     cap = plan["xi"][0]["id"]
     changed = client.post(f"/api/plans/{plan['id']}/edit", json={"captain": cap}).json()
+
     undone = client.post(f"/api/plans/{changed['id']}/edit", json={"undo": True})
     assert undone.status_code == 200
     assert undone.json()["id"] == plan["id"]
@@ -459,6 +465,7 @@ def test_manual_reset_restores_the_original_proposal(client):
     plan = open_review(client)["plan"]
     cap = next(p["id"] for p in plan["xi"] if p["id"] != plan["captain"]["id"])
     changed = client.post(f"/api/plans/{plan['id']}/edit", json={"captain": cap}).json()
+
     reset = client.post(f"/api/plans/{changed['id']}/edit", json={"reset": True})
     assert reset.status_code == 200
     assert reset.json()["id"] == plan["id"]
@@ -562,11 +569,13 @@ def test_lineup_position_minimum_and_maximum_are_snapshot_checked(client, bound)
         outgoing = next(p for p in plan["xi"] if p["position"] == "MID")
         incoming = next(p for p in plan["bench"] if p["position"] == "DEF")
         service._rules = lambda: PlanRules(formation={3: (mid_count, 4)})
+        service.invalidate()
         plan = open_review(client)["plan"]
         outgoing = next(p for p in plan["xi"] if p["position"] == "MID")
         incoming = next(p for p in plan["bench"] if p["position"] == "DEF")
     else:
         service._rules = lambda: PlanRules(formation={3: (mid_count, mid_count)})
+        service.invalidate()
         plan = open_review(client)["plan"]
         outgoing = next(p for p in plan["xi"] if p["position"] == "DEF")
         incoming = next(p for p in plan["bench"] if p["position"] == "MID")
@@ -713,3 +722,55 @@ def test_manual_transfer_overriding_swipe_ban_names_it_without_changing_swipe(tm
         for warning in response.json()["warnings"]
     )
     assert store.latest_run().swipes == [{"player_id": 78, "kind": "reject"}]
+
+
+def test_manual_plan_edits_survive_backend_restart(tmp_path):
+    write_data(tmp_path)
+    first_app = TestClient(create_app(tmp_path), base_url="http://localhost")
+    original = open_review(first_app)["plan"]
+    incoming = original["xi"][0]["id"]
+
+    edited = first_app.post(f"/api/plans/{original['id']}/edit", json={"captain": incoming}).json()
+
+    restarted = TestClient(create_app(tmp_path), base_url="http://localhost")
+    restored = open_review(restarted)["plan"]
+
+    assert restored["captain"]["id"] == incoming
+    assert restored["edited_by_owner"] is True
+    undone = restarted.post(f"/api/plans/{edited['id']}/edit", json={"undo": True})
+    assert undone.status_code == 200
+    assert undone.json()["captain"]["id"] == original["captain"]["id"]
+
+
+def test_revalidation_reports_new_snapshot_without_replacing_an_owner_edit(tmp_path):
+    write_data(tmp_path)
+    client = TestClient(create_app(tmp_path), base_url="http://localhost")
+    original = open_review(client)["plan"]
+    incoming = original["xi"][0]["id"]
+    edited = client.post(f"/api/plans/{original['id']}/edit", json={"captain": incoming}).json()
+
+    newer = snapshot(owned_players(universe()) + [STAR], fixtures())
+    newer = type(newer)(newer.gameweek, newer.taken_at + timedelta(seconds=1), newer.responses)
+    SnapshotStore(tmp_path).save(newer)
+    result = client.post("/api/review/revalidate").json()
+
+    assert result["stale"] is True
+    assert any("Snapshot has changed" in reason for reason in result["reasons"])
+    assert open_review(client)["plan"]["id"] == edited["id"]
+    assert open_review(client)["plan"]["captain"]["id"] == incoming
+
+
+def test_a_new_run_replaces_the_persisted_review_plan(tmp_path):
+    write_data(tmp_path)
+    client = TestClient(create_app(tmp_path), base_url="http://localhost")
+    first = open_review(client)["plan"]
+    service = client.app.state.review
+    service._rules = lambda: PlanRules(horizon=2)
+    client.app.state.workflow.store.save_run(
+        Run(run_id="new-run", status="done", started_at="2026-12-05T12:00:00+00:00")
+    )
+
+    refreshed = open_review(client)["plan"]
+
+    assert refreshed["horizon"] == 2
+    assert refreshed["id"] != first["id"]

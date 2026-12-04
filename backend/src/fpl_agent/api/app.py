@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import threading
 import time
@@ -25,21 +26,21 @@ from fpl_agent.api.settings import settings_router
 from fpl_agent.applier import (
     CommunityTransferWriter,
     FplAccountReader,
-    KeychainTokenStore,
     MissingCredentials,
     PlanApplier,
     configured_team_id_override,
+    default_token_store,
     used_chips_from_my_team,
 )
 from fpl_agent.chips import UsedChip, load_used_chips
 from fpl_agent.image_cache import ImageCache
-from fpl_agent.notifications import MacOSNotifier
+from fpl_agent.notifications import configured_notifier
 from fpl_agent.plan import Team
 from fpl_agent.retro import RetrospectiveService
 from fpl_agent.review.service import ReviewService, load_team
 from fpl_agent.schedule import REVIEW_URL, Scheduler
 from fpl_agent.snapshot import Snapshot
-from fpl_agent.telemetry import setup_tracing
+from fpl_agent.telemetry import setup_tracing, shutdown_metrics
 from fpl_agent.workflow.api import workflow_router
 from fpl_agent.workflow.graph import SnapshotSource, live_snapshot
 from fpl_agent.workflow.service import WorkflowService, team_file
@@ -119,13 +120,19 @@ def create_app(
             stop_warmup.set()
             worker.join(timeout=1)
             provider.shutdown()
+            shutdown_metrics()
 
     app = FastAPI(title="FPL Agent", docs_url=None, redoc_url=None, lifespan=lifespan)
+
+    @app.get("/api/health")
+    def health() -> dict[str, str]:
+        return {"status": "ok"}
+
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=LOCAL_HOSTS)
     snapshot_source = fetch_snapshot or (
         live_snapshot(tracer=provider.get_tracer("fpl_agent")) if schedule_enabled else None
     )
-    account_reader = account_reader or FplAccountReader(KeychainTokenStore())
+    account_reader = account_reader or FplAccountReader(default_token_store())
     app.state.account_reader = account_reader
     app.state.data_dir = Path(data_dir)
 
@@ -169,6 +176,10 @@ def create_app(
             team, captain, vice = load_team(Path(data_dir) / "team.json")
             return team, captain, vice, load_used_chips(Path(data_dir) / "team.json")
 
+    def latest_run_id() -> str | None:
+        run = workflow.store.latest_run()
+        return run.run_id if run is not None else None
+
     app.state.review = ReviewService(
         Path(data_dir),
         rules=workflow.current_rules,
@@ -178,6 +189,7 @@ def create_app(
         applier=applier,
         dry_run=apply_settings["dry_run"],
         transfers_write_verified=apply_settings["transfers_write_verified"],
+        latest_run_id=latest_run_id,
     )
     app.include_router(review_router, prefix="/api")
     app.include_router(settings_router, prefix="/api")
@@ -200,6 +212,12 @@ def create_app(
         if kind not in {"players", "clubs"} or not re.fullmatch(r"[A-Za-z0-9]+", image_code):
             raise HTTPException(404, "image not found")
         content = image_cache.get(kind, image_code)
+        if os.getenv("FPL_METRICS_ENABLED") == "1":
+            from opentelemetry import metrics
+
+            metrics.get_meter("fpl_agent.images").create_counter(
+                "fpl_image_cache_requests_total"
+            ).add(1, {"result": "hit" if content is not None else "miss", "kind": kind})
         if content is None:
             raise HTTPException(404, "image is not cached yet")
         return Response(
@@ -227,7 +245,7 @@ def create_app(
             latest_run=workflow.latest_run,
             get_run=workflow.get_run,
             approved=lambda gw, plan: _is_approved(Path(data_dir), gw, plan),
-            notify=notify or MacOSNotifier(),
+            notify=notify or configured_notifier(),
             review_url=review_url,
             continue_overdue_swipes=workflow.continue_overdue_swipes,
             auto_apply_enabled=lambda: bool(
@@ -296,7 +314,7 @@ def _load_apply_settings(data_dir: Path) -> dict[str, bool]:
     path = data_dir / "apply-settings.json"
     settings = json.loads(path.read_text()) if path.exists() else {}
     defaults = {
-        "dry_run": True,
+        "dry_run": os.getenv("FPL_DRY_RUN", "1") != "0",
         "transfers_write_verified": False,
     }
     for key, default in defaults.items():

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 from pathlib import Path
 from typing import Any
 
@@ -29,7 +30,7 @@ def run(args: argparse.Namespace) -> int:
         create_app(
             args.data_dir,
             schedule_enabled=args.scheduled,
-            review_url=f"http://{HOST}:{args.port}/review",
+            review_url=os.getenv("FPL_REVIEW_URL", f"http://{HOST}:{args.port}/review"),
         ),
         HOST,
         args.port,

@@ -20,8 +20,11 @@ decision in `docs/adr/` or `docs/GLOSSARY.md` differs from the spec, the ADR and
   limits); read them from the FPL API.
 - Follow YAGNI, but do not compromise on good UI/UX, performance and maintainability. Prefer
   simple, reusable code over fewer lines.
-- No secrets in the repo, logs or traces. FPL credentials live in the macOS Keychain. All FPL
-  writes go through the one isolated applier module.
+- No secrets in the repo, logs or traces. Native FPL credentials live in the macOS Keychain;
+  Compose credentials come from an external mounted secret file. Notifications use native
+  `terminal-notifier` locally or the host-side queue consumer in Compose. See
+  [ADR 0006](docs/adr/0006-container-runtime-credentials-and-notifications.md). All FPL writes
+  go through the one isolated applier module.
 - No FPL write without the owner's approval (unless the owner enabled auto-apply). Show the
   hit cost before approval. Development and evals run in dry-run mode.
 

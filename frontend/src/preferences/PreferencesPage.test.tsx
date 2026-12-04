@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { PreferencesPage } from "./PreferencesPage";
+import { ThemeProvider } from "../theme";
 
 const initial = {
   strategy: "", presets: [], conviction_bets: [], formation: [],
@@ -34,7 +35,7 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 function renderSettings(path = "/settings/strategy") {
-  return render(<MemoryRouter initialEntries={[path]}><Routes><Route path="/settings/*" element={<PreferencesPage />} /></Routes></MemoryRouter>);
+  return render(<ThemeProvider><MemoryRouter initialEntries={[path]}><Routes><Route path="/settings/*" element={<PreferencesPage />} /></Routes></MemoryRouter></ThemeProvider>);
 }
 
 test("deep links to Preferences subsections and saves toggles immediately with undo", async () => {

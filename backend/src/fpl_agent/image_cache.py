@@ -1,0 +1,207 @@
+"""Local, retrying cache for Premier League player photos and club badges."""
+
+from __future__ import annotations
+
+import json
+import os
+import struct
+import tempfile
+import threading
+import time
+import zlib
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import httpx
+
+from fpl_agent.snapshot import Snapshot
+
+BASE_URL = "https://resources.premierleague.com/premierleague"
+PNG = b"\x89PNG\r\n\x1a\n"
+
+
+def _valid_png(data: bytes) -> bool:
+    if not data.startswith(PNG):
+        return False
+    offset = len(PNG)
+    saw_header = False
+    saw_data = False
+    while offset + 12 <= len(data):
+        size = struct.unpack_from(">I", data, offset)[0]
+        end = offset + 12 + size
+        if end > len(data):
+            return False
+        kind = data[offset + 4 : offset + 8]
+        payload = data[offset + 8 : offset + 8 + size]
+        checksum = struct.unpack_from(">I", data, offset + 8 + size)[0]
+        if zlib.crc32(kind + payload) & 0xFFFFFFFF != checksum:
+            return False
+        if kind == b"IHDR" and offset == len(PNG) and size == 13:
+            saw_header = True
+        if kind == b"IDAT":
+            saw_data = True
+        if kind == b"IEND":
+            return saw_header and saw_data and size == 0 and end == len(data)
+        offset = end
+    return False
+
+
+@dataclass(frozen=True)
+class WarmResult:
+    cached: int
+    already_present: int
+    without_upstream: int
+
+
+class ImageCache:
+    def __init__(
+        self,
+        data_dir: Path,
+        *,
+        get: Callable[..., Any] | None = None,
+        workers: int = 4,
+        timeout: float = 5,
+        attempts: int = 3,
+        backoff: float = 0.25,
+        delay: float = 0.1,
+        negative_ttl: timedelta = timedelta(days=7),
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ):
+        self.root = Path(data_dir) / "images"
+        self._negative_path = self.root / "negative.json"
+        self._get, self._workers, self._timeout = get or httpx.get, workers, timeout
+        self._attempts, self._backoff, self._delay = attempts, backoff, delay
+        self._negative_ttl, self._now = negative_ttl, now
+        self._locks: dict[tuple[str, str], threading.Lock] = {}
+        self._locks_guard = threading.Lock()
+        self._rate_lock = threading.Lock()
+        self._last_request = 0.0
+
+    def _lock(self, kind: str, code: str) -> threading.Lock:
+        with self._locks_guard:
+            return self._locks.setdefault((kind, code), threading.Lock())
+
+    def _path(self, kind: str, code: str) -> Path:
+        return self.root / kind / f"{code}.png"
+
+    def get(self, kind: str, code: str) -> bytes | None:
+        path = self._path(kind, code)
+        try:
+            data = path.read_bytes()
+        except FileNotFoundError:
+            return None
+        if not _valid_png(data):
+            path.unlink(missing_ok=True)
+            return None
+        return data
+
+    def fetch(self, kind: str, code: str) -> bool:
+        if kind not in {"players", "clubs"} or not code.isdigit():
+            return False
+        with self._lock(kind, code):
+            if self.get(kind, code) is not None:
+                return True
+            if self._is_negative(kind, code):
+                return False
+            folder = "photos/players/110x140/p" if kind == "players" else "badges/70/t"
+            url = f"{BASE_URL}/{folder}{code}.png"
+            for attempt in range(self._attempts):
+                try:
+                    self._polite_wait()
+                    response = self._get(url, timeout=self._timeout, follow_redirects=True)
+                    if getattr(response, "status_code", 200) == 404:
+                        self._remember_negative(kind, code)
+                        return False
+                    response.raise_for_status()
+                    content = response.content
+                    valid_type = response.headers.get("content-type", "").startswith("image/")
+                    if not valid_type or not _valid_png(content):
+                        if attempt + 1 < self._attempts:
+                            time.sleep(self._backoff * (2**attempt))
+                        continue
+                    self._atomic_write(self._path(kind, code), content)
+                    self._forget_negative(kind, code)
+                    return True
+                except httpx.HTTPError:
+                    if attempt + 1 < self._attempts:
+                        time.sleep(self._backoff * (2**attempt))
+            return False
+
+    def warm(self, snapshot: Snapshot) -> WarmResult:
+        boot = snapshot.bootstrap
+        clubs = {str(team.get("id")): team.get("code") for team in boot.get("teams", [])}
+        assets = {
+            ("players", str(p.get("photo", "")).rsplit(".", 1)[0]) for p in boot.get("elements", [])
+        }
+        assets |= {("clubs", str(code)) for code in clubs.values()}
+        assets = {(kind, code) for kind, code in assets if code.isdigit()}
+        present = sum(self.get(kind, code) is not None for kind, code in assets)
+        missing = [(kind, code) for kind, code in assets if self.get(kind, code) is None]
+        known_missing = sum(self._is_negative(kind, code) for kind, code in missing)
+        eligible = [(kind, code) for kind, code in missing if not self._is_negative(kind, code)]
+        with ThreadPoolExecutor(max_workers=self._workers) as pool:
+            results = list(pool.map(lambda asset: self.fetch(*asset), eligible))
+        newly_missing = sum(
+            not cached and self._is_negative(*asset)
+            for asset, cached in zip(eligible, results, strict=True)
+        )
+        return WarmResult(sum(results), present, known_missing + newly_missing)
+
+    def _polite_wait(self) -> None:
+        with self._rate_lock:
+            now = time.monotonic()
+            wait = self._delay - (now - self._last_request)
+            if wait > 0:
+                time.sleep(wait)
+            self._last_request = time.monotonic()
+
+    def _negative(self) -> dict[str, str]:
+        try:
+            raw = json.loads(self._negative_path.read_text())
+            if isinstance(raw, dict):
+                return {str(key): str(value) for key, value in raw.items()}
+            return {}
+        except (FileNotFoundError, json.JSONDecodeError):
+            return {}
+
+    def _is_negative(self, kind: str, code: str) -> bool:
+        stamp = self._negative().get(f"{kind}/{code}")
+        if not stamp:
+            return False
+        try:
+            return self._now() - datetime.fromisoformat(stamp) < self._negative_ttl
+        except ValueError:
+            return False
+
+    def _remember_negative(self, kind: str, code: str) -> None:
+        with self._locks_guard:
+            entries = self._negative()
+            entries[f"{kind}/{code}"] = self._now().isoformat()
+            self._write_json(entries)
+
+    def _forget_negative(self, kind: str, code: str) -> None:
+        with self._locks_guard:
+            entries = self._negative()
+            if entries.pop(f"{kind}/{code}", None) is not None:
+                self._write_json(entries)
+
+    def _write_json(self, value: dict[str, str]) -> None:
+        self._negative_path.parent.mkdir(parents=True, exist_ok=True)
+        self._atomic_write(self._negative_path, json.dumps(value).encode())
+
+    @staticmethod
+    def _atomic_write(path: Path, content: bytes) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+        try:
+            with os.fdopen(fd, "wb") as file:
+                file.write(content)
+                file.flush()
+                os.fsync(file.fileno())
+            os.replace(name, path)
+        finally:
+            Path(name).unlink(missing_ok=True)

@@ -8,6 +8,7 @@ test("run, review, and dry-run approve a grounded Recommendation", async ({ page
   const startResponse = await started;
   const { run_id: runId } = await startResponse.json();
   await page.waitForResponse(async (response) => response.url().endsWith(`/api/runs/${runId}`) && response.request().method() === "GET" && (await response.json()).status === "done");
+  await page.getByRole("button", { name: "Run details" }).click();
   await expect(page.getByText(/^Finished · Gameweek 14/)).toBeVisible();
 
   await expect(page.getByRole("heading", { name: "Gameweek 14" })).toBeVisible();

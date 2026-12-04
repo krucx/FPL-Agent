@@ -37,11 +37,13 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 test("the Plan shows chip windows, the recommendation, the expiry warning and unsupported chips", async () => {
+  const user = userEvent.setup();
   render(<ReviewPage />);
+  await user.click(await screen.findByRole("button", { name: "Chip advice" }));
   const panel = await screen.findByRole("region", { name: "Chips" });
   expect(within(panel).getByText(/Play Bench Boost/)).toBeTruthy();
   expect(within(panel).getByText(/projected 25\.6 points/)).toBeTruthy();
-  expect(within(panel).getByText(/expires after Gameweek 19 and is still unused/)).toBeTruthy();
+  expect(within(await screen.findByRole("alert")).getByText(/expires after Gameweek 19 and is still unused/)).toBeTruthy();
   expect(within(panel).getByText("Wildcard")).toBeTruthy();
   expect(within(panel).getByText("used")).toBeTruthy();
   expect(within(panel).getByText("Unsupported")).toBeTruthy();

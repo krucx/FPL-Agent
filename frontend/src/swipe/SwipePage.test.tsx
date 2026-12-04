@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { SwipePage } from "./SwipePage";
@@ -18,6 +18,7 @@ let bodies: unknown[];
 beforeEach(() => {
   bodies = [];
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === "/api/players") return new Response(JSON.stringify({ players: Array.from({ length: 700 }, (_, i) => ({ id: i === 100 ? 101 : 1000 + i, web_name: "Target", full_name: "Target", club_name: "Arsenal", club_code: "ARS", position: "Midfielder", price: 7.2, availability: "Available", photo_url: `/assets/players/${i + 1}.png`, badge_url: "/assets/clubs/1.png" })) }));
     if (url === "/api/runs/latest") return new Response(JSON.stringify(run));
     if (url === "/api/runs/run-1/swipes" && init?.method === "PUT") {
       bodies.push(JSON.parse(init.body as string));
@@ -43,6 +44,15 @@ test("buttons and keyboard save transfer and bench Swipes before Continue", asyn
   ]);
   await user.click(screen.getByRole("button", { name: "Continue to Plan" }));
   expect(await screen.findByRole("link", { name: "Return to Plan" })).toBeTruthy();
+});
+
+test("Shortlist cards use photos from the complete local players index", async () => {
+  render(<SwipePage />);
+  await screen.findByText(/£7.2m/);
+  await waitFor(() => {
+    const image = document.querySelector(".swipe-player img:not(.player-badge)") as HTMLImageElement;
+    expect(image.src).toContain("/assets/players/101.png");
+  });
 });
 
 test("supports undo, backtracking and revisiting a saved reaction", async () => {

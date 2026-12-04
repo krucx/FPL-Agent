@@ -1,13 +1,13 @@
 import type { ChipReport } from "./types";
 import "./chips.css";
 
-export function ChipPanel({ chips }: { chips: ChipReport }) {
+export function ChipPanel({ chips, showWarnings = true }: { chips: ChipReport; showWarnings?: boolean }) {
   if (chips.slots.length === 0) return null;
   const advice = new Map(chips.advice.map((a) => [a.name, a]));
   return (
     <section aria-label="Chips">
       <h2>Chips</h2>
-      {chips.warnings.length > 0 && (
+      {showWarnings && chips.warnings.length > 0 && (
         <div role="alert" className="warnings">
           <ul>
             {chips.warnings.map((w) => (

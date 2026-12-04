@@ -30,6 +30,8 @@ test("This Gameweek has keyboard steps, accessible contrast, and no phone page o
       if (width === 390) {
         const sizes = await page.evaluate(() => ({ client: document.documentElement.clientWidth, scroll: document.documentElement.scrollWidth }));
         expect(sizes.scroll).toBeLessThanOrEqual(sizes.client);
+        const fixtureToggle = page.getByRole("button", { name: "Fixtures" });
+        if (await fixtureToggle.getAttribute("aria-expanded") === "false") await fixtureToggle.click();
         const fixtures = page.getByRole("region", { name: "Fixture difficulty" });
         await expect(page.getByText("Scroll sideways or use ← / → to see all Gameweeks")).toBeVisible();
         await fixtures.focus();

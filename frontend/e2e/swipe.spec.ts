@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { readFileSync } from "node:fs";
 import { expectNoSeriousA11yIssues } from "./accessibility";
 
 const run = {
@@ -10,6 +11,8 @@ const run = {
 
 test("swipe is keyboard accessible, checkpointed, responsive, and captures P7 screens", async ({ page }) => {
   const saved: unknown[] = [];
+  await page.route("**/api/players", (route) => route.fulfill({ json: { players: Array.from({ length: 700 }, (_, i) => ({ id: i < 2 ? 901 + i : 2000 + i, web_name: `Player ${i}`, full_name: `Player ${i}`, club_name: "Arsenal", club_code: "ARS", position: "Midfielder", price: 5, availability: "Available", photo_url: `/assets/players/${i + 1}.png`, badge_url: "/assets/clubs/1.png" })) } }));
+  await page.route("**/assets/{players,clubs}/**", (route) => route.fulfill({ status: 200, contentType: "image/png", body: readFileSync("../backend/tests/fixtures/tiny.png") }));
   await page.route("**/api/runs/latest", (route) => route.fulfill({ json: run }));
   await page.route("**/api/runs/swipe-e2e/swipes", async (route) => {
     const body = route.request().postDataJSON() as { reactions: unknown[] }; saved.push(body);
@@ -32,6 +35,7 @@ test("swipe is keyboard accessible, checkpointed, responsive, and captures P7 sc
   await page.mouse.up();
   await expect(page.locator(".swipe-stamp")).toHaveCount(0);
   expect(await card.evaluate((element) => (element as HTMLElement).offsetHeight)).toBe(cardHeightBefore);
+  await expect(page.locator(".swipe-player img:not(.player-badge)")).toHaveAttribute("src", "/assets/players/1.png");
   const swipeSaved = page.waitForResponse((response) => response.url().endsWith("/api/runs/swipe-e2e/swipes") && response.request().method() === "PUT");
   await page.getByRole("button", { name: "Accept →" }).focus();
   await page.keyboard.press("ArrowRight");

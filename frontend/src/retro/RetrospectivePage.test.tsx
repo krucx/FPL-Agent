@@ -20,7 +20,6 @@ test("shows the season trend and lets the owner switch off a Lesson", async () =
   expect((await screen.findAllByText("60")).length).toBeGreaterThan(0);
   expect(screen.getByText("GW 12")).toBeTruthy();
   expect(screen.getByText("MID")).toBeTruthy();
-  fireEvent.click(screen.getByText("Player projections"));
   expect(screen.getByText("Isak")).toBeTruthy();
   expect(screen.getByText(/accept 1/)).toBeTruthy();
   expect(screen.getByText(/transfers changed/)).toBeTruthy();

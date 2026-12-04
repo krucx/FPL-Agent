@@ -13,6 +13,7 @@ test("renders three areas and routes legacy links into their areas", async () =>
   expect(screen.getByRole("link", { name: "This Gameweek" }).getAttribute("href")).toBe("/");
   expect(screen.getByRole("link", { name: "History" }).getAttribute("href")).toBe("/history");
   expect(screen.getByRole("link", { name: "Settings" }).getAttribute("href")).toBe("/settings");
+  expect(screen.queryByRole("link", { name: "UI components" })).toBeNull();
   cleanup();
   render(<MemoryRouter initialEntries={["/retrospective"]}><App /></MemoryRouter>);
   expect(await screen.findByRole("heading", { name: "Retrospective" })).toBeTruthy();

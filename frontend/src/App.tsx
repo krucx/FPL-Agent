@@ -47,6 +47,5 @@ export function App() {
       <Route path="/settings/*" element={<PreferencesPage />} /><Route path="/preferences" element={<Navigate to="/settings/strategy" replace />} /><Route path="/run" element={<RunPage />} />
       <Route path="/components" element={<ComponentGallery />} /><Route path="*" element={<p>Page not found.</p>} />
     </Routes></main>
-    <footer className="shell-footer"><NavLink to="/components">UI components</NavLink></footer>
   </div>;
 }

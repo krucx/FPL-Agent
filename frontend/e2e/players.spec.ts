@@ -2,10 +2,24 @@ import { expect, test } from "@playwright/test";
 import { expectNoSeriousA11yIssues } from "./accessibility";
 
 test("PlayerSearch works from the keyboard, passes axe, and captures U2 screens", async ({ page }) => {
-  await page.goto("/settings/bets");
-  await page.getByRole("button", { name: "Add a player" }).click();
   const search = page.getByRole("combobox", { name: "Player" });
-  await search.fill("P99");
+  for (const theme of ["light", "dark"] as const) {
+    for (const width of [1280, 390] as const) {
+      await page.goto("/settings/bets");
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await page.getByRole("combobox", { name: "Theme" }).selectOption(theme);
+      await page.getByRole("button", { name: "Add a player" }).click();
+      await search.fill("P99");
+      await expect(page.getByRole("button", { name: "Close" })).toBeVisible();
+      await page.screenshot({ path: `../docs/screenshots/ui/polish-p1/bets-${theme}-${width}.png`, fullPage: true });
+      if (width === 390) expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+      await expectNoSeriousA11yIssues(page);
+    }
+  }
+  await page.getByText("Choose a player and decide whether to Lock or Ban them.").click();
+  await expect(page.getByRole("listbox", { name: "Player results" })).toBeHidden();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await search.focus();
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Enter");
   await page.getByRole("button", { name: "Add bet" }).click();
@@ -27,18 +41,24 @@ test("PlayerSearch works from the keyboard, passes axe, and captures U2 screens"
 
   const out = page.getByRole("combobox", { name: "Swap out" });
   await out.fill("P67");
-  await page.getByRole("option", { name: /P67/ }).click();
-  const incoming = page.getByRole("combobox", { name: "Swap in" });
-  await incoming.fill("FWD");
-  const available = page.locator('[role="option"]:not([aria-disabled="true"])').first();
-  await available.click();
-  await expect(page.getByRole("button", { name: /Re-optimise with this swap/ })).toBeEnabled();
+  await page.getByRole("button", { name: "Close" }).click();
+  await expect(page.getByRole("listbox", { name: "Swap out results" })).toBeHidden();
+  await out.fill("P67 ");
+  await out.fill("P67");
+  await expect(page.getByRole("listbox", { name: "Swap out results" })).toBeVisible();
+  const swapOut = out;
+  await expect(page.getByRole("button", { name: "Close" })).toBeVisible();
+  await expectNoSeriousA11yIssues(page);
 
   for (const theme of ["light", "dark"] as const) {
     for (const width of [1280, 390] as const) {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
       await page.getByRole("combobox", { name: "Theme" }).selectOption(theme);
-      await page.screenshot({ path: `../docs/screenshots/ui/u2/plan-${theme}-${width}.png`, fullPage: true });
+      await swapOut.fill("P67 ");
+      await swapOut.fill("P67");
+      await expect(page.getByRole("button", { name: "Close" })).toBeVisible();
+      await page.screenshot({ path: `../docs/screenshots/ui/polish-p1/plan-${theme}-${width}.png`, fullPage: true });
+      if (width === 390) expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
       await expectNoSeriousA11yIssues(page);
     }
   }

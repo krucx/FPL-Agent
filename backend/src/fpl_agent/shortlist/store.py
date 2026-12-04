@@ -59,9 +59,10 @@ def save_swipes(
         )
         decision = _decision(str(reaction["kind"]), kind)
         values.append((run_id, gameweek, player_id, kind, decision, moment))
-    if not values:
-        return
     with sqlite3.connect(db_path) as db:
+        # This table represents the final per-player state of a review, not an
+        # append-only event log. Empty lists must clear an undone reaction too.
+        db.execute("DELETE FROM swipes WHERE run_id = ?", (run_id,))
         db.executemany(
             "INSERT INTO swipes VALUES (?, ?, ?, ?, ?, ?) "
             "ON CONFLICT(run_id, player_id) DO UPDATE SET "

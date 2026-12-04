@@ -44,3 +44,30 @@ test("buttons and keyboard save transfer and bench Swipes before Continue", asyn
   await user.click(screen.getByRole("button", { name: "Continue to Plan" }));
   expect(await screen.findByText("Your Plan is ready.")).toBeTruthy();
 });
+
+test("supports undo, backtracking and revisiting a saved reaction", async () => {
+  const user = userEvent.setup();
+  render(<SwipePage />);
+  await screen.findByText(/£7.2m/);
+  await user.click(screen.getByRole("button", { name: /Accept/ }));
+  expect(await screen.findByText("Should he start?")).toBeTruthy();
+  expect(screen.getByRole("status").textContent).toMatch(/saved/i);
+  await user.click(screen.getByRole("button", { name: "Back" }));
+  expect(await screen.findByText(/£7.2m/)).toBeTruthy();
+  expect(screen.getByRole("button", { name: /1 Accept/i })).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: /Reject/ }));
+  expect(await screen.findByText("Should he start?")).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: /Undo/i }));
+  expect(await screen.findByText(/£7.2m/)).toBeTruthy();
+  expect(bodies.at(-1)).toEqual({ reactions: [{ player_id: 101, kind: "accept" }] });
+});
+
+test("overview opens a card and editing replaces its saved reaction", async () => {
+  const user = userEvent.setup();
+  render(<SwipePage />);
+  await screen.findByText(/£7.2m/);
+  await user.click(screen.getByRole("button", { name: /Accept/ }));
+  await user.click(screen.getByRole("button", { name: /1 Accept/i }));
+  await user.click(screen.getByRole("button", { name: /Reject/ }));
+  expect(bodies.at(-1)).toEqual({ reactions: [{ player_id: 101, kind: "reject" }] });
+});

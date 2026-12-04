@@ -26,7 +26,7 @@ test("legacy routes redirect to the three areas", async ({ page }) => {
   await page.goto("/review");
   await expect(page).toHaveURL(/\/$/);
   await page.goto("/swipe");
-  await expect(page).toHaveURL(/\/$/);
+  await expect(page).toHaveURL(/\/swipe$/);
   await page.goto("/retrospective");
   await expect(page.getByRole("tab", { name: "Retrospective" })).toHaveAttribute("aria-selected", "true");
 });

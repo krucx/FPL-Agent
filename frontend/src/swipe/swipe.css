@@ -1,5 +1,25 @@
-.swipe { max-width: 46rem; margin: 2rem auto; padding: 1rem; }
-.swipe-card { border: 1px solid #ccd3da; border-radius: 1rem; padding: 1.5rem; min-height: 15rem; box-shadow: 0 8px 24px #172b4d12; touch-action: none; }
-.swipe-card small { color: #667085; font-weight: 400; }
+.swipe { width: min(100%, 46rem); margin: 1rem auto; padding: 1rem; }
+.swipe-heading { display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
+.swipe-heading .eyebrow { color: var(--muted); }
+.swipe-overview { display: flex; gap: .45rem; overflow-x: auto; padding: .45rem .1rem .7rem; margin: .5rem 0 1rem; scrollbar-color: var(--muted) var(--background); }
+.swipe-overview button { flex: 0 0 auto; min-width: 4.5rem; min-height: 2.75rem; padding: .35rem .55rem; color: var(--foreground); background: var(--surface); border: 1px solid var(--border); border-radius: .6rem; cursor: pointer; }
+.swipe-overview button[aria-current="step"] { border: 2px solid var(--primary); background: var(--accent); }
+.swipe-overview button span { display: block; color: var(--muted); font-size: .72rem; }
+.swipe-card { --club-accent: var(--border); position: relative; overflow: hidden; border: 1px solid var(--border); border-top: 4px solid var(--club-accent); border-radius: var(--radius); padding: 1.25rem; min-height: 15rem; background: var(--surface); color: var(--foreground); box-shadow: 0 .5rem 1.5rem color-mix(in srgb, var(--foreground) 10%, transparent); touch-action: none; transition: transform 180ms cubic-bezier(.2,.8,.2,1), border-color 120ms ease; }
+.swipe-card small { color: var(--muted); font-weight: 400; }
+.swipe-card p { margin: .65rem 0; }
+.swipe-player { display: flex; align-items: center; gap: .8rem; }
+.swipe-player > div { flex: 1; min-width: 0; }
+.swipe-player h2 { margin: 0; overflow-wrap: anywhere; }
+.swipe-player > strong { white-space: nowrap; }
+.swipe-stamp { position: absolute; z-index: 2; top: 1.2rem; right: 1rem; transform: rotate(8deg); border: 3px solid currentColor; border-radius: .5rem; padding: .3rem .65rem; font-weight: 850; font-size: 1.2rem; text-transform: uppercase; opacity: .9; }
+.stamp-accept, .stamp-start { color: var(--success); }.stamp-reject, .stamp-no_preference { color: var(--danger); }.stamp-skip { color: var(--muted); }.stamp-lock { color: var(--primary); }
+.swipe-card.reaction-accept, .swipe-card.reaction-start { border-color: var(--success); }.swipe-card.reaction-reject, .swipe-card.reaction-no_preference { border-color: var(--danger); }.swipe-card.reaction-skip { border-color: var(--muted); }.swipe-card.reaction-lock { border-color: var(--primary); }
+.fixture-list { display: flex; align-items: center; flex-wrap: wrap; gap: .45rem; margin: .8rem 0; }.fixture-list > strong { margin-right: .2rem; }.fixture { display: inline-flex; align-items: center; gap: .35rem; border: 1px solid var(--border); border-radius: .45rem; padding: .2rem .45rem; color: var(--foreground); }.fixture small { color: var(--muted); }.difficulty-1 { background: color-mix(in srgb, var(--success) 24%, var(--surface)); }.difficulty-2 { background: color-mix(in srgb, var(--success) 12%, var(--surface)); }.difficulty-3 { background: var(--surface); }.difficulty-4 { background: color-mix(in srgb, var(--danger) 12%, var(--surface)); }.difficulty-5 { background: color-mix(in srgb, var(--danger) 24%, var(--surface)); }
 .swipe-actions { display: flex; flex-wrap: wrap; gap: .6rem; margin: 1rem 0; }
-.swipe-actions button { flex: 1 1 8rem; min-height: 2.8rem; }
+.swipe-actions button { flex: 1 1 8rem; min-height: 2.8rem; border-radius: .6rem; border: 1px solid var(--border); background: var(--surface); color: var(--foreground); cursor: pointer; }
+.swipe-actions .primary { background: var(--primary); color: var(--primary-foreground); border-color: var(--primary); }.swipe-actions .action-reject { margin-right: auto; border-color: var(--danger); }.swipe-actions .action-lock { border-color: var(--primary); }
+.current-reaction, .muted { color: var(--muted); }
+.swipe-toast { position: fixed; z-index: 30; right: 1rem; bottom: 1rem; display: flex; align-items: center; gap: 1rem; max-width: calc(100vw - 2rem); padding: .75rem 1rem; border-radius: .65rem; background: var(--foreground); color: var(--background); box-shadow: 0 .5rem 1.5rem color-mix(in srgb, var(--foreground) 25%, transparent); }
+.swipe-toast button { border: 0; border-radius: .4rem; padding: .4rem .7rem; color: var(--primary-foreground); background: var(--primary); font-weight: 700; cursor: pointer; }
+@media (max-width: 600px) { .swipe { padding: .4rem; margin: .5rem auto; }.swipe-card { padding: 1rem; }.swipe-player { gap: .55rem; }.swipe-player h2 { font-size: 1.25rem; }.swipe-actions { gap: .45rem; }.swipe-actions button { flex-basis: calc(50% - .5rem); }.swipe-overview { max-width: 100%; } }

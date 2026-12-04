@@ -3,7 +3,7 @@ import json
 import os
 import urllib.request
 
-from .session import KeychainStore, Session
+from .session import DotenvFallbackStore, KeychainStore, Session
 
 BASE = "https://fantasy.premierleague.com/api"
 
@@ -39,5 +39,5 @@ def summarise(team):
 
 
 if __name__ == "__main__":
-    token = Session(KeychainStore()).access_token()
+    token = Session(DotenvFallbackStore(KeychainStore())).access_token()
     print(json.dumps(summarise(get(f"/my-team/{team_id()}/", token)), indent=1))

@@ -75,7 +75,7 @@ def test_review_shows_current_team_on_a_pitch(client):
     assert body["transfers_write_verified"] is False
 
 
-def test_image_assets_are_fetched_once_then_served_from_the_local_cache(tmp_path, monkeypatch):
+def test_image_assets_serve_cached_files_without_network_access(tmp_path, monkeypatch):
     class ImageResponse:
         status_code = 200
         content = (Path(__file__).parents[1] / "fixtures" / "tiny.png").read_bytes()
@@ -92,13 +92,25 @@ def test_image_assets_are_fetched_once_then_served_from_the_local_cache(tmp_path
         return ImageResponse()
 
     monkeypatch.setattr("fpl_agent.image_cache.httpx.get", fetch)
+    from fpl_agent.image_cache import ImageCache
+
+    ImageCache._atomic_write(tmp_path / "images/players/123.png", ImageResponse.content)
     client = TestClient(create_app(tmp_path), base_url="http://localhost")
     first = client.get("/assets/players/123.png")
     second = client.get("/assets/players/123.png")
 
     assert first.content == second.content == ImageResponse.content
-    assert len(requested) == 1
-    assert requested[0].startswith("https://resources.premierleague.com/")
+    assert requested == []
+
+
+def test_uncached_image_returns_immediately_without_network_access(tmp_path, monkeypatch):
+    requested = []
+    monkeypatch.setattr("fpl_agent.image_cache.httpx.get", lambda *a, **k: requested.append(a))
+    response = TestClient(create_app(tmp_path), base_url="http://localhost").get(
+        "/assets/players/123.png"
+    )
+    assert response.status_code == 404
+    assert requested == []
 
 
 def test_availability_flags_come_from_fpl_status(tmp_path):

@@ -91,6 +91,20 @@ def create_app(
                     signature = (snap.gameweek, snap.taken_at.isoformat()) if snap else None
                     now = time.monotonic()
                     if snap is not None and (signature != last_seen or now - last_attempt >= 900):
+                        visible_players: list[int] = []
+                        try:
+                            review = _app.state.review.review()
+                            visible_players.extend(
+                                int(player["id"])
+                                for player in review.get("plan", {}).get("xi", [])
+                                + review.get("plan", {}).get("bench", [])
+                            )
+                            visible_players.extend(
+                                int(player["id"]) for player in review.get("swap_candidates", [])
+                            )
+                        except Exception:
+                            pass
+
                         _app.state.image_warm_progress = progress_for(
                             (IMAGE_WARMUP_STAGE,), "image warm-up", 0
                         )
@@ -101,7 +115,7 @@ def create_app(
                                 (IMAGE_WARMUP_STAGE,), "image warm-up", percent
                             )
 
-                        image_cache.warm(snap, progress=report)
+                        image_cache.warm(snap, priority_players=visible_players, progress=report)
                         _app.state.image_warm_progress = progress_for(
                             (IMAGE_WARMUP_STAGE,), "image warm-up", 100, state="complete"
                         )
@@ -230,15 +244,21 @@ def create_app(
             metrics.get_meter("fpl_agent.images").create_counter(
                 "fpl_image_cache_requests_total"
             ).add(1, {"result": "hit" if content is not None else "miss", "kind": kind})
-        if content is None and not image_cache.fetch(kind, image_code):
-            raise HTTPException(404, "image unavailable")
-        content = content or image_cache.get(kind, image_code)
         if content is None:
-            raise HTTPException(404, "image unavailable")
+            raise HTTPException(404, "image is not cached yet")
         return Response(
             content,
             media_type="image/png",
             headers={"Cache-Control": "public, max-age=604800"},
+        )
+
+    @app.get("/api/images/status")
+    def image_status() -> dict[str, int]:
+        snap = workflow.snapshots.latest()
+        return (
+            image_cache.counts(snap)
+            if snap
+            else {"cached": 0, "missing": 0, "no_photo": 0, "upstream_denied": 0, "total": 0}
         )
 
     if schedule_enabled:

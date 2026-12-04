@@ -40,12 +40,19 @@
 .position-bounds fieldset { min-width: 0; border: 1px solid var(--border); border-radius: .6rem; padding: .65rem; display: grid; grid-template-columns: 1fr 1fr; gap: .5rem; }
 .position-bounds legend { font-weight: 650; padding: 0 .25rem; }
 .position-bounds label { display: grid; gap: .35rem; color: var(--muted); font-size: .8rem; }
-.pitch { min-height: 12rem; border: 1px solid var(--border); border-radius: .75rem; padding: .75rem; background: repeating-linear-gradient(0deg, var(--accent), var(--accent) 2rem, var(--surface) 2rem, var(--surface) 4rem); display: grid; gap: .5rem; align-content: center; }
-.pitch-goal { justify-self: center; padding: .25rem .75rem; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); font-size: .78rem; }
-.pitch-formation { display: flex; justify-content: space-around; gap: .25rem; text-align: center; }
-.pitch-formation > span { display: grid; justify-items: center; gap: .25rem; }
-.pitch-formation i { display: inline-block; width: .7rem; height: .7rem; margin: 0 .08rem; border: 2px solid var(--primary); border-radius: 50%; background: var(--surface); }
-.pitch-formation small { color: var(--muted); font-size: .68rem; }
+.formation-grid { list-style: none; margin: 0; padding: .65rem; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .5rem; border: 1px solid var(--border); border-radius: .75rem; background: var(--background); }
+.formation-tile { position: relative; min-width: 0; min-height: 5.6rem; padding: .4rem .5rem; border: 1px solid var(--border); border-radius: .55rem; background: var(--surface); color: var(--foreground); }
+.formation-label { display: block; text-align: center; font-weight: 700; font-size: .85rem; font-variant-numeric: tabular-nums; }
+.pitch-mini { display: grid; gap: .1rem; margin: .3rem auto 0; width: min(100%, 9rem); }
+.pitch-row { display: grid; grid-template-columns: 1.7rem 1fr; align-items: center; gap: .2rem; min-height: .56rem; }
+.pitch-row > small { color: var(--muted); font-size: .56rem; line-height: 1; }
+.pitch-players { display: flex; align-items: center; justify-content: space-evenly; min-width: 0; }
+.pitch-players i { display: block; flex: 0 0 .32rem; width: .32rem; height: .32rem; border: 1px solid var(--primary); border-radius: 50%; background: var(--accent); }
+.formation-tile.excluded { border-style: dashed; background: var(--background); color: var(--muted); }
+.formation-tile.excluded .pitch-players i { border-color: var(--muted); background: var(--background); }
+.formation-tile:focus-visible { outline: 3px solid var(--primary); outline-offset: 2px; }
+.formation-reason { position: absolute; z-index: 5; left: 50%; bottom: calc(100% + .35rem); transform: translateX(-50%); width: max-content; max-width: min(16rem, calc(100vw - 3rem)); padding: .45rem .6rem; border: 1px solid var(--border); border-radius: .45rem; background: var(--foreground); color: var(--background); box-shadow: 0 .3rem 1rem color-mix(in srgb, var(--foreground) 20%, transparent); font-size: .75rem; text-align: center; visibility: hidden; opacity: 0; pointer-events: none; }
+.formation-tile.excluded:hover .formation-reason, .formation-tile.excluded:focus .formation-reason, .formation-tile.excluded:focus-within .formation-reason { visibility: visible; opacity: 1; }
 .formation-summary { margin: 0; color: var(--success); font-weight: 600; }
 .bet-list { list-style: none; padding: 0; margin: 0; display: grid; gap: .5rem; }
 .bet-list li { min-width: 0; display: flex; align-items: center; gap: .65rem; padding: .65rem; border: 1px solid var(--border); border-radius: .6rem; }
@@ -76,6 +83,8 @@
   .settings-nav nav { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .settings-nav a { padding: .55rem .5rem; font-size: .82rem; }
   .transfer-fields, .position-bounds { grid-template-columns: minmax(0, 1fr); }
+  .formation-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .4rem; padding: .5rem; }
+  .formation-tile { min-height: 5.2rem; }
   .bet-list li { flex-wrap: wrap; }
   .bet-controls { margin-left: auto; }
   .until-field { flex: 1 1 auto; }

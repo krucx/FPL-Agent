@@ -57,3 +57,15 @@ test("strategy text saves on blur and a rejected save preserves the last saved t
   expect(await screen.findByRole("alert")).toBeTruthy();
   expect((strategy as HTMLTextAreaElement).value).toBe("");
 });
+
+test("formation preview lists compact labelled formations and explains newly excluded tiles", async () => {
+  renderSettings("/settings/formation");
+  expect(await screen.findByRole("heading", { name: "Formation" })).toBeTruthy();
+  const list = await screen.findByRole("list", { name: "Possible formations" });
+  expect(list.querySelectorAll("li")).toHaveLength(8);
+  expect(screen.getByText("3-4-3")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Increase Midfielder min" }));
+  expect(await screen.findByRole("listitem", { name: /excluded/i })).toBeTruthy();
+  expect(screen.getByText(/Midfielder requires at least 3 starters/i)).toBeTruthy();
+  expect(list.querySelector(".pitch-mini")?.getAttribute("aria-hidden")).toBe("true");
+});

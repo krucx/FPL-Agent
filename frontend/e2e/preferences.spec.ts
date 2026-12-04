@@ -26,6 +26,11 @@ test("Settings subsections are deep-linkable, keyboard usable, responsive and ac
         await page.goto(`/settings/${section}`);
         const title = { strategy: "Strategy and presets", bets: "Conviction bets", formation: "Formation", transfers: "Transfers and hits" }[section];
         await expect(page.getByRole("heading", { name: title })).toBeVisible();
+        if (section === "formation") {
+          const formations = page.getByRole("list", { name: "Possible formations" });
+          await expect(formations.getByRole("listitem")).toHaveCount(8);
+          await expect(formations.getByText("3-4-3", { exact: true })).toBeVisible();
+        }
         if (width === 390) {
           const scroll = await page.evaluate(() => ({ page: document.documentElement.scrollWidth, viewport: window.innerWidth }));
           expect(scroll.page, `horizontal page overflow at 390 px in ${section}/${theme}`).toBeLessThanOrEqual(scroll.viewport);
@@ -35,4 +40,11 @@ test("Settings subsections are deep-linkable, keyboard usable, responsive and ac
       }
     }
   }
+
+  await page.goto("/settings/formation");
+  await page.getByRole("button", { name: "Increase Midfielder min" }).click();
+  const excluded = page.getByRole("listitem", { name: /Excluded:/ }).first();
+  await excluded.focus();
+  await expect(page.getByRole("tooltip").first()).toBeVisible();
+  await expectNoSeriousA11yIssues(page);
 });

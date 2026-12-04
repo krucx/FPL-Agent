@@ -108,13 +108,73 @@ function Strategy({ prefs, presets, help, setHelp, onText, onTextBlur, onPreset 
 
 function Formation({ prefs, options, onChange }: { prefs: Preferences; options: Options; onChange: (formation: Preferences["formation"]) => void }) {
   const value = (id: number, side: "min" | "max") => prefs.formation.find((item) => item.position === id)?.[side] ?? options.positions.find((position) => position.id === id)?.[side === "min" ? "min_play" : "max_play"] ?? 0;
-  const allowed = options.positions.map((position) => ({ ...position, min: value(position.id, "min"), max: value(position.id, "max") }));
-  const sumMin = allowed.reduce((sum, position) => sum + position.min, 0);
-  const sumMax = allowed.reduce((sum, position) => sum + position.max, 0);
-  const reason = sumMin > 11 ? "Minimums exceed the 11 starting places." : sumMax < 11 ? "Maximums do not allow 11 starting places." : allowed.some((position) => position.min > position.max) ? "A position minimum cannot exceed its maximum." : "";
-  const formations = (() => { const roles = allowed.filter((position) => position.short !== "GKP"); const result: number[][] = []; const visit = (index: number, current: number[]) => { if (index === roles.length) { if (current.reduce((a, b) => a + b, 0) === 10) result.push(current); return; } for (let count = roles[index]!.min; count <= roles[index]!.max; count++) visit(index + 1, [...current, count]); }; visit(0, []); return result; })();
-  const setBound = (id: number, side: "min" | "max", nextValue: number) => { const position = options.positions.find((item) => item.id === id)!; const current = prefs.formation.find((item) => item.position === id) ?? { position: id, min: position.min_play, max: position.max_play }; const next = { ...current, [side]: nextValue }; if (next.min > next.max) return; const rest = prefs.formation.filter((item) => item.position !== id); const isDefault = next.min === position.min_play && next.max === position.max_play; onChange(isDefault ? rest : [...rest, next].sort((a, b) => a.position - b.position)); };
-  return <section className="settings-card"><p className="eyebrow">PREFERENCES</p><h2>Formation</h2><p className="hint">Choose which starting formations remain available.</p>{options.positions.length === 0 ? <p className="hint">Positions appear after a Snapshot is fetched.</p> : <><div className="pitch" aria-label="Allowed formations"><div className="pitch-goal">{allowed.find((item) => item.short === "GKP")?.name ?? "Goalkeeper"}</div>{formations.map((formation) => <div className="pitch-formation" key={formation.join("-")}>{formation.map((count, index) => <span key={index}>{Array.from({ length: count }, (_, player) => <i key={player} aria-hidden="true" />)}<small>{allowed.filter((item) => item.short !== "GKP")[index]?.short} {count}</small></span>)}</div>)}</div><p className="formation-summary" aria-live="polite">{reason || `${formations.length} formations allowed`}</p><div className="position-bounds">{options.positions.map((position) => <fieldset key={position.id}><legend>{position.name}</legend>{(["min", "max"] as const).map((side) => <label key={side}>{side === "min" ? "Minimum" : "Maximum"}<span className="stepper"><button type="button" aria-label={`Decrease ${position.name} ${side}`} disabled={value(position.id, side) <= position.min_play || Boolean(reason)} onClick={() => setBound(position.id, side, value(position.id, side) - 1)}>−</button><output>{value(position.id, side)}</output><button type="button" aria-label={`Increase ${position.name} ${side}`} disabled={value(position.id, side) >= position.max_play || Boolean(reason)} onClick={() => setBound(position.id, side, value(position.id, side) + 1)}>+</button></span></label>)}</fieldset>)}</div></>}</section>;
+  const positions = options.positions;
+  const roles = positions.filter((position) => position.short !== "GKP");
+  const keeper = positions.find((position) => position.short === "GKP");
+  const available = roles.map((position) => ({ ...position, min: value(position.id, "min"), max: value(position.id, "max") }));
+  const sumMin = positions.reduce((sum, position) => sum + value(position.id, "min"), 0);
+  const sumMax = positions.reduce((sum, position) => sum + value(position.id, "max"), 0);
+  const constraint = sumMin > 11 ? "Minimums exceed the 11 starting places." : sumMax < 11 ? "Maximums do not allow 11 starting places." : available.some((position) => position.min > position.max) ? "A position minimum cannot exceed its maximum." : "";
+  const formations = (() => {
+    const result: number[][] = [];
+    const target = 11 - (keeper?.min_play ?? 1);
+    const visit = (index: number, current: number[]) => {
+      if (index === roles.length) {
+        if (current.reduce((total, count) => total + count, 0) === target) result.push(current);
+        return;
+      }
+      const position = roles[index]!;
+      for (let count = position.min_play; count <= position.max_play; count += 1) visit(index + 1, [...current, count]);
+    };
+    visit(0, []);
+    return result;
+  })();
+  const exclusionReason = (formation: number[]) => {
+    for (let index = 0; index < available.length; index += 1) {
+      const position = available[index]!;
+      const count = formation[index]!;
+      if (count < position.min) return `${position.name} requires at least ${position.min} starters.`;
+      if (count > position.max) return `${position.name} allows at most ${position.max} starters.`;
+    }
+    return "";
+  };
+  const setBound = (id: number, side: "min" | "max", nextValue: number) => {
+    const position = positions.find((item) => item.id === id)!;
+    const current = prefs.formation.find((item) => item.position === id) ?? { position: id, min: position.min_play, max: position.max_play };
+    const next = { ...current, [side]: nextValue };
+    if (next.min > next.max) return;
+    const rest = prefs.formation.filter((item) => item.position !== id);
+    const isDefault = next.min === position.min_play && next.max === position.max_play;
+    onChange(isDefault ? rest : [...rest, next].sort((a, b) => a.position - b.position));
+  };
+  const formationLabel = (formation: number[]) => formation.join("-");
+  const pitchRows = (formation: number[]) => [
+    { short: "FWD", count: formation[roles.findIndex((position) => position.short === "FWD")] ?? 0 },
+    { short: "MID", count: formation[roles.findIndex((position) => position.short === "MID")] ?? 0 },
+    { short: "DEF", count: formation[roles.findIndex((position) => position.short === "DEF")] ?? 0 },
+    { short: "GK", count: keeper?.min_play ?? 1 },
+  ];
+
+  return <section className="settings-card"><p className="eyebrow">PREFERENCES</p><h2>Formation</h2><p className="hint">Choose which starting formations remain available.</p>
+    {positions.length === 0 ? <p className="hint">Positions appear after a Snapshot is fetched.</p> : <>
+      <ul className="formation-grid" aria-label="Possible formations">
+        {formations.map((formation) => {
+          const label = formationLabel(formation);
+          const reason = exclusionReason(formation);
+          const reasonId = `formation-reason-${label}`;
+          return <li key={label} className={`formation-tile${reason ? " excluded" : ""}`} tabIndex={reason ? 0 : undefined} aria-label={`${label}${reason ? `. Excluded: ${reason}` : ". Allowed"}`} aria-describedby={reason ? reasonId : undefined} title={reason || undefined}>
+            <span className="formation-label">{label}</span>
+            <div className="pitch-mini" aria-hidden="true">
+              {pitchRows(formation).map((row) => <span className="pitch-row" key={row.short}><small>{row.short}</small><span className="pitch-players">{Array.from({ length: row.count }, (_, index) => <i key={index} />)}</span></span>)}
+            </div>
+            {reason && <span className="formation-reason" id={reasonId} role="tooltip">{reason}</span>}
+          </li>;
+        })}
+      </ul>
+      <p className="formation-summary" aria-live="polite">{constraint || `${formations.length - formations.filter((formation) => exclusionReason(formation)).length} formations allowed`}</p>
+      <div className="position-bounds">{positions.map((position) => <fieldset key={position.id}><legend>{position.name}</legend>{(["min", "max"] as const).map((side) => <label key={side}>{side === "min" ? "Minimum" : "Maximum"}<span className="stepper"><button type="button" aria-label={`Decrease ${position.name} ${side}`} disabled={value(position.id, side) <= position.min_play || Boolean(constraint)} onClick={() => setBound(position.id, side, value(position.id, side) - 1)}>−</button><output>{value(position.id, side)}</output><button type="button" aria-label={`Increase ${position.name} ${side}`} disabled={value(position.id, side) >= position.max_play || Boolean(constraint)} onClick={() => setBound(position.id, side, value(position.id, side) + 1)}>+</button></span></label>)}</fieldset>)}</div>
+    </>}
+  </section>;
 }
 
 function Transfers({ prefs, onHorizon, onHit }: { prefs: Preferences; onHorizon: (value: number) => void; onHit: (value: Preferences["hit_policy"]) => void }) {

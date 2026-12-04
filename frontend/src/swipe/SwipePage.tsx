@@ -6,7 +6,7 @@ import { clubAccents } from "../ui/clubs";
 import "./swipe.css";
 
 type Card = { player_id: number; name: string; team: string; position: number; price: number; form: number; xgi: number; availability: string; reason: string; category?: "transfer" | "bench"; photo_url?: string | null; badge_url?: string | null; fixtures: { opponent: string; difficulty: number; home: boolean }[] };
-type Run = { run_id: string; status: string; plan: unknown; shortlist: Card[]; swipes?: Swipe[] };
+type Run = { run_id: string; status: string; plan: unknown; approved?: boolean; shortlist: Card[]; swipes?: Swipe[] };
 type Swipe = { player_id: number; kind: "accept" | "reject" | "skip" | "lock" | "start" | "no_preference" };
 type Direction = Swipe["kind"];
 type Point = { x: number; y: number };
@@ -27,7 +27,7 @@ export function SwipePage() {
   const undoFrame = useRef<{ index: number; swipes: Swipe[] } | null>(null);
   const load = useCallback(() => api<Run>("/runs/latest").then(r => {
     setRun(r); const initial = r.swipes ?? []; setSwipes(initial); saved.current = initial;
-    const done = new Set(initial.map(x => x.player_id)); setIndex(r.shortlist.findIndex(x => !done.has(x.player_id)) < 0 ? r.shortlist.length : r.shortlist.findIndex(x => !done.has(x.player_id)));
+    const done = new Set(initial.map(x => x.player_id)); setIndex(r.plan && !r.approved ? 0 : r.shortlist.findIndex(x => !done.has(x.player_id)) < 0 ? r.shortlist.length : r.shortlist.findIndex(x => !done.has(x.player_id)));
   }).catch((e: Error) => setError(e.message)), []);
   useEffect(() => { void load(); }, [load]);
   useEffect(() => {
@@ -100,9 +100,9 @@ export function SwipePage() {
 
   if (error && !run) return <p role="alert">{error}</p>;
   if (!run) return <p role="status">Loading Shortlist…</p>;
-  if (run.plan) return <section className="swipe"><h1>Shortlist review complete</h1><p>Your Plan is ready.</p></section>;
+  if (run.plan && run.approved) return <section className="swipe"><h1>Shortlist locked</h1><p>This Plan is approved, so its reactions can no longer change.</p><a href="/">Return to Plan</a></section>;
   if (!run.shortlist?.length) return <section className="swipe"><h1>Shortlist</h1><p>{run.status === "running" ? "Preparing the Shortlist…" : "Start a Run to prepare the Shortlist."}</p>{run.status !== "running" && <button onClick={() => void api<{ run_id: string }>("/runs", { method: "POST" }).then(r => setRun({ run_id: r.run_id, status: "running", plan: null, shortlist: [] })).catch((e: Error) => setError(e.message))}>Start Run</button>}</section>;
-  if (!card) return <section className="swipe"><h1>Review complete</h1>{error && <p role="alert">{error}</p>}<div className="swipe-overview" aria-label="Shortlist overview">{run.shortlist.map((item, i) => { const current = swipes.find(x => x.player_id === item.player_id); return <button key={item.player_id} onClick={() => setIndex(i)}>{i + 1}<span>{current ? stamp[current.kind] : "Not reviewed"}</span></button>; })}</div><button disabled={busy} onClick={() => void decide("continue")}>Continue to Plan</button></section>;
+  if (!card) return <section className="swipe"><h1>Review complete</h1>{error && <p role="alert">{error}</p>}<div className="swipe-overview" aria-label="Shortlist overview">{run.shortlist.map((item, i) => { const current = swipes.find(x => x.player_id === item.player_id); return <button key={item.player_id} onClick={() => setIndex(i)}>{i + 1}<span>{current ? stamp[current.kind] : "Not reviewed"}</span></button>; })}</div>{run.plan ? <a href="/">Return to Plan</a> : <button disabled={busy} onClick={() => void decide("continue")}>Continue to Plan</button>}</section>;
   const reaction = swipes.find(x => x.player_id === card.player_id);
   const accent = (clubAccents as Record<string, string>)[card.team] ?? "var(--border)";
   return <section className="swipe">
@@ -118,7 +118,7 @@ export function SwipePage() {
     </article>
     {reaction && <p className="current-reaction">Current reaction: <strong>{stamp[reaction.kind]}</strong></p>}
     <div className="swipe-actions">{card.category === "bench" ? <><button className="action-reject" onClick={() => void decide("reject")} disabled={busy}>No preference ←</button><button onClick={() => void decide("skip")} disabled={busy}>Skip ↓</button><button className="primary" onClick={() => void decide("accept")} disabled={busy}>Start him →</button></> : <><button className="action-reject" onClick={() => void decide("reject")} disabled={busy}>Reject ←</button><button onClick={() => void decide("skip")} disabled={busy}>Skip ↓</button><button className="action-lock" onClick={() => void decide("lock")} disabled={busy}>Super like ↑</button><button className="primary" onClick={() => void decide("accept")} disabled={busy}>Accept →</button></>}</div>
-    <button disabled={busy} onClick={() => void decide("continue")}>Continue with Swipes so far</button>{error && <p role="alert">{error}</p>}<p className="muted">Use arrow keys or swipe the card. Swipes save as you go.</p>
+    {run.plan ? <a href="/">Return to Plan</a> : <button disabled={busy} onClick={() => void decide("continue")}>Continue with Swipes so far</button>}{error && <p role="alert">{error}</p>}<p className="muted">Use arrow keys or swipe the card. Swipes save as you go.</p>
     {toast && <div className="swipe-toast" role="status"><span>{toast}</span><button onClick={() => void undo()} disabled={busy}>Undo</button></div>}
   </section>;
 }

@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { PreferencesPage } from "./PreferencesPage";
+import { RunPanel } from "./RunPanel";
 import type { Preferences, Run } from "./types";
 import type { Player } from "../players/search";
 
@@ -152,7 +153,7 @@ const DONE: Run = {
 test("runs on demand and shows the explanation, rules and notices", async () => {
   routes["POST /api/runs"] = () => ({ status: 202, body: { run_id: "abc" } });
   routes["GET /api/runs/abc"] = () => ({ body: DONE });
-  render(<PreferencesPage pollMs={1} />);
+  render(<RunPanel pollMs={1} playerLabel={(id) => `player ${id}`} positions={[]} />);
 
   fireEvent.click(await screen.findByRole("button", { name: "Run now" }));
 
@@ -177,7 +178,7 @@ test("a failed run shows the failure and the manual fallback link", async () => 
       },
     },
   });
-  render(<PreferencesPage />);
+  render(<RunPanel pollMs={1} playerLabel={(id) => `player ${id}`} positions={[]} />);
 
   const alert = await screen.findByRole("alert");
   expect(alert.textContent).toContain("Could not get current FPL data");

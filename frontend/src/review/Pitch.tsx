@@ -2,8 +2,9 @@ import type { CurrentTeam, Player } from "./types";
 import { availability, money, pts } from "./format";
 import { Avatar } from "../players/PlayerSearch";
 import type { Player as SearchPlayer } from "../players/search";
+import { clubAccents } from "../ui/clubs";
 
-function Card({ p, captain, vice, players }: { p: Player; captain: boolean; vice: boolean; players: SearchPlayer[] }) {
+function Card({ p, captain, vice, players, benchOrder }: { p: Player; captain: boolean; vice: boolean; players: SearchPlayer[]; benchOrder?: string }) {
   const flag = availability(p);
   const indexed = players.find((player) => player.id === p.id);
   const visual: SearchPlayer = indexed ?? {
@@ -13,7 +14,8 @@ function Card({ p, captain, vice, players }: { p: Player; captain: boolean; vice
     projected_points: p.projected_points,
   };
   return (
-    <li className={`card${flag ? " flagged" : ""}`} data-testid={`player-${p.id}`}>
+    <li className={`card${flag ? " flagged" : ""}`} data-testid={`player-${p.id}`} style={{ "--club-accent": (clubAccents as Record<string, string>)[p.club] ?? "var(--border)" } as React.CSSProperties}>
+      {benchOrder && <span className="bench-order">{benchOrder}</span>}
       <span className="player-title"><Avatar player={visual} size="small" /><strong>{p.name}</strong></span>
       {captain && <abbr title="Captain">C</abbr>}
       {vice && <abbr title="Vice-captain">V</abbr>}
@@ -49,18 +51,15 @@ export function Pitch({
   return (
     <section aria-label={label} className="pitch-wrap">
       <div className="pitch">
-        {rows.map((row, i) => (
-          <ul key={i} className="line">
-            {row.map((p) => (
-              <Card key={p.id} p={p} captain={p.id === captain} vice={p.id === vice} players={players} />
-            ))}
+        {rows.map((row, i) => <div className="pitch-row" key={i}>
+          <span className="position-label">{(["GK", "DEF", "MID", "FWD"] as const)[i]}</span>
+          <ul className="line" aria-label={({ GK: "Goalkeeper row", DEF: "Defender row", MID: "Midfielder row", FWD: "Forward row" } as const)[(["GK", "DEF", "MID", "FWD"] as const)[i]]}>
+            {row.map((p) => <Card key={p.id} p={p} captain={p.id === captain} vice={p.id === vice} players={players} />)}
           </ul>
-        ))}
+        </div>)}
       </div>
       <ul className="bench" aria-label="Bench">
-        {bench.map((p) => (
-          <Card key={p.id} p={p} captain={p.id === captain} vice={p.id === vice} players={players} />
-        ))}
+        {bench.map((p, i) => <Card key={p.id} p={p} captain={p.id === captain} vice={p.id === vice} players={players} benchOrder={i === 0 ? "Bench GK" : `Bench ${i}`} />)}
       </ul>
     </section>
   );

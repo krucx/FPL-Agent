@@ -80,8 +80,13 @@ export function ApproveScreen({
   if (checklist) return <ChecklistView checklist={checklist} />;
   return (
     <section aria-label="Approve">
+      <nav className="gw-steps" aria-label="Gameweek steps">
+        <a href="/swipe">1 <span>Shortlist</span></a>
+        <a href="/">2 <span>Plan</span></a>
+        <button type="button" aria-current="step">3 <span>Approve</span></button>
+      </nav>
       <h2>Approve the Plan</h2>
-      <ul>
+      <ul className="approve-summary">
         {dryRun && <li>Dry run is enabled: no FPL changes will be sent.</li>}
         {plan.transfers.length > 0 && !transfersWriteVerified && (
           <li>
@@ -98,6 +103,9 @@ export function ApproveScreen({
         <li>
           Captain {plan.captain.name}, vice-captain {plan.vice_captain.name}
         </li>
+        <li>Starting XI: {playerSummary(plan.xi)}</li>
+        <li>Bench order: {playerSummary(plan.bench)}</li>
+        <li>Chip: {plan.chip ?? "None"}</li>
         <li>
           Projected {plan.projected_points.toFixed(1)} vs {plan.keep_points.toFixed(1)} keeping the
           current team ({signed(plan.net_gain)} after the hit)

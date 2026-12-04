@@ -39,6 +39,7 @@ class Run:
     lessons_applied: list[str] = field(default_factory=list)
     shortlist: list[dict[str, Any]] = field(default_factory=list)
     swipes: list[dict[str, Any]] = field(default_factory=list)
+    approved: bool = False
     failure: dict[str, Any] | None = None
     llm_calls: int = 0
     trace_id: str | None = None

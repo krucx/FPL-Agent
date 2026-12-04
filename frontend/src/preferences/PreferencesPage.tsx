@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
-import { RunPanel } from "./RunPanel";
 import type { BetKind, FormationBound, Options, PlayersIndex, Preferences, Preset } from "./types";
 import { PlayerSearch } from "../players/PlayerSearch";
 import type { Player } from "../players/search";
@@ -178,7 +177,6 @@ export function PreferencesPage({ pollMs = 2000 }: { pollMs?: number }) {
           )}
         </div>
       </form>
-      <RunPanel pollMs={pollMs} playerLabel={playerLabel} positions={options.positions} />
     </div>
   );
 }

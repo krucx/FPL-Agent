@@ -6,11 +6,12 @@ interface Props {
   pollMs: number;
   playerLabel: (id: number) => string;
   positions: Position[];
+  onComplete?: () => void;
 }
 
 // Start a Run on demand and show where the latest one stands: its explanation, the solver rules
 // the Preferences became, any notices, or the failure with the manual fallback.
-export function RunPanel({ pollMs, playerLabel, positions }: Props) {
+export function RunPanel({ pollMs, playerLabel, positions, onComplete }: Props) {
   const [run, setRun] = useState<Run | null>(null);
   const [error, setError] = useState<string | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -40,6 +41,7 @@ export function RunPanel({ pollMs, playerLabel, positions }: Props) {
       if (timer.current) clearTimeout(timer.current);
     };
   }, [follow]);
+  useEffect(() => { if (run?.status === "done") onComplete?.(); }, [run?.status, onComplete]);
 
   const start = async () => {
     setError(null);
@@ -76,7 +78,7 @@ function RunDetails({ run, playerLabel, positions }: { run: Run } & Omit<Props, 
   return (
     <div className={`run ${run.status}`}>
       <p className="meta">
-        {run.status === "running" ? "Running" : run.status === "done" ? "Finished" : "Failed"}
+        {run.status === "running" ? "Running" : run.status === "paused" ? "Shortlist ready" : run.status === "done" ? "Finished" : "Failed"}
         {run.gameweek ? ` · Gameweek ${run.gameweek}` : ""}
         {run.elapsed_s !== null ? ` · ${Math.round(run.elapsed_s)}s` : ""} · {run.llm_calls} LLM calls
       </p>

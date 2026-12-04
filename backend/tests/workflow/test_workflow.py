@@ -318,6 +318,26 @@ def test_swipe_pause_resumes_with_reactions_after_restart(tmp_path: Path) -> Non
     ]
 
 
+def test_finished_plan_reopens_deterministically_without_an_llm_call(tmp_path: Path) -> None:
+    from fpl_agent.shortlist import Reaction
+
+    clock = [TAKEN]
+    wf = make_workflow(tmp_path, [reply(GOOD_EXPLANATION)], review_swipes=True, now=lambda: clock[0])
+    paused = wf.run()
+    finished = wf.submit_swipes(paused.run_id, [])
+    assert finished.status == "done" and finished.plan
+    calls_before = finished.llm_calls
+
+    changed = wf.reopen_swipes(paused.run_id, [Reaction(18, "reject")])
+    repeated = wf.reopen_swipes(paused.run_id, [Reaction(18, "reject")])
+
+    assert changed.plan == repeated.plan
+    assert changed.rules and 18 in changed.rules["bans"]
+    assert changed.explanation and changed.explanation["source"] == "deterministic"
+    assert changed.llm_calls == repeated.llm_calls == calls_before
+    assert changed.plan is not None
+
+
 @pytest.mark.parametrize("kind", ["accept", "reject", "skip", "lock"])
 def test_every_transfer_swipe_reaches_the_resulting_plan(tmp_path: Path, kind: str) -> None:
     from fpl_agent.shortlist import Reaction

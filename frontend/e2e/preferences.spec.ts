@@ -16,5 +16,5 @@ test("preferences are saved and still there after a reload", async ({ page }) =>
   await expect(page.getByLabel(/Play it safe/)).toBeChecked();
   await expect(page.getByText(/Lock P67/)).toBeVisible();
   await expect(page.getByLabel("Max Hits per Gameweek")).toHaveValue("0");
-  await expect(page.getByRole("button", { name: "Run now" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Run now" })).toHaveCount(0);
 });

@@ -1,5 +1,23 @@
-.run-history { max-width: 880px; margin: 0 auto; padding: 16px; }
-.run-history-card { display: flex; justify-content: space-between; gap: 20px; align-items: center; margin: 12px 0; padding: 16px; border: 1px solid #d9dee7; border-radius: 8px; background: #fff; }
-.run-history-card h2 { margin: 0 0 6px; font-size: 1.1rem; }
-.run-history-card p { margin: 4px 0; }
-.run-history-card a { white-space: nowrap; }
+.history-page { display: grid; gap: 1.25rem; }
+.history-heading { display: flex; align-items: end; justify-content: space-between; gap: 1rem; }
+.history-heading > p { color: var(--muted); margin: 0 0 .55rem; }
+.history-table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.history-table { width: 100%; border-collapse: collapse; text-align: left; }
+.history-table th, .history-table td { padding: .95rem 1rem; border-bottom: 1px solid var(--border); white-space: nowrap; }
+.history-table thead { background: var(--background); color: var(--muted); font-size: .78rem; letter-spacing: .04em; text-transform: uppercase; }
+.history-table tbody tr:last-child > * { border-bottom: 0; }
+.history-table tbody th { font-weight: 650; }
+.run-status { display: inline-flex; align-items: center; gap: .5rem; padding: .25rem .6rem; border-radius: 999px; background: var(--accent); font-size: .85rem; font-weight: 650; }
+.status-dot { width: .45rem; height: .45rem; border-radius: 50%; background: var(--muted); }
+.run-status-done .status-dot, .run-status-completed .status-dot { background: var(--success); }
+.run-status-failed .status-dot, .run-status-error .status-dot { background: var(--danger); }
+.trace-link { color: var(--primary); font-weight: 650; text-decoration-thickness: .08em; text-underline-offset: .18em; }
+.muted-value { color: var(--muted); }
+.history-state { display: grid; gap: .25rem; padding: 1.25rem; border: 1px dashed var(--border); border-radius: var(--radius); background: var(--surface); color: var(--muted); }
+.history-state strong { color: var(--foreground); }
+.history-error { border-style: solid; }
+@media (max-width: 600px) {
+  .history-heading { align-items: start; flex-direction: column; gap: .25rem; }
+  .history-table { min-width: 690px; }
+  .history-table th, .history-table td { padding: .8rem .75rem; }
+}

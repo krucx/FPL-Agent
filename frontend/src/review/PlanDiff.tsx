@@ -1,7 +1,6 @@
 import { useState } from "react";
 import type { Player, Plan } from "./types";
 import { money, pts, signed } from "./format";
-import { Pitch } from "./Pitch";
 import { PlayerSearch } from "../players/PlayerSearch";
 import type { Player as SearchPlayer } from "../players/search";
 import { CollapsibleSection } from "../ui/CollapsibleSection";
@@ -77,14 +76,6 @@ export function PlanDiff({
         <p>{plan.transfers.length ? plan.transfers.map((t) => `${t.out.name} out, ${t.in.name} in`).join("; ") : "No transfers are proposed."}</p>
         <p>Projected points: {pts(plan.projected_points)} vs {pts(plan.keep_points)} keeping the current team ({signed(plan.net_gain)} {plan.hit_cost > 0 ? "net after the hit" : "net"}).</p>
       </div>
-      <Pitch
-        label="Proposed team"
-        xi={plan.xi}
-        bench={plan.bench}
-        captain={plan.captain.id}
-        vice={plan.vice_captain.id}
-        players={players}
-      />
       <details className="edit">
         <summary>Edit this Plan</summary>
         <PlayerSearch label="Captain" players={plan.xi.map(toSearch)} selectedId={plan.captain.id} mineIds={plan.xi.map((p) => p.id)} allow={() => !busy} onSelect={(p) => onEdit({ captain: p.id })} />

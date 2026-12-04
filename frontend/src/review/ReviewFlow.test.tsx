@@ -36,14 +36,17 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-test("shows the current team with prices, flags, captain and projections", async () => {
+test("shows both teams with prices, flags, captain and one merged bench", async () => {
   render(<ReviewPage />);
   const team = await screen.findByRole("region", { name: "Current team" });
   expect(within(team).getByText("Haaland")).toBeTruthy();
   expect(within(team).getAllByText(/£6\.0m/).length).toBeGreaterThan(0);
   expect(within(team).getByText("Doubtful 75%")).toBeTruthy();
   expect(within(team).getByTitle("Captain")).toBeTruthy();
-  expect(within(within(team).getByRole("list", { name: "Bench" })).getByText("Flekken")).toBeTruthy();
+  const comparison = screen.getByRole("group", { name: "Bench comparison" });
+  expect(within(comparison).getAllByText(/Flekken/)).toHaveLength(2);
+  expect(screen.getByRole("region", { name: "Proposed team" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Team comparison" }).getAttribute("aria-expanded")).toBe("true");
 });
 
 test("fixture grid highlights doubles and blanks", async () => {

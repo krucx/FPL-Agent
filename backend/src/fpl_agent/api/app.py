@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -51,6 +52,7 @@ def create_app(
     app.include_router(review_router, prefix="/api")
     app.state.workflow = workflow
     app.state.workflow.resume_unfinished()  # a Run cut off by a restart carries on
+    app.state.workflow.continue_overdue_swipes(datetime.now(UTC))
     app.include_router(workflow_router, prefix="/api")
     if frontend_dist is not None and frontend_dist.is_dir():
         app.mount("/", SpaFiles(directory=frontend_dist, html=True), name="frontend")

@@ -48,3 +48,43 @@ test("Settings subsections are deep-linkable, keyboard usable, responsive and ac
   await expect(page.getByRole("tooltip").first()).toBeVisible();
   await expectNoSeriousA11yIssues(page);
 });
+
+test("Formation controls fit the viewport at phone, tablet, and desktop widths", async ({ page }) => {
+  mkdirSync("../docs/screenshots/ui/round3-96", { recursive: true });
+  await page.goto("/settings/formation");
+
+  for (const theme of ["light", "dark"] as const) {
+    for (const width of [390, 600, 768, 900, 1024, 1280] as const) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.getByRole("combobox", { name: "Theme" }).selectOption(theme);
+      await page.goto("/settings/formation");
+      await expect(page.getByRole("heading", { name: "Formation" })).toBeVisible();
+
+      const bounds = page.locator(".position-bounds");
+      await expect(bounds.locator("fieldset")).toHaveCount(4);
+      await expect(bounds.getByRole("button", { name: /^(Decrease|Increase) .+ (min|max)$/ })).toHaveCount(16);
+      const overflowing = await page.evaluate(() => {
+        const viewport = document.documentElement.clientWidth;
+        const controls = [...document.querySelectorAll<HTMLElement>(".position-bounds fieldset, .position-bounds button, .position-bounds output")];
+        return {
+          document: document.documentElement.scrollWidth,
+          viewport,
+          overflowElements: [...document.querySelectorAll<HTMLElement>("body *")]
+            .filter((element) => element.getBoundingClientRect().right > viewport)
+            .slice(0, 8)
+            .map((element) => `${element.tagName}.${element.className} ${element.getBoundingClientRect().right}`),
+          clipped: controls.filter((element) => {
+            const rect = element.getBoundingClientRect();
+            return rect.left < 0 || rect.right > viewport;
+          }).map((element) => element.outerHTML),
+        };
+      });
+      expect(overflowing.document, `horizontal page overflow at ${width}px in ${theme}: ${overflowing.overflowElements.join(", ")}`).toBeLessThanOrEqual(overflowing.viewport);
+      expect(overflowing.clipped, `Formation controls clipped at ${width}px in ${theme}`).toEqual([]);
+      await expectNoSeriousA11yIssues(page);
+      if (width === 390 || width === 768 || width === 1280) {
+        await page.screenshot({ path: `../docs/screenshots/ui/round3-96/formation-${theme}-${width}.png`, fullPage: true });
+      }
+    }
+  }
+});

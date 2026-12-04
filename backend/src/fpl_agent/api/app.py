@@ -181,6 +181,10 @@ def create_app(
             team, captain, vice = load_team(Path(data_dir) / "team.json")
             return team, captain, vice, load_used_chips(Path(data_dir) / "team.json")
 
+    def latest_run_id() -> str | None:
+        run = workflow.store.latest_run()
+        return run.run_id if run is not None else None
+
     app.state.review = ReviewService(
         Path(data_dir),
         rules=workflow.current_rules,
@@ -190,6 +194,7 @@ def create_app(
         applier=applier,
         dry_run=apply_settings["dry_run"],
         transfers_write_verified=apply_settings["transfers_write_verified"],
+        latest_run_id=latest_run_id,
     )
     app.include_router(review_router, prefix="/api")
     app.include_router(settings_router, prefix="/api")

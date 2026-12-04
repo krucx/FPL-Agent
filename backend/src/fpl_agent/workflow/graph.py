@@ -249,6 +249,7 @@ class RecommendationWorkflow:
             started_at=s["started_at"],
             gameweek=s.get("gameweek"),
             plan=s.get("plan"),
+            projections=s.get("projections"),
             rules=s.get("rules"),
             explanation=s.get("explanation"),
             notices=list(s.get("notices", [])),

@@ -37,6 +37,7 @@ test("This Gameweek has keyboard steps, accessible contrast, and no phone page o
       if (await fixtureToggle.getAttribute("aria-expanded") === "false") await fixtureToggle.click();
       const fixtures = page.getByRole("region", { name: "Fixture difficulty" });
       await expect(fixtures.locator("img").first()).toHaveAttribute("src", /^\/assets\/clubs\//);
+      await expect.poll(() => fixtures.locator("img").first().evaluate((image) => (image as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
       if (width === 390) {
         const sizes = await page.evaluate(() => ({ client: document.documentElement.clientWidth, scroll: document.documentElement.scrollWidth }));
         expect(sizes.scroll).toBeLessThanOrEqual(sizes.client);

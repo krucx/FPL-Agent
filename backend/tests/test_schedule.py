@@ -33,6 +33,7 @@ def test_missed_main_run_starts_on_wake_once_before_deadline(tmp_path, make_clie
         approved=lambda _gw, _plan: False,
         notify=notices.append,
         now=clock,
+        continue_overdue_swipes=lambda _now: None,
     )
 
     scheduler.tick()
@@ -61,6 +62,7 @@ def test_scheduled_run_completion_is_not_hidden_by_a_later_run(tmp_path, make_cl
         approved=lambda _gw, _plan: False,
         notify=notices.append,
         now=clock,
+        continue_overdue_swipes=lambda _now: None,
     )
 
     scheduler.tick()
@@ -88,6 +90,7 @@ def test_three_hour_check_keeps_plan_and_approval_when_no_trigger(tmp_path, make
         recheck=lambda _plan, _before, _after: (checks.append(now()), [])[1],
         notify=notices.append,
         now=now,
+        continue_overdue_swipes=lambda _now: None,
     )
 
     scheduler.tick()
@@ -184,6 +187,7 @@ def test_unapproved_plan_gets_one_urgent_reminder_with_manual_fallback(tmp_path,
         approved=lambda _gw, _plan: False,
         notify=notices.append,
         now=now,
+        continue_overdue_swipes=lambda _now: None,
     )
 
     scheduler.tick()
@@ -209,6 +213,7 @@ def test_deadline_without_completed_plan_notifies_and_does_not_start_a_run(tmp_p
         approved=lambda _gw, _plan: False,
         notify=notices.append,
         now=now,
+        continue_overdue_swipes=lambda _now: None,
     )
 
     scheduler.tick()
@@ -234,6 +239,7 @@ def test_configured_main_run_lead_uses_fpl_deadline(tmp_path, make_client):
         approved=lambda _gw, _plan: False,
         notify=lambda _notice: None,
         now=now,
+        continue_overdue_swipes=lambda _now: None,
     )
 
     scheduler.tick()
@@ -267,6 +273,7 @@ def test_scheduler_retries_a_failed_main_start_on_the_next_tick(tmp_path, make_c
         approved=lambda _gw, _plan: False,
         notify=notices.append,
         now=clock,
+        continue_overdue_swipes=lambda _now: None,
     )
 
     scheduler.tick()
@@ -300,6 +307,7 @@ def test_scheduler_retries_snapshot_fetch_then_notifies_if_all_attempts_fail(tmp
         notify=notices.append,
         now=clock,
         sleep=sleeps.append,
+        continue_overdue_swipes=lambda _now: None,
     )
 
     scheduler.tick()
@@ -332,6 +340,7 @@ def test_snapshot_retry_recovers_without_a_failure_notification(tmp_path, make_c
         notify=notices.append,
         now=lambda: now,
         sleep=sleeps.append,
+        continue_overdue_swipes=lambda _now: None,
     )
 
     scheduler.tick()
@@ -360,6 +369,7 @@ def test_main_run_fetch_failure_notifies_even_without_a_gameweek(tmp_path, make_
         approved=lambda _gw, _plan: False,
         notify=notices.append,
         now=clock,
+        continue_overdue_swipes=lambda _now: None,
     )
 
     scheduler.tick()
@@ -383,6 +393,7 @@ def test_wake_after_a_previous_deadline_reports_the_missed_gameweek(tmp_path, ma
         approved=lambda _gw, _plan: False,
         notify=notices.append,
         now=lambda: now,
+        continue_overdue_swipes=lambda _now: None,
     )
 
     scheduler.tick()

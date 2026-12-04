@@ -4,6 +4,8 @@ from dataclasses import dataclass
 import pytest
 
 from fpl_agent.retro import RetrospectiveService, team_id
+from fpl_agent.shortlist.store import save_swipes
+from fpl_agent.workflow.store import AgentStore
 
 
 @dataclass
@@ -57,3 +59,30 @@ def test_run_fetches_public_final_data_and_persists_comparison(make_client, rout
     assert result["swipe_summary"] == {"accept": 1}
     assert json.loads((tmp_path / "retrospectives.json").read_text())[0]["gameweek"] == 13
     assert service.run_finalized() == []
+
+
+def test_default_swipe_source_reads_the_agent_database(make_client, routes, tmp_path):
+    routes["/api/bootstrap-static/"] = {
+        "events": [{"id": 13, "finished": True, "data_checked": True}],
+        "elements": [],
+        "teams": [],
+    }
+    routes["/api/entry/5/event/13/picks/"] = {"picks": [], "entry_history": {}}
+    routes["/api/entry/5/history/"] = {"current": [{"event": 13, "points": 22}]}
+    routes["/api/entry/5/transfers/"] = []
+    routes["/api/event/13/live/"] = {"elements": []}
+    db_path = tmp_path / "agent.db"
+    AgentStore(db_path)
+    save_swipes(
+        db_path,
+        "run-1",
+        13,
+        [{"player_id": 8, "category": "transfer"}],
+        [{"player_id": 8, "kind": "accept"}],
+    )
+    service = RetrospectiveService(tmp_path, client=make_client(), entry_id=5)
+
+    result = service.run(13)
+
+    assert result["swipes"][0]["player_id"] == 8
+    assert result["swipe_summary"] == {"accept": 1}

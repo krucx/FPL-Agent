@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib
 import json
 import os
 import re
@@ -14,6 +13,7 @@ from typing import Any, Protocol, cast
 
 from fpl_agent.fpl_client import FplClient, FplResponse
 from fpl_agent.llm.grounding import check_grounding
+from fpl_agent.shortlist.store import list_swipes
 from fpl_agent.snapshot import Snapshot
 from fpl_agent.workflow.lessons import Lesson
 
@@ -43,22 +43,14 @@ class SwipeSource(Protocol):
     def list_swipes(self, gameweek: int) -> list[Swipe]: ...
 
 
-class EmptySwipeSource:
-    """No Swipe source is installed until the shortlist storage lands."""
-
-    def list_swipes(self, gameweek: int) -> list[Swipe]:
-        return []
-
-
 class ShortlistSwipeSource:
-    """Adapter for the #9 SQLite storage contract, imported lazily during integration."""
+    """Reads the #9 Swipe history from this Retrospective's agent database."""
+
+    def __init__(self, db_path: Path) -> None:
+        self.db_path = db_path
 
     def list_swipes(self, gameweek: int) -> list[Swipe]:
-        try:
-            store = importlib.import_module("fpl_agent.shortlist.store")
-        except ImportError:
-            return []
-        return cast(list[Swipe], store.list_swipes(gameweek))
+        return cast(list[Swipe], list_swipes(gameweek, db_path=self.db_path))
 
 
 def team_id(data_dir: Path | None = None) -> int:
@@ -344,7 +336,7 @@ class RetrospectiveService:
         self.client = client or FplClient()
         self.entry_id = entry_id
         self.router_factory = router_factory
-        self.swipe_source = swipe_source or ShortlistSwipeSource()
+        self.swipe_source = swipe_source or ShortlistSwipeSource(self.data_dir / "agent.db")
         self._auto_stop = threading.Event()
         self._auto_thread: threading.Thread | None = None
 

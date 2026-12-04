@@ -81,7 +81,7 @@ class Scheduler:
         ]
         | None = None,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
-        continue_overdue_swipes: Callable[[datetime], None] | None = None,
+        continue_overdue_swipes: Callable[[datetime], object],
         sleep: Callable[[float], None] = time.sleep,
         fetch_attempts: int = 3,
         retry_delay_s: float = 10.0,
@@ -111,7 +111,7 @@ class Scheduler:
         self._review_url = review_url
         self._recheck = recheck or plan_stale_reasons
         self._now = now
-        self._continue_swipes = continue_overdue_swipes or (lambda _now: None)
+        self._continue_swipes = continue_overdue_swipes
         self._sleep = sleep
         self._fetch_attempts = fetch_attempts
         self._retry_delay = retry_delay_s

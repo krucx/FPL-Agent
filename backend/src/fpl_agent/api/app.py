@@ -7,7 +7,7 @@ import logging
 import threading
 import time
 from collections.abc import Mapping
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -78,10 +78,10 @@ def create_app(
         app.state.retrospectives.start_auto()
         app.router.on_shutdown.append(app.state.retrospectives.stop_auto)
     app.state.workflow.resume_unfinished()  # a Run cut off by a restart carries on
+    app.state.workflow.continue_overdue_swipes(datetime.now(UTC))
     app.include_router(workflow_router, prefix="/api")
     if schedule_enabled:
         assert snapshot_source is not None
-        continue_swipes = getattr(workflow, "continue_overdue_swipes", None)
         scheduler = Scheduler(
             Path(data_dir),
             fetch_snapshot=snapshot_source,
@@ -92,7 +92,7 @@ def create_app(
             approved=lambda gw, plan: _is_approved(Path(data_dir), gw, plan),
             notify=notify or MacOSNotifier(),
             review_url=review_url,
-            continue_overdue_swipes=continue_swipes,
+            continue_overdue_swipes=workflow.continue_overdue_swipes,
         )
         app.state.scheduler = scheduler
         threading.Thread(target=_scheduler_loop, args=(scheduler,), daemon=True).start()

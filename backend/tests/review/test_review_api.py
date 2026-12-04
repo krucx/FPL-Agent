@@ -132,6 +132,37 @@ def test_check_refetches_data_at_the_boundary(tmp_path):
     assert result["replacement"]["id"] != plan_id
 
 
+def test_check_does_not_stale_a_plan_when_availability_improves(tmp_path):
+    players = owned_players(universe()) + [dict(STAR, status="d", chance_of_playing_next_round=50)]
+    write_data(tmp_path, players)
+    client = TestClient(create_app(tmp_path), base_url="http://localhost")
+    plan_id = open_review(client)["plan"]["id"]
+    improved = [
+        dict(p, status="a", chance_of_playing_next_round=100) if p["id"] == 99 else p
+        for p in players
+    ]
+    write_data(tmp_path, improved)
+
+    result = client.post(f"/api/plans/{plan_id}/check").json()
+
+    assert result == {"valid": True, "reasons": []}
+
+
+def test_check_ignores_chance_only_change_when_status_is_unchanged(tmp_path):
+    players = owned_players(universe()) + [dict(STAR, status="d", chance_of_playing_next_round=50)]
+    write_data(tmp_path, players)
+    client = TestClient(create_app(tmp_path), base_url="http://localhost")
+    plan_id = open_review(client)["plan"]["id"]
+    changed_chance = [
+        dict(p, chance_of_playing_next_round=90) if p["id"] == 99 else p for p in players
+    ]
+    write_data(tmp_path, changed_chance)
+
+    result = client.post(f"/api/plans/{plan_id}/check").json()
+
+    assert result == {"valid": True, "reasons": []}
+
+
 def test_check_fails_when_a_player_in_the_plan_is_flagged(tmp_path):
     client = TestClient(create_app(tmp_path), base_url="http://localhost")
     write_data(tmp_path)

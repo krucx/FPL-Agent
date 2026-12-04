@@ -50,7 +50,7 @@ class _Record:
     snap: Snapshot
     team: Team
     captain_override: int | None
-    signature: dict[int, tuple[str, int | None, int]]  # id -> (status, chance, cost)
+    signature: dict[int, tuple[str, int]]  # id -> (status, cost)
     chip: str | None = None  # the chip recommended with this Plan; played only if confirmed
     chip_warnings: tuple[str, ...] = ()
 
@@ -196,14 +196,15 @@ class ReviewService:
             reasons.append("the Deadline has passed")
         names = {p["id"]: p for p in latest.bootstrap["elements"]}
         bought = {t.in_id for t in rec.plan.transfers}
-        for pid, (status, chance, cost) in rec.signature.items():
+        for pid, (status, cost) in rec.signature.items():
             p = names[pid]
             if pid in bought and p["now_cost"] > cost:
                 reasons.append(
                     f"{p['web_name']} price changed from {cost / 10:.1f}m to "
                     f"{p['now_cost'] / 10:.1f}m"
                 )
-            if (p.get("status", "a"), p.get("chance_of_playing_next_round")) != (status, chance):
+            current_status = p.get("status", "a")
+            if current_status != status and current_status != "a":
                 reasons.append(f"{p['web_name']}'s availability changed in FPL's data")
         return reasons
 
@@ -292,15 +293,12 @@ class ReviewService:
         return view
 
     @staticmethod
-    def _signature(
-        snap: Snapshot, plan: Plan, team: Team
-    ) -> dict[int, tuple[str, int | None, int]]:
+    def _signature(snap: Snapshot, plan: Plan, team: Team) -> dict[int, tuple[str, int]]:
         by_id = {p["id"]: p for p in snap.bootstrap["elements"]}
         ids = {*plan.starting_xi, *plan.bench, *(o.player_id for o in team.players)}
         return {
             i: (
                 by_id[i].get("status", "a"),
-                by_id[i].get("chance_of_playing_next_round"),
                 by_id[i]["now_cost"],
             )
             for i in sorted(ids)

@@ -369,14 +369,17 @@ def _schedule(
 def _verdict(
     recommended: ChipAdvice | None, schedule: list[ChipScheduleEntry], gw: int
 ) -> ChipVerdict:
+    expiring_now = next(
+        (entry for entry in schedule if entry.window_stop == gw and entry.use_it_or_lose_it),
+        None,
+    )
+    if expiring_now:
+        return ChipVerdict("use it or lose it", expiring_now.reason)
     if recommended:
         return ChipVerdict("play now", recommended.reason)
     scheduled_now = next((e for e in schedule if e.gameweek == gw), None)
     if scheduled_now:
         return ChipVerdict("play now", scheduled_now.reason)
-    urgent = next((e for e in schedule if e.gameweek == gw and e.use_it_or_lose_it), None)
-    if urgent:
-        return ChipVerdict("use it or lose it", urgent.reason)
     held = next((e for e in schedule if e.name), None)
     if held:
         return ChipVerdict(

@@ -10,7 +10,9 @@ from fpl_agent.chips.model import (
     ChipAdvice,
     ChipReport,
     ChipRules,
+    ChipScheduleEntry,
     ChipSlot,
+    ChipVerdict,
     UsedChip,
     label,
 )
@@ -31,6 +33,7 @@ def advise(
     proj: dict[int, Projection] | None = None,
 ) -> ChipReport:
     rules = rules or ChipRules()
+    used = list(used)
     gw = snap.gameweek
     slots = build_slots(snap.rules.chips, used, gw)
     ctx = _Context(snap, team, proj or project(snap, rules.horizon), rules)
@@ -41,7 +44,19 @@ def advise(
     ]
     advice = _only_one(advice)
     recommended = next((a for a in advice if a.action == "play"), None)
-    return ChipReport(tuple(slots), tuple(advice), recommended, tuple(_warnings(slots, gw, rules)))
+    last_window = max((s.stop for s in slots), default=gw)
+    schedule_proj = project(snap, max(rules.horizon, last_window - gw + 1))
+    schedule_ctx = _Context(snap, team, schedule_proj, rules)
+    schedule = _schedule(slots, used, schedule_ctx, recommended)
+    verdict = _verdict(recommended, schedule, gw)
+    return ChipReport(
+        tuple(slots),
+        tuple(advice),
+        recommended,
+        tuple(_warnings(slots, gw, rules)),
+        tuple(schedule),
+        verdict,
+    )
 
 
 class _Context:
@@ -57,6 +72,9 @@ class _Context:
         for f in snap.fixtures:
             for club in (f["team_h"], f["team_a"]):
                 self.fixture_counts[(club, f["event"])] += 1
+        self.published_through = max(
+            (f["event"] for f in snap.fixtures if f.get("event") is not None), default=snap.gameweek
+        )
 
     def pts(self, pid: int, gw: int) -> float:
         return self.proj[pid].by_gameweek[gw]
@@ -257,3 +275,111 @@ def _warnings(slots: list[ChipSlot], gw: int, rules: ChipRules) -> list[str]:
             "it never recommends it."
         )
     return out
+
+
+def _chip_value(name: str, gw: int, ctx: _Context) -> float:
+    if name == "bboost":
+        return ctx.bench_points(gw)
+    if name == "3xc":
+        return ctx.captain_points(gw)
+    if name == "freehit":
+        return float(ctx.holes(gw))
+    if name == "wildcard":
+        return float(sum(1 for i in ctx.squad if ctx.proj[i].chance < ctx.rules.unhealthy_below))
+    return 0.0
+
+
+def _schedule(
+    slots: list[ChipSlot],
+    used: Iterable[UsedChip],
+    ctx: _Context,
+    recommended: ChipAdvice | None,
+) -> list[ChipScheduleEntry]:
+    pending = [s for s in slots if s.remaining > 0 and s.stop >= ctx.snap.gameweek]
+    pending.sort(
+        key=lambda s: (
+            0 if recommended and s.name == recommended.name else 1,
+            s.stop,
+            PRIORITY.index(s.name) if s.name in PRIORITY else 99,
+        )
+    )
+    claimed: set[int] = set()
+    result: list[ChipScheduleEntry] = []
+    for slot in pending:
+        candidates = [
+            g
+            for g in range(max(ctx.snap.gameweek, slot.start), slot.stop + 1)
+            if g not in claimed and g in ctx.gws
+        ]
+        if not candidates:
+            # API windows can extend beyond the published fixture list. Keep a provisional target.
+            candidates = [
+                g
+                for g in range(max(ctx.snap.gameweek, slot.start), slot.stop + 1)
+                if g not in claimed
+            ]
+        if recommended and recommended.name == slot.name and ctx.snap.gameweek in candidates:
+            candidates = [ctx.snap.gameweek]
+        if not candidates:
+            continue
+        all_window = [
+            (g, _chip_value(slot.name, g, ctx))
+            for g in range(max(ctx.snap.gameweek, slot.start), slot.stop + 1)
+            if g in ctx.gws
+        ]
+        scored = [(g, _chip_value(slot.name, g, ctx)) for g in candidates]
+        gw, value = max(scored, key=lambda item: (item[1], -item[0]))
+        preferred = max(all_window or scored, key=lambda item: (item[1], -item[0]))[0]
+        claimed.add(gw)
+        closing = slot.stop - ctx.snap.gameweek <= ctx.rules.expiry_warning_gws
+        provisional = gw > ctx.published_through
+        if closing:
+            reason = (
+                f"{slot.label} expires after Gameweek {slot.stop}; projected value is "
+                f"{value:.1f}, so use it rather than lose it."
+            )
+        else:
+            reason = (
+                f"Projected value is {value:.1f} in Gameweek {gw}, the best available "
+                "Gameweek in its window."
+            )
+        if gw != preferred:
+            reason += f" Moved from Gameweek {preferred} because another chip is scheduled then."
+        if provisional:
+            reason += " Provisional because FPL has not published fixtures that far ahead."
+        result.append(
+            ChipScheduleEntry(
+                slot.name,
+                slot.label,
+                gw,
+                round(value, 1) if slot.supported else None,
+                reason,
+                provisional,
+                closing,
+                slot.start,
+                slot.stop,
+                gw != preferred,
+            )
+        )
+    return sorted(
+        result, key=lambda e: (e.gameweek, PRIORITY.index(e.name) if e.name in PRIORITY else 99)
+    )
+
+
+def _verdict(
+    recommended: ChipAdvice | None, schedule: list[ChipScheduleEntry], gw: int
+) -> ChipVerdict:
+    if recommended:
+        return ChipVerdict("play now", recommended.reason)
+    scheduled_now = next((e for e in schedule if e.gameweek == gw), None)
+    if scheduled_now:
+        return ChipVerdict("play now", scheduled_now.reason)
+    urgent = next((e for e in schedule if e.gameweek == gw and e.use_it_or_lose_it), None)
+    if urgent:
+        return ChipVerdict("use it or lose it", urgent.reason)
+    held = next((e for e in schedule if e.name), None)
+    if held:
+        return ChipVerdict(
+            "hold", f"Hold this Gameweek; the schedule targets Gameweek {held.gameweek}."
+        )
+    return ChipVerdict("hold", "No unused chip is available in this Gameweek.")

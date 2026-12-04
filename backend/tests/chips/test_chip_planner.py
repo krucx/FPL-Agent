@@ -13,6 +13,7 @@ from fpl_agent.chips import (
     load_used_chips,
     may_auto_apply,
 )
+from fpl_agent.llm.grounding import check_grounding
 from plan_helpers import GW, OWNED_IDS, fixtures, owned_players, player, snapshot, team, universe
 
 ALL_DOUBLE = {t: [GW] for t in (1, 3, 5, 7)}  # every club in the synthetic league plays twice
@@ -185,6 +186,53 @@ def test_numbers_in_reasons_come_from_the_projection():
         )
     )["bboost"]
     assert a.value is not None and f"{a.value:.1f}" in a.reason
+
+
+def test_schedule_covers_both_windows_and_excludes_a_used_chip_window():
+    windows = [
+        chip(name, start, stop)
+        for name in ("wildcard", "freehit", "bboost", "3xc")
+        for start, stop in ((GW - 1, GW + 3), (GW + 4, GW + 7))
+    ]
+    report = advise(snap_with(chips=windows), team(), [UsedChip("wildcard", GW)])
+    assert len(report.schedule) == 7
+    assert {entry.name for entry in report.schedule} == {"wildcard", "freehit", "bboost", "3xc"}
+    assert all(entry.gameweek >= GW for entry in report.schedule)
+    assert len({entry.gameweek for entry in report.schedule}) == len(report.schedule)
+    assert next(e for e in report.schedule if e.name == "wildcard").window_start == GW + 4
+    snap = snap_with(chips=windows)
+    assert (
+        check_grounding(
+            [entry.reason for entry in report.schedule],
+            snap,
+            allowed_numbers=[entry.value for entry in report.schedule if entry.value is not None],
+        )
+        == []
+    )
+
+
+def test_schedule_marks_closing_window_and_keeps_chips_without_a_good_week():
+    report = advise(
+        snap_with(chips=[chip("bboost", GW, GW), chip("wildcard", GW, GW + 3)]),
+        team(),
+        [],
+        ChipRules(bench_boost_min_points=1_000),
+    )
+    boost = next(e for e in report.schedule if e.name == "bboost")
+    assert boost.gameweek == GW and boost.use_it_or_lose_it
+    assert boost.value is not None
+    assert "expires" in boost.reason
+
+
+def test_verdict_matches_scheduled_chip_for_this_gameweek():
+    report = advise(
+        snap_with(chips=[chip("bboost", GW, GW)]),
+        team(),
+        [],
+        ChipRules(bench_boost_min_points=1_000),
+    )
+    assert report.verdict.action == "play now"
+    assert report.recommended.name == "bboost"
 
 
 # ---- seams and guards -----------------------------------------------------------------------

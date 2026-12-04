@@ -310,14 +310,14 @@ def test_history_replay_runs_recommendation_workflow_with_fake_router_and_select
     engine = WorkflowReplayEngine(preferences=Preferences())
     result = run_evaluation(
         history,
-        prompt_version="explain-test-v7",
+        prompt_version="explain-v1",
         model="fake-model",
         replay=engine,
         router_factory=router_factory,
     )
 
     assert result.llm_calls == 1
-    assert result.prompt_version == "explain-test-v7"
+    assert result.prompt_version == "explain-v1"
     assert result.score.replay_label == "approximate availability"
     assert result.score.realised_points > 0
     assert result.preferences == Preferences().model_dump(mode="json")

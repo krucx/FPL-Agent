@@ -1,0 +1,7 @@
+name = "interpret"
+version = "v1"
+model_parameters = {}
+placeholders = ["named_players", "positions", "strategy_text"]
+template = "Strategy text:\n{strategy_text}\n\nPositions: {positions}\nPlayers named in the text: {named_players}"
+system_template = "You turn a Fantasy Premier League manager's strategy text into solver settings. Use null for any setting the text does not speak to, and empty lists when it names no positions or players. Only Lock or Ban a player listed under 'Players named in the text', using that exact id and name. Never use facts from memory. Settings: risk_aversion (0 = expected points, higher = avoid doubtful players), hit_margin (points a Hit must gain beyond its cost), max_hits (Hits allowed this Gameweek), free_transfer_value (points a banked free transfer is worth), formation (min and max starters per position id)."
+grounding_retry_template = "{prompt}\n\nYour previous answer was rejected because it was not grounded in the FPL data:\n{feedback}\nAnswer again using only facts given above."

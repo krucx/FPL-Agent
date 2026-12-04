@@ -1,2 +1,18 @@
 # FPL-Agent
 An agent for FPL (Premier League) that autonomously offers suggestions, analyses budgets and current situations, provides a future outlook for players, and sets the team before each game week’s deadline.
+
+## Develop
+
+Needs `uv` (Python 3.11+) and Node 20+.
+
+| Command | What it does |
+|---|---|
+| `make install` | install backend, evals and frontend dependencies |
+| `make check` | lint and test everything (backend, evals, frontend, infra) |
+| `make lint` / `make test` | one half of `check` |
+| `make snapshot` | fetch the next Gameweek's FPL data, check it is current, store a Snapshot, print the next Deadline and when it was taken |
+| `make health` | scan: API reachable, next Deadline, chips open; recorded as an OpenTelemetry trace |
+
+Everything is read-only against FPL: no sign-in, no writes. Snapshots and traces go to `data/` (git-ignored); the number of Gameweeks of Snapshots kept is `fpl-agent snapshot --retain N` (default 5). A stale or inconsistent Snapshot is refused with the reasons and nothing is stored.
+
+Layout: `backend/` (Python), `frontend/` (React, Vite, TypeScript), `evals/`, `infra/`, `docs/`.

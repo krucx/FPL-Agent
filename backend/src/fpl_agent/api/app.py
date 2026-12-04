@@ -6,7 +6,8 @@ import json
 import logging
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -23,6 +24,7 @@ from fpl_agent.notifications import MacOSNotifier
 from fpl_agent.retro import RetrospectiveService, team_id
 from fpl_agent.review.service import ReviewService
 from fpl_agent.schedule import REVIEW_URL, Scheduler
+from fpl_agent.telemetry import setup_tracing
 from fpl_agent.workflow.api import workflow_router
 from fpl_agent.workflow.graph import SnapshotSource, live_snapshot
 from fpl_agent.workflow.service import WorkflowService
@@ -53,10 +55,25 @@ def create_app(
     notify: Any | None = None,
     review_url: str = REVIEW_URL,
 ) -> FastAPI:
-    app = FastAPI(title="FPL Agent", docs_url=None, redoc_url=None)
+    provider = setup_tracing()
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        try:
+            yield
+        finally:
+            provider.shutdown()
+
+    app = FastAPI(title="FPL Agent", docs_url=None, redoc_url=None, lifespan=lifespan)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=LOCAL_HOSTS)
-    snapshot_source = fetch_snapshot or (live_snapshot() if schedule_enabled else None)
-    workflow = WorkflowService(Path(data_dir), fetch_snapshot=snapshot_source)
+    snapshot_source = fetch_snapshot or (
+        live_snapshot(tracer=provider.get_tracer("fpl_agent")) if schedule_enabled else None
+    )
+    workflow = WorkflowService(
+        Path(data_dir),
+        fetch_snapshot=snapshot_source,
+        tracer=provider.get_tracer("fpl_agent"),
+    )
     # the review's Plan follows the owner's Preferences, as the latest Run interpreted them
     static = list(fallbacks or [])
     app.state.review = ReviewService(

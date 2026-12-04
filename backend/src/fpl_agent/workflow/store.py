@@ -15,6 +15,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
+from fpl_agent.telemetry import trace_url
 from fpl_agent.workflow.interpret import LastGood
 from fpl_agent.workflow.lessons import Lesson
 from fpl_agent.workflow.preferences import Preferences
@@ -40,11 +41,18 @@ class Run:
     swipes: list[dict[str, Any]] = field(default_factory=list)
     failure: dict[str, Any] | None = None
     llm_calls: int = 0
+    trace_id: str | None = None
+    trace_span_id: str | None = None
+    trace_url: str | None = None
+    metrics: dict[str, Any] = field(default_factory=dict)
+    outcome: dict[str, Any] | None = None
     finished_at: str | None = None
     elapsed_s: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        doc = asdict(self)
+        doc["trace_url"] = self.trace_url or trace_url(self.trace_id)
+        return doc
 
 
 _SCHEMA = """
@@ -153,6 +161,44 @@ class AgentStore:
                 "SELECT doc FROM runs ORDER BY started_at DESC, rowid DESC LIMIT 1"
             ).fetchone()
         return None if row is None else Run(**json.loads(row[0]))
+
+    def list_runs(self, *, limit: int = 100) -> list[Run]:
+        if limit < 1:
+            raise ValueError("run history limit must be positive")
+        with self._db() as db:
+            rows = db.execute(
+                "SELECT doc FROM runs ORDER BY started_at DESC, rowid DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return [Run(**json.loads(row[0])) for row in rows]
+
+    def save_run_outcome(
+        self,
+        run_id: str,
+        *,
+        actual_points: int,
+        owner_override_points: int | None = None,
+        apply_success: bool | None = None,
+    ) -> Run:
+        """Attach a Retrospective outcome so history and metrics can compare the Plan."""
+        run = self.get_run(run_id)
+        if run is None:
+            raise KeyError(f"unknown Run: {run_id}")
+        run.outcome = {
+            "actual_points": actual_points,
+            "owner_override_points": owner_override_points,
+            "apply_success": apply_success,
+        }
+        run.metrics.update(
+            {
+                "actual_points": actual_points,
+                "agent_points_against_override": (
+                    None if owner_override_points is None else actual_points - owner_override_points
+                ),
+                "apply_success": apply_success,
+            }
+        )
+        self.save_run(run)
+        return run
 
     def unfinished_runs(self) -> list[str]:
         with self._db() as db:

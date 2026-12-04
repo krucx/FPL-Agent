@@ -14,6 +14,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from opentelemetry import trace
+from opentelemetry.trace import Tracer
+
 from fpl_agent.llm.backends import Backend, ClaudeCodeBackend, CodexBackend
 from fpl_agent.llm.config import config_from_dict
 from fpl_agent.llm.router import Router
@@ -55,13 +58,13 @@ class InvalidPreferences(ValueError):
     pass
 
 
-def default_router_factory(data_dir: Path) -> Callable[[], Router]:
+def default_router_factory(data_dir: Path, *, tracer: Tracer | None = None) -> Callable[[], Router]:
     path = data_dir / "llm.json"
     raw = json.loads(path.read_text()) if path.exists() else DEFAULT_LLM_CONFIG
     raw.setdefault("nodes", {}).setdefault(RETRO_NODE, DEFAULT_CHAIN)
     config = config_from_dict(raw)
     backends: dict[str, Backend] = {"claude": ClaudeCodeBackend(), "codex": CodexBackend()}
-    return lambda: Router(backends, config)
+    return lambda: Router(backends, config, tracer=tracer)
 
 
 def team_file(path: Path) -> TeamSource:
@@ -84,21 +87,26 @@ class WorkflowService:
         fetch_snapshot: SnapshotSource | None = None,
         fetch_team: TeamSource | None = None,
         router_factory: Callable[[], Router] | None = None,
+        tracer: Tracer | None = None,
         background: bool = True,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
         swipe_cutoff_hours: float = 4.0,
         review_swipes: bool = True,
     ) -> None:
         self.data_dir = Path(data_dir)
+        self._tracer = tracer or trace.get_tracer("fpl_agent.workflow")
         self.store = AgentStore(self.data_dir / "agent.db")
         self.snapshots = SnapshotStore(self.data_dir)
-        self.router_factory = router_factory or default_router_factory(self.data_dir)
+        self.router_factory = router_factory or default_router_factory(
+            self.data_dir, tracer=self._tracer
+        )
         self.workflow = RecommendationWorkflow(
             store=self.store,
             snapshots=self.snapshots,
-            fetch_snapshot=fetch_snapshot or live_snapshot(),
+            fetch_snapshot=fetch_snapshot or live_snapshot(tracer=self._tracer),
             fetch_team=fetch_team or team_file(self.data_dir / "team.json"),
             router_factory=self.router_factory,
+            tracer=self._tracer,
             review_swipes=review_swipes,
             swipe_cutoff_hours=swipe_cutoff_hours,
             now=now,
@@ -283,3 +291,41 @@ class WorkflowService:
     def latest_run(self) -> dict[str, Any] | None:
         run: Run | None = self.store.latest_run()
         return None if run is None else run.to_dict()
+
+    def metrics_summary(self) -> dict[str, Any]:
+        runs = self.store.list_runs()
+        durations = [r.elapsed_s for r in runs if r.elapsed_s is not None]
+        applies = [
+            r.metrics["apply_success"] for r in runs if r.metrics.get("apply_success") is not None
+        ]
+        comparisons = [
+            {
+                "run_id": r.run_id,
+                "projected_points": r.metrics["projected_points"],
+                "actual_points": r.metrics["actual_points"],
+                "difference": r.metrics["projected_points"] - r.metrics["actual_points"],
+            }
+            for r in runs
+            if r.metrics.get("projected_points") is not None
+            and r.metrics.get("actual_points") is not None
+        ]
+        overrides = [
+            r.metrics["agent_points_against_override"]
+            for r in runs
+            if r.metrics.get("agent_points_against_override") is not None
+        ]
+        return {
+            "run_count": len(runs),
+            "run_duration_s_mean": sum(durations) / len(durations) if durations else None,
+            "node_failures": sum(int(r.metrics.get("node_failures", 0)) for r in runs),
+            "llm_calls": sum(int(r.metrics.get("llm_calls", r.llm_calls)) for r in runs),
+            "llm_latency_s": sum(float(r.metrics.get("llm_latency_s", 0)) for r in runs),
+            "grounding_rejections": sum(
+                int(r.metrics.get("grounding_rejections", 0)) for r in runs
+            ),
+            "apply_success_rate": sum(bool(value) for value in applies) / len(applies)
+            if applies
+            else None,
+            "projected_against_actual": comparisons,
+            "agent_points_against_overrides": overrides,
+        }

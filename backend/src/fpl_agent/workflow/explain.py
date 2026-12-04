@@ -45,7 +45,7 @@ def deterministic_explanation(plan: Plan) -> dict[str, Any]:
 
 
 def explain_plan(
-    plan: Plan, snap: Snapshot, router: Router | None
+    plan: Plan, snap: Snapshot, router: Router | None, *, prompt_version: str = PROMPT_VERSION
 ) -> tuple[dict[str, Any], str | None]:
     """The explanation, and a notice for the owner when the deterministic summary was used."""
     if router is None:
@@ -56,7 +56,7 @@ def explain_plan(
         res = router.call(
             NODE,
             f"Facts:\n{facts}",
-            prompt_version=PROMPT_VERSION,
+            prompt_version=prompt_version,
             system=SYSTEM,
             schema=SCHEMA,
             validator=lambda data: check_grounding(

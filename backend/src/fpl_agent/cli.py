@@ -47,7 +47,7 @@ def main(
 
     client = client or FplClient()
     clock = now or datetime.now(UTC)
-    provider, out = setup_tracing(args.data_dir)
+    provider = setup_tracing()
     tracer = provider.get_tracer("fpl_agent")
     try:
         if args.cmd == "health":
@@ -63,7 +63,6 @@ def main(
         return _snapshot(client, clock, args, tracer)
     finally:
         provider.shutdown()
-        out.close()
 
 
 def _snapshot(client: FplClient, clock: datetime, args: argparse.Namespace, tracer) -> int:  # type: ignore[no-untyped-def]

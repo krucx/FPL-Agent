@@ -3,3 +3,329 @@ import fpl_evals
 
 def test_package_imports():
     assert fpl_evals.__doc__
+
+
+def test_scores_realised_points_and_labels_replay_availability_approximate():
+    from fpl_evals.scoring import score_replay
+
+    result = score_replay(
+        plan={"starting_xi": [1, 2], "captain": 1, "hit_cost": 0, "chip": None},
+        actual_points={1: 8, 2: 2},
+        availability={1: 90, 2: 90},
+        ungrounded_claims=0,
+        schema_valid=True,
+        preference_adherence=1.0,
+    )
+
+    assert result.realised_points == 18  # XI 10 + captain's additional 8
+    assert result.captain_hit_rate is True
+    assert result.hit_efficiency == 0
+    assert result.ungrounded_claims == 0
+    assert result.replay_label == "approximate availability"
+
+
+def test_eval_replay_uses_router_model_prompt_and_default_cap():
+    import json
+
+    from fpl_agent.llm.backends import BackendResult
+    from fpl_agent.llm.router import NodeConfig, ProviderChoice, Router, RouterConfig
+
+    from fpl_evals.runner import HistoryReplay, ReplayObservation, run_evaluation
+
+    class Backend:
+        def complete(self, prompt, *, system, schema, model):
+            assert model == "model-b"
+            if schema and schema.get("type") == "number":
+                assert "The captain returned eight points" in prompt
+                return BackendResult("0.8")
+            return BackendResult(json.dumps({"ok": True}))
+
+    def make_router(*, model, call_cap):
+        return Router(
+            {"fake": Backend()},
+            RouterConfig(
+                {
+                    "eval": NodeConfig((ProviderChoice("fake", model),)),
+                    "eval_judge": NodeConfig((ProviderChoice("fake", model),)),
+                },
+                call_cap,
+            ),
+        )
+
+    def replay(history, router, *, prompt_version, dry_run):
+        assert history.gameweek == 4
+        assert prompt_version == "explain-v2"
+        assert dry_run is True
+        router.call("eval", "historic preference", prompt_version=prompt_version)
+        return ReplayObservation(
+            plan={"starting_xi": [1], "captain": 1, "hit_cost": 0},
+            schema_valid=True,
+            ungrounded_claims=0,
+            preference_adherence=1.0,
+            explanation="The captain returned eight points.",
+        )
+
+    result = run_evaluation(
+        HistoryReplay(2026, 2026, 4, {1: 5}, {1: 90}),
+        prompt_version="explain-v2",
+        model="model-b",
+        replay=replay,
+        router_factory=make_router,
+    )
+
+    assert result.call_cap == 40
+    assert result.llm_calls == 2
+    assert result.score.realised_points == 10
+    assert result.score.judge_explanation_score == 0.8
+
+
+def test_history_loader_reads_only_a_finished_gameweek_from_the_current_fpl_season(tmp_path):
+    from fpl_evals.history import load_gameweek_history
+
+    class Client:
+        def __init__(self):
+            self.requests = []
+
+        def get(self, path):
+            self.requests.append(path)
+            if path == "/bootstrap-static/":
+                return type(
+                    "Response",
+                    (),
+                    {
+                        "body": {
+                            "events": [
+                                {
+                                    "id": 4,
+                                    "finished": True,
+                                    "deadline_time": "2026-09-19T10:00:00Z",
+                                }
+                            ],
+                            "elements": [{"id": 1, "element_type": 1}],
+                        }
+                    },
+                )()
+            if path == "/event/4/live/":
+                return type(
+                    "Response",
+                    (),
+                    {
+                        "body": {
+                            "elements": [{"id": 1, "stats": {"total_points": 7, "minutes": 90}}]
+                        }
+                    },
+                )()
+            if path == "/element-summary/1/":
+                return type(
+                    "Response",
+                    (),
+                    {
+                        "body": {
+                            "history": [
+                                {"round": 3, "value": 54},
+                                {"round": 4, "value": 55},
+                            ]
+                        }
+                    },
+                )()
+            if path == "/fixtures/":
+                return type("Response", (), {"body": [{"event": 4}]})()
+            raise AssertionError(path)
+
+    client = Client()
+    history = load_gameweek_history(client, 4, cache_dir=tmp_path)
+    first_request_count = len(client.requests)
+    same_history = load_gameweek_history(client, 4, cache_dir=tmp_path)
+
+    assert history.actual_points == {1: 7}
+    assert history.minutes_played == {1: 90}
+    assert history.season_start_year == history.current_season_start_year == 2026
+    assert history.raw["player_history"][1] == [{"round": 3, "value": 54}]
+    assert same_history.gameweek == 4
+    assert len(client.requests) == first_request_count
+    assert list(tmp_path.glob("*.json"))
+
+
+def test_evaluation_rejects_prior_seasons():
+    import pytest
+
+    from fpl_evals.runner import HistoryReplay, run_evaluation
+
+    with pytest.raises(ValueError, match="current season"):
+        run_evaluation(
+            HistoryReplay(2025, 2026, 4, {}, {}),
+            prompt_version="v1",
+            model="model-a",
+            replay=lambda *_args, **_kwargs: None,
+            router_factory=lambda **_kwargs: None,
+        )
+
+
+def test_evaluation_rejects_call_caps_above_session_limit():
+    import pytest
+
+    from fpl_evals.runner import HistoryReplay, run_evaluation
+
+    with pytest.raises(ValueError, match="cannot exceed 40"):
+        run_evaluation(
+            HistoryReplay(2026, 2026, 2, {}, {}),
+            prompt_version="v1",
+            model="model-a",
+            replay=lambda *_args, **_kwargs: None,
+            router_factory=lambda **_kwargs: None,
+            call_cap=41,
+        )
+
+
+def test_history_replay_runs_recommendation_workflow_with_fake_router_and_selected_prompt(
+    tmp_path,
+):
+    import json
+
+    from fpl_agent.llm.backends import BackendResult
+    from fpl_agent.llm.router import NodeConfig, ProviderChoice, Router, RouterConfig
+    from fpl_agent.workflow.preferences import Preferences
+
+    from fpl_evals.runner import HistoryReplay, run_evaluation
+    from fpl_evals.workflow import WorkflowReplayEngine
+
+    class Backend:
+        def complete(self, prompt, *, system, schema, model):
+            assert model == "fake-model"
+            assert "Facts:" in prompt
+            return BackendResult(
+                json.dumps({"summary": "Plan based on provided facts", "risks": []})
+            )
+
+    events = [
+        {"id": 1, "finished": True, "deadline_time": "2026-08-01T10:00:00Z"},
+        {"id": 2, "finished": True, "deadline_time": "2026-08-08T10:00:00Z"},
+        {"id": 3, "is_next": True, "deadline_time": "2026-08-15T10:00:00Z"},
+        {"id": 4, "deadline_time": "2026-08-22T10:00:00Z"},
+    ]
+    elements = []
+    picks = []
+    points = {}
+    minutes = {}
+    position_by_player = {}
+    for player_id in range(1, 16):
+        position = 1 if player_id <= 2 else 2 if player_id <= 7 else 3 if player_id <= 12 else 4
+        team = (player_id - 1) // 3 + 1
+        elements.append(
+            {
+                "id": player_id,
+                "element_type": position,
+                "team": team,
+                "now_cost": 50,
+                "web_name": f"Player{player_id}",
+                "status": "a",
+                "chance_of_playing_next_round": 100,
+                "minutes": 90,
+                "form": "4.0",
+                "points_per_game": "4.0",
+                "clean_sheets": 1,
+                "expected_goals_per_90": "0.1",
+                "expected_assists_per_90": "0.1",
+                "total_points": 10,
+            }
+        )
+        picks.append({"element": player_id, "selling_price": 50})
+        points[player_id] = player_id
+        minutes[player_id] = 90
+        position_by_player[player_id] = position
+
+    bootstrap = {
+        "events": events,
+        "elements": elements,
+        "element_types": [
+            {"id": 1, "squad_select": 2, "squad_min_play": 1, "squad_max_play": 1},
+            {"id": 2, "squad_select": 5, "squad_min_play": 3, "squad_max_play": 5},
+            {"id": 3, "squad_select": 5, "squad_min_play": 2, "squad_max_play": 5},
+            {"id": 4, "squad_select": 3, "squad_min_play": 1, "squad_max_play": 3},
+        ],
+        "teams": [{"id": i, "name": f"Team{i}", "short_name": f"T{i}"} for i in range(1, 6)],
+        "game_settings": {
+            "transfers_cap": 5,
+            "squad_squadsize": 15,
+            "squad_select": 15,
+            "squad_squadplay": 11,
+            "squad_team_limit": 3,
+            "squad_total_spend": 1000,
+            "max_extra_free_transfers": 5,
+        },
+        "chips": [],
+    }
+    history = HistoryReplay(
+        2026,
+        2026,
+        2,
+        points,
+        minutes,
+        raw={
+            "bootstrap": bootstrap,
+            "fixtures": [
+                {
+                    "event": 2,
+                    "team_h": 1,
+                    "team_a": 2,
+                    "team_h_difficulty": 3,
+                    "team_a_difficulty": 3,
+                },
+                {
+                    "event": 3,
+                    "team_h": 3,
+                    "team_a": 4,
+                    "team_h_difficulty": 3,
+                    "team_a_difficulty": 3,
+                },
+            ],
+            "position_by_player": position_by_player,
+            "candidate_ids": list(range(1, 16)),
+            "player_history": {
+                pid: [
+                    {
+                        "round": 1,
+                        "value": 50,
+                        "minutes": 90,
+                        "total_points": 4,
+                        "clean_sheets": 0,
+                        "expected_goals": "0.1",
+                        "expected_assists": "0.1",
+                    }
+                ]
+                for pid in range(1, 16)
+            },
+            "picks_before_gameweek": {"picks": picks},
+            "entry_history_current": [{"event": 1, "bank": 0, "value": 750}],
+            "transfers_for_gameweek": [],
+        },
+    )
+
+    def router_factory(*, model, call_cap):
+        return Router(
+            {"fake": Backend()},
+            RouterConfig({"explain_plan": NodeConfig((ProviderChoice("fake", model),))}, call_cap),
+        )
+
+    engine = WorkflowReplayEngine(preferences=Preferences())
+    result = run_evaluation(
+        history,
+        prompt_version="explain-test-v7",
+        model="fake-model",
+        replay=engine,
+        router_factory=router_factory,
+    )
+
+    assert result.llm_calls == 1
+    assert result.prompt_version == "explain-test-v7"
+    assert result.score.replay_label == "approximate availability"
+    assert result.score.realised_points > 0
+    assert result.preferences == Preferences().model_dump(mode="json")
+
+
+def test_fpl_eval_cli_requires_team_id_without_fetching_history(monkeypatch, capsys):
+    from fpl_evals.cli import main
+
+    monkeypatch.delenv("FPL_TEAM_ID", raising=False)
+    assert main(["replay", "--gameweek", "2", "--prompt-version", "v1", "--model", "fake"])
+    assert "FPL_TEAM_ID" in capsys.readouterr().err

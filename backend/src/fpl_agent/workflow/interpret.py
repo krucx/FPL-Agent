@@ -97,6 +97,7 @@ def interpret_preferences(
     router: Router | None,
     *,
     last_good: LastGood | None,
+    prompt_version: str = PROMPT_VERSION,
 ) -> Interpretation:
     """Solver rules for this run; `router=None` means no LLM may be used (cap or time budget)."""
     text = prefs.strategy.strip()
@@ -108,7 +109,7 @@ def interpret_preferences(
             res = router.call(
                 NODE,
                 _prompt(text, snap),
-                prompt_version=PROMPT_VERSION,
+                prompt_version=prompt_version,
                 system=SYSTEM,
                 schema=SCHEMA,
                 validator=lambda data: problems(data, snap),

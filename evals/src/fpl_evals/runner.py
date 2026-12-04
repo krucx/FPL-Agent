@@ -1,0 +1,145 @@
+"""Replay and score one Gameweek using a history-only input bundle and the agent Router."""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, field
+from typing import Any, Protocol
+
+from fpl_agent.llm.router import LlmUnavailable, Router
+
+from fpl_evals.scoring import ReplayScore, score_replay
+
+DEFAULT_CALL_CAP = 40
+
+
+@dataclass(frozen=True)
+class HistoryReplay:
+    """A compact projection of current-season FPL API history responses."""
+
+    season_start_year: int
+    current_season_start_year: int
+    gameweek: int
+    actual_points: dict[int, int]
+    minutes_played: dict[int, int]
+    source: str = "fpl-history"
+    raw: dict[str, Any] = field(default_factory=dict)
+    owner_override_points: int | None = None
+
+
+@dataclass(frozen=True)
+class ReplayObservation:
+    plan: dict[str, Any]
+    schema_valid: bool
+    ungrounded_claims: int
+    preference_adherence: float
+    explanation: str = ""
+    bench: tuple[int, ...] = ()
+    chip_baseline_points: int | None = None
+    owner_override_points: int | None = None
+    judge_explanation_score: float | None = None
+    preferences: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class EvaluationResult:
+    gameweek: int
+    season_start_year: int
+    prompt_version: str
+    model: str
+    call_cap: int
+    llm_calls: int
+    score: ReplayScore
+    preferences: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def passed(self) -> bool:
+        return self.score.schema_valid and self.score.ungrounded_claims == 0
+
+    def to_dict(self) -> dict[str, Any]:
+        return {**asdict(self), "passed": self.passed, "score": self.score.to_dict()}
+
+
+class ReplayEngine(Protocol):
+    def __call__(
+        self, history: HistoryReplay, router: Router, *, prompt_version: str, dry_run: bool
+    ) -> ReplayObservation: ...
+
+
+class RouterFactory(Protocol):
+    def __call__(self, *, model: str, call_cap: int) -> Router: ...
+
+
+def run_evaluation(
+    history: HistoryReplay,
+    *,
+    prompt_version: str,
+    model: str,
+    replay: ReplayEngine,
+    router_factory: RouterFactory,
+    call_cap: int = DEFAULT_CALL_CAP,
+) -> EvaluationResult:
+    """Replay a past GW with a selected prompt/model while enforcing a per-session cap."""
+    if history.source != "fpl-history":
+        raise ValueError("evals accept only FPL history inputs; stored Snapshots are audit only")
+    if history.season_start_year != history.current_season_start_year:
+        raise ValueError("evals are limited to FPL's current season (ADR 0004)")
+    if history.gameweek < 1:
+        raise ValueError("Gameweek must be positive")
+    if not prompt_version.strip() or not model.strip():
+        raise ValueError("prompt version and model are required")
+    if call_cap < 1:
+        raise ValueError("call cap must be positive")
+    if call_cap > DEFAULT_CALL_CAP:
+        raise ValueError(f"call cap cannot exceed {DEFAULT_CALL_CAP}")
+    router = router_factory(model=model, call_cap=call_cap)
+    if router.config.call_cap > call_cap:
+        raise ValueError("router call cap exceeds the requested eval session cap")
+    observation = replay(history, router, prompt_version=prompt_version, dry_run=True)
+    judge_score = observation.judge_explanation_score
+    if judge_score is None and observation.explanation and "eval_judge" in router.config.nodes:
+        try:
+            judged = router.call(
+                "eval_judge",
+                "Rate whether this explanation is clear, relevant, and grounded. "
+                "Return only a number from 0 to 1.\n\nExplanation:\n" + observation.explanation,
+                prompt_version="judge-v1",
+                system="Score explanation quality only. Do not add or infer FPL facts.",
+                schema={"type": "number", "minimum": 0, "maximum": 1},
+            )
+            judge_score = float(judged.data)
+        except LlmUnavailable:
+            # The judge is secondary; replay scores remain available when its call fails or caps.
+            judge_score = None
+    calls = len(router.records)
+    if calls > call_cap:
+        raise RuntimeError("router exceeded the evaluation call cap")
+    if any(record.model != model for record in router.records):
+        raise ValueError("an eval call used a model other than the selected model")
+    if any(record.prompt_version not in {prompt_version, "judge-v1"} for record in router.records):
+        raise ValueError("an eval call used a prompt version other than the selected version")
+    score = score_replay(
+        plan=observation.plan,
+        actual_points=history.actual_points,
+        availability=history.minutes_played,
+        ungrounded_claims=observation.ungrounded_claims,
+        schema_valid=observation.schema_valid,
+        preference_adherence=observation.preference_adherence,
+        bench=list(observation.bench),
+        chip_baseline_points=observation.chip_baseline_points,
+        owner_override_points=(
+            observation.owner_override_points
+            if observation.owner_override_points is not None
+            else history.owner_override_points
+        ),
+        judge_explanation_score=judge_score,
+    )
+    return EvaluationResult(
+        history.gameweek,
+        history.season_start_year,
+        prompt_version,
+        model,
+        call_cap,
+        calls,
+        score,
+        observation.preferences,
+    )

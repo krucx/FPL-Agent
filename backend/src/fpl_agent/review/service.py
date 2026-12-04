@@ -601,6 +601,12 @@ class ReviewService:
             outs.remove(matching)
             player_in, player_out = players[incoming], players[matching]
             projections = project(rec.snap, rec.rules.horizon, rec.rules.risk_aversion)
+            points_diff = (
+                projections[incoming].by_gameweek[rec.plan.gameweek]
+                - projections[matching].by_gameweek[rec.plan.gameweek]
+                if rec.chip == "freehit"
+                else projections[incoming].total - projections[matching].total
+            )
             transfers.append(
                 Transfer(
                     matching,
@@ -609,7 +615,7 @@ class ReviewService:
                     incoming,
                     player_in["web_name"],
                     player_in["now_cost"],
-                    projections[incoming].total - projections[matching].total,
+                    points_diff,
                 )
             )
         bank = rec.team.bank + sum(t.sell_price - t.buy_price for t in transfers)

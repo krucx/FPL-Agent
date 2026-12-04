@@ -145,7 +145,9 @@ class _Context:
                 if self.chip == "3xc" and g == 0:
                     cost[C(k, g)] -= pr[gw]
         free_value = (
-            0.0 if self.team.free_transfers >= self.max_free else self.rules.free_transfer_value
+            0.0
+            if self.team.free_transfers >= self.max_free or self.chip in CHIPS_WITH_NO_HIT
+            else self.rules.free_transfer_value
         )
         # t - h free transfers used (each forgoes a banked one); h Hits cost points plus the margin
         cost[T] += free_value

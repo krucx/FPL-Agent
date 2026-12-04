@@ -119,7 +119,7 @@ def test_hit_proposed_when_gain_beats_cost_by_the_margin():
 
 
 @pytest.mark.parametrize("chip", ["wildcard", "freehit", "bboost", "3xc"])
-def test_chip_plan_uses_chip_scoring_and_never_charges_hits(chip):
+def test_chip_plan_uses_chip_scoring_and_applies_hit_rules(chip):
     extras = [player(900, 6, MID, ppg=8.0), player(901, 7, DEF, ppg=8.0)]
     rules = PlanRules(horizon=1)
     p, players = plan(extras, rules=rules, chip=chip)

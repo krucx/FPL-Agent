@@ -12,7 +12,9 @@ test("Plan chip and no-chip decisions are readable, accessible and responsive", 
       advice: [{ name: "bboost", label: "Bench Boost", action: "play", gameweek: 14, value: 25.6, window_start: 1, window_stop: 19, reason: "Your bench is projected 25.6 points this Gameweek." }],
       recommended: { name: "bboost", label: "Bench Boost", action: "play", gameweek: 14, value: 25.6, window_start: 1, window_stop: 19, reason: "Your bench is projected 25.6 points this Gameweek." },
       schedule: [{ name: "bboost", label: "Bench Boost", gameweek: 14, value: 25.6, reason: "Best published fixture value.", provisional: true, use_it_or_lose_it: false, window_start: 1, window_stop: 19 }],
-      verdict: { action: "play now", reason: "The bench projection clears the threshold." },
+      verdict: route.request().frame().url().includes("with-chip")
+        ? { action: "play now", reason: "The bench projection clears the threshold." }
+        : { action: "hold", reason: "No chip meets its threshold this Gameweek." },
       warnings: [],
     };
     if (route.request().frame().url().includes("with-chip")) body.plan.chip = "bboost";
@@ -28,7 +30,7 @@ test("Plan chip and no-chip decisions are readable, accessible and responsive", 
         await page.getByRole("combobox", { name: "Theme" }).selectOption(theme);
         await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
         if (state === "with-chip") await expect(page.getByText("Play Bench Boost")).toBeVisible();
-        else await expect(page.getByText(/No chip recommended|Play now:/)).toBeVisible();
+        else await expect(page.getByText(/No chip recommended|Hold:/)).toBeVisible();
         await expectNoSeriousA11yIssues(page);
         if (width === 390) {
           const overflow = await page.evaluate(() => Math.max(document.body.scrollWidth, document.documentElement.scrollWidth) - document.documentElement.clientWidth);

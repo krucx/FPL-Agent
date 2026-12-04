@@ -8,7 +8,11 @@ from fastapi.testclient import TestClient
 
 from fpl_agent.api import create_app
 from fpl_agent.applier import ApplyOutcome
+from fpl_agent.chips import ChipAdvice, ChipReport
+from fpl_agent.plan import PlanRules
 from fpl_agent.snapshot import SnapshotStore
+from fpl_agent.workflow.preferences import ConvictionBet, Preferences
+from fpl_agent.workflow.store import AgentStore, Run
 from plan_helpers import GW, OWNED_IDS, fixtures, owned_players, player, snapshot, universe
 
 STAR = player(99, 3, 4, ppg=9.0)  # a clearly better forward than any owned one
@@ -38,6 +42,21 @@ def open_review(client):
     r = client.get("/api/review")
     assert r.status_code == 200
     return r.json()
+
+
+def recommend_chip(monkeypatch, name):
+    advice = ChipAdvice(
+        name=name,
+        label=name.title(),
+        action="play",
+        gameweek=GW,
+        reason="test recommendation",
+        value=1.0,
+        window_start=GW,
+        window_stop=GW,
+    )
+    report = ChipReport((), (advice,), advice, ())
+    monkeypatch.setattr("fpl_agent.review.service.advise", lambda *_args, **_kwargs: report)
 
 
 def test_review_shows_current_team_on_a_pitch(client):
@@ -304,7 +323,14 @@ def test_edit_captain_changes_captain_and_projection(client):
     new = r.json()
     assert new["captain"]["id"] == other["id"]
     assert new["vice_captain"]["id"] != other["id"]
-    assert new["projected_points"] <= plan["projected_points"] + 1e-9
+    chip_gain = sum(p["projected_points"] for p in plan["bench"]) if plan["chip"] == "bboost" else 0
+    assert new["projected_points"] == pytest.approx(
+        plan["projected_points"]
+        + chip_gain
+        + other["projected_points"]
+        - plan["captain"]["projected_points"],
+        abs=0.03,
+    )
 
 
 def test_edit_captain_must_be_in_the_xi(client):
@@ -358,3 +384,320 @@ def test_end_to_end_approval_flow(client, tmp_path):
     # approving twice does not record twice
     client.post(f"/api/plans/{edited['id']}/approve")
     assert len((tmp_path / "approvals.jsonl").read_text().splitlines()) == 1
+
+
+def test_review_includes_api_lineup_limits_and_player_squad_roles(client):
+    body = open_review(client)
+    plan = body["plan"]
+    assert "lineup_limits" in plan
+    assert all(p["squad_role"] in {"xi", "bench"} for p in plan["xi"] + plan["bench"])
+    assert all(
+        p["squad_role"]
+        == (
+            "xi"
+            if p["id"] in {x["id"] for x in plan["xi"]}
+            else "bench"
+            if p["id"] in {x["id"] for x in plan["bench"]}
+            else "outside"
+        )
+        for p in body["swap_candidates"]
+    )
+
+
+def test_manual_lineup_edit_swaps_exact_xi_and_bench_without_reoptimising(client, monkeypatch):
+    def no_llm_call(*_args, **_kwargs):
+        pytest.fail("manual edits must not invoke the explanation LLM")
+
+    monkeypatch.setattr("fpl_agent.workflow.graph.explain_plan", no_llm_call)
+    plan = open_review(client)["plan"]
+    xi_player = next(
+        p
+        for p in plan["xi"]
+        if p["position"] == plan["bench"][1]["position"] and p["id"] != plan["captain"]["id"]
+    )
+    xi_id, bench_id = xi_player["id"], plan["bench"][1]["id"]
+
+    def no_optimiser(*_args, **_kwargs):
+        pytest.fail("manual edits must not rerun the optimiser")
+
+    monkeypatch.setattr("fpl_agent.review.service.make_plan", no_optimiser)
+    response = client.post(
+        f"/api/plans/{plan['id']}/edit", json={"lineup": {"out": xi_id, "in": bench_id}}
+    )
+    assert response.status_code == 200
+    edited = response.json()
+    assert {p["id"] for p in edited["xi"]} == ({p["id"] for p in plan["xi"]} - {xi_id}) | {bench_id}
+    assert edited["transfers"] == plan["transfers"]
+    assert edited["edited_by_owner"] is True
+    assert edited["explanation_scope"] == "describes_agent_plan"
+    assert edited["grounding_valid"] is True
+
+
+def test_manual_undo_restores_plan_before_last_edit(client):
+    plan = open_review(client)["plan"]
+    cap = plan["xi"][0]["id"]
+    changed = client.post(f"/api/plans/{plan['id']}/edit", json={"captain": cap}).json()
+    undone = client.post(f"/api/plans/{changed['id']}/edit", json={"undo": True})
+    assert undone.status_code == 200
+    assert undone.json()["id"] == plan["id"]
+    assert undone.json()["captain"]["id"] == plan["captain"]["id"]
+
+
+def test_manual_reset_restores_the_original_proposal(client):
+    plan = open_review(client)["plan"]
+    cap = next(p["id"] for p in plan["xi"] if p["id"] != plan["captain"]["id"])
+    changed = client.post(f"/api/plans/{plan['id']}/edit", json={"captain": cap}).json()
+    reset = client.post(f"/api/plans/{changed['id']}/edit", json={"reset": True})
+    assert reset.status_code == 200
+    assert reset.json()["id"] == plan["id"]
+    assert reset.json()["edited_by_owner"] is False
+
+
+def test_manual_bench_reorder_keeps_the_goalkeeper_first(client):
+    plan = open_review(client)["plan"]
+    bench = [p["id"] for p in plan["bench"]]
+    reordered = [bench[0], *reversed(bench[1:])]
+    response = client.post(f"/api/plans/{plan['id']}/edit", json={"bench": reordered})
+    assert response.status_code == 200
+    assert [p["id"] for p in response.json()["bench"]] == reordered
+    invalid = client.post(f"/api/plans/{plan['id']}/edit", json={"bench": list(reversed(bench))})
+    assert invalid.status_code == 422
+    assert "goalkeeper" in invalid.json()["detail"]
+
+
+def test_manual_transfer_replaces_the_existing_incoming_without_reoptimising(client):
+    plan = open_review(client)["plan"]
+    incoming = plan["transfers"][0]["in"]["id"]
+    replacement = 78
+    response = client.post(
+        f"/api/plans/{plan['id']}/edit", json={"transfer": {"out": incoming, "in": replacement}}
+    )
+    assert response.status_code == 200, response.text
+    edited = response.json()
+    assert len(edited["transfers"]) == 1
+    assert edited["transfers"][0]["in"]["id"] == replacement
+    assert {p["id"] for p in edited["xi"]} == ({p["id"] for p in plan["xi"]} - {incoming}) | {
+        replacement
+    }
+    assert edited["bench"] == plan["bench"]
+
+
+def test_manual_transfer_putting_the_original_player_back_cancels_the_transfer(client):
+    plan = open_review(client)["plan"]
+    outgoing = plan["transfers"][0]["out"]["id"]
+    incoming = plan["transfers"][0]["in"]["id"]
+    response = client.post(
+        f"/api/plans/{plan['id']}/edit", json={"transfer": {"out": incoming, "in": outgoing}}
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["transfers"] == []
+    assert response.json()["bank_after"] == 0
+
+
+def test_manual_transfer_rejects_unaffordable_move_without_mutating_plan(tmp_path):
+    players = [dict(p, now_cost=120) if p["id"] == 78 else p for p in owned_players(universe())]
+    write_data(tmp_path, players)
+    client = TestClient(create_app(tmp_path), base_url="http://localhost")
+    plan = open_review(client)["plan"]
+    response = client.post(
+        f"/api/plans/{plan['id']}/edit", json={"transfer": {"out": 87, "in": 78}}
+    )
+    assert response.status_code == 422
+    assert "unaffordable" in response.json()["detail"]
+    assert client.post(f"/api/plans/{plan['id']}/check").json()["valid"] is True
+
+
+def test_manual_transfer_rejects_snapshot_budget_overflow_without_mutating_plan(tmp_path):
+    players = [dict(p, now_cost=1200) if p["id"] == 78 else p for p in owned_players(universe())]
+    write_data(tmp_path, players)
+    client = TestClient(create_app(tmp_path), base_url="http://localhost")
+    plan = open_review(client)["plan"]
+    response = client.post(
+        f"/api/plans/{plan['id']}/edit", json={"transfer": {"out": 87, "in": 78}}
+    )
+    assert response.status_code == 422
+    assert "Snapshot budget" in response.json()["detail"]
+    assert client.post(f"/api/plans/{plan['id']}/check").json()["valid"] is True
+
+
+def test_manual_transfer_rejects_three_from_one_club_without_mutating_plan(client):
+    plan = open_review(client)["plan"]
+    response = client.post(
+        f"/api/plans/{plan['id']}/edit", json={"transfer": {"out": 77, "in": 38}}
+    )
+    assert response.status_code == 422
+    assert "no more than 3 players" in response.json()["detail"]
+    assert client.post(f"/api/plans/{plan['id']}/check").json()["valid"] is True
+
+
+def test_squad_size_validation_rejects_a_squad_with_a_missing_player(client):
+    plan = open_review(client)["plan"]
+    service = client.app.state.review
+    record = service._record(plan["id"])
+    squad = {*record.plan.starting_xi, *record.plan.bench}
+    with pytest.raises(ValueError, match="squad must contain"):
+        service._validate_squad(record, squad - {record.plan.bench[-1]})
+
+
+@pytest.mark.parametrize("bound", ["minimum", "maximum"])
+def test_lineup_position_minimum_and_maximum_are_snapshot_checked(client, bound):
+    service = client.app.state.review
+    rules = service._rules()
+    service._rules = lambda: rules
+    plan = open_review(client)["plan"]
+    mid_count = sum(p["position"] == "MID" for p in plan["xi"])
+    if bound == "minimum":
+        outgoing = next(p for p in plan["xi"] if p["position"] == "MID")
+        incoming = next(p for p in plan["bench"] if p["position"] == "DEF")
+        service._rules = lambda: PlanRules(formation={3: (mid_count, 4)})
+        plan = open_review(client)["plan"]
+        outgoing = next(p for p in plan["xi"] if p["position"] == "MID")
+        incoming = next(p for p in plan["bench"] if p["position"] == "DEF")
+    else:
+        service._rules = lambda: PlanRules(formation={3: (mid_count, mid_count)})
+        plan = open_review(client)["plan"]
+        outgoing = next(p for p in plan["xi"] if p["position"] == "DEF")
+        incoming = next(p for p in plan["bench"] if p["position"] == "MID")
+    response = client.post(
+        f"/api/plans/{plan['id']}/edit",
+        json={"lineup": {"out": outgoing["id"], "in": incoming["id"]}},
+    )
+    assert response.status_code == 422
+    assert "position 3" in response.json()["detail"]
+    assert client.post(f"/api/plans/{plan['id']}/check").json()["valid"] is True
+
+
+def test_lineup_validation_rejects_a_swap_that_removes_the_goalkeeper(client):
+    plan = open_review(client)["plan"]
+    goalkeeper = next(p for p in plan["xi"] if p["position"] == "GK")
+    forward = next(p for p in plan["bench"] if p["position"] == "FWD")
+    response = client.post(
+        f"/api/plans/{plan['id']}/edit",
+        json={"lineup": {"out": goalkeeper["id"], "in": forward["id"]}},
+    )
+    assert response.status_code == 422
+    assert "exactly one goalkeeper" in response.json()["detail"]
+    assert client.post(f"/api/plans/{plan['id']}/check").json()["valid"] is True
+
+
+@pytest.mark.parametrize("chip_name", ["wildcard", "freehit"])
+def test_wildcard_and_free_hit_remove_transfer_hits_and_preserve_free_transfers(
+    tmp_path, monkeypatch, chip_name
+):
+    write_data(tmp_path)
+    team = json.loads((tmp_path / "team.json").read_text())
+    team["free_transfers"] = 2
+    (tmp_path / "team.json").write_text(json.dumps(team))
+    recommend_chip(monkeypatch, chip_name)
+    client = TestClient(create_app(tmp_path), base_url="http://localhost")
+    plan = open_review(client)["plan"]
+    outgoing = plan["transfers"][0]["in"]["id"]
+    edited = client.post(
+        f"/api/plans/{plan['id']}/edit", json={"transfer": {"out": outgoing, "in": 78}}
+    )
+    assert edited.status_code == 200, edited.text
+    assert edited.json()["hits"] == 0
+    assert edited.json()["hit_cost"] == 0
+    assert edited.json()["free_transfers_used"] == 0
+    assert edited.json()["free_transfers_next"] == 3
+
+
+def test_transfer_without_a_chip_charges_hit_cost_and_updates_net_gain(tmp_path, monkeypatch):
+    write_data(tmp_path)
+    team = json.loads((tmp_path / "team.json").read_text())
+    team["free_transfers"] = 0
+    (tmp_path / "team.json").write_text(json.dumps(team))
+    monkeypatch.setattr(
+        "fpl_agent.review.service.advise", lambda *_args, **_kwargs: ChipReport((), (), None, ())
+    )
+    client = TestClient(create_app(tmp_path), base_url="http://localhost")
+    plan = open_review(client)["plan"]
+    outgoing = plan["transfers"][0]["in"]["id"]
+    edited = client.post(
+        f"/api/plans/{plan['id']}/edit", json={"transfer": {"out": outgoing, "in": 78}}
+    )
+    assert edited.status_code == 200, edited.text
+    assert edited.json()["hits"] == 1
+    assert edited.json()["hit_cost"] == 4
+    assert edited.json()["free_transfers_next"] == 1
+    assert edited.json()["net_gain"] == pytest.approx(
+        edited.json()["projected_points"] - edited.json()["keep_points"] - 4
+    )
+
+
+def test_bench_boost_projection_counts_every_bench_player_after_a_lineup_edit(client, monkeypatch):
+    recommend_chip(monkeypatch, "bboost")
+    plan = open_review(client)["plan"]
+    assert plan["chip"] == "bboost"
+    before_bench = [p["projected_points"] for p in plan["bench"]]
+    xi_player = next(
+        p
+        for p in plan["xi"]
+        if p["position"] == plan["bench"][1]["position"] and p["id"] != plan["captain"]["id"]
+    )
+    edited = client.post(
+        f"/api/plans/{plan['id']}/edit",
+        json={"lineup": {"out": xi_player["id"], "in": plan["bench"][1]["id"]}},
+    )
+    assert edited.status_code == 200, edited.text
+    assert edited.json()["projected_points"] == pytest.approx(
+        plan["projected_points"] + sum(before_bench),
+        abs=0.03,
+    )
+
+
+def test_manual_transfer_overriding_conviction_lock_names_it_without_changing_bet(tmp_path):
+    write_data(tmp_path)
+    store = AgentStore(tmp_path / "agent.db")
+    prefs = Preferences(conviction_bets=(ConvictionBet(player_id=10, kind="lock"),))
+    store.save_preferences(prefs)
+    client = TestClient(create_app(tmp_path), base_url="http://localhost")
+    plan = open_review(client)["plan"]
+
+    response = client.post(
+        f"/api/plans/{plan['id']}/edit", json={"transfer": {"out": 10, "in": 80}}
+    )
+
+    assert response.status_code == 200, response.text
+    assert any(
+        "Conviction bet Lock" in warning and "P10" in warning
+        for warning in response.json()["warnings"]
+    )
+    assert store.load_preferences() == prefs
+
+
+def test_manual_transfer_overriding_swipe_ban_names_it_without_changing_swipe(tmp_path):
+    write_data(tmp_path)
+    store = AgentStore(tmp_path / "agent.db")
+    run = Run(
+        run_id="swipe-source",
+        status="done",
+        started_at="2026-12-04T00:00:00+00:00",
+        gameweek=GW,
+        rules={
+            "locks": [],
+            "bans": [78],
+            "formation": {},
+            "horizon": 5,
+            "risk_aversion": 0,
+            "hit_margin": 3,
+            "max_hits": 1,
+            "free_transfer_value": 1,
+        },
+        swipes=[{"player_id": 78, "kind": "reject"}],
+    )
+    store.save_run(run)
+    client = TestClient(create_app(tmp_path), base_url="http://localhost")
+    plan = open_review(client)["plan"]
+    outgoing = plan["transfers"][0]["in"]["id"]
+
+    response = client.post(
+        f"/api/plans/{plan['id']}/edit", json={"transfer": {"out": outgoing, "in": 78}}
+    )
+
+    assert response.status_code == 200, response.text
+    assert any(
+        "Swipe Reject (Ban)" in warning and "P78" in warning
+        for warning in response.json()["warnings"]
+    )
+    assert store.latest_run().swipes == [{"player_id": 78, "kind": "reject"}]

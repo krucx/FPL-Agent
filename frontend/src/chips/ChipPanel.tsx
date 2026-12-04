@@ -1,38 +1,72 @@
 import type { ChipReport } from "./types";
 import "./chips.css";
 
+const statusLabel = (status: string, usedEvent: number | null) => {
+  if (status === "used") return `Used in GW${usedEvent ?? "unknown"}`;
+  if (status === "expired") return "Expired";
+  if (status === "upcoming") return "Upcoming";
+  return "Available";
+};
+
+function ChipGlyph({ iconKey }: { iconKey: string }) {
+  const shared = {
+    "aria-hidden": true as const,
+    focusable: false as const,
+    viewBox: "0 0 40 40",
+    "data-icon-key": iconKey,
+  };
+  switch (iconKey) {
+    case "bboost":
+      return <svg {...shared}><path d="M11 11v10M29 11v10M11 16h18M14 16v11M26 16v11M9 27h22" /></svg>;
+    case "wildcard":
+      return <svg {...shared}><path d="m20 5 3.2 9.2L33 17.5l-9.8 3.2L20 30l-3.2-9.3L7 17.5l9.8-3.3L20 5Z" /><path d="M30 5v6M27 8h6M9 27v6M6 30h6" /></svg>;
+    case "freehit":
+      return <svg {...shared}><path d="M22 4 10 22h9l-1 14 13-21h-9l2-11Z" /></svg>;
+    case "3xc":
+      return <svg {...shared}><path d="m7 12 9 7 4-11 5 11 8-7-3 19H10L7 12Z" /><path d="M12 34h16" /></svg>;
+    default:
+      return <svg {...shared}><path d="m20 5 13 7.5v15L20 35 7 27.5v-15L20 5Z" /><circle cx="20" cy="20" r="5" /><path d="M20 8v3M32 20h-3M20 32v-3M8 20h3" /></svg>;
+  }
+}
+
 export function ChipPanel({ chips, showWarnings = true }: { chips: ChipReport; showWarnings?: boolean }) {
   if (chips.slots.length === 0) return null;
-  const advice = new Map(chips.advice.map((a) => [a.name, a]));
   return (
     <section aria-label="Chips">
       <h2>Chips</h2>
       {showWarnings && chips.warnings.length > 0 && (
         <div role="alert" className="warnings">
-          <ul>
-            {chips.warnings.map((w) => (
-              <li key={w}>{w}</li>
-            ))}
-          </ul>
+          <ul>{chips.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>
         </div>
       )}
-      {chips.recommended && (
-        <p className="chip-recommended">
-          <strong>Play {chips.recommended.label}</strong> this Gameweek. {chips.recommended.reason}
-        </p>
-      )}
-      <ul className="chips">
-        {chips.slots.map((s) => {
-          const a = advice.get(s.name);
+      <ul className="chips" aria-label="Chip windows">
+        {chips.slots.map((slot, index) => {
+          const advice = chips.advice.find((item) =>
+            item.name === slot.name && item.window_start === slot.start && item.window_stop === slot.stop
+          );
+          const recommended = chips.recommended?.name === slot.name &&
+            chips.recommended.window_start === slot.start && chips.recommended.window_stop === slot.stop;
+          const state = statusLabel(slot.status, slot.used_event);
           return (
-            <li key={`${s.name}-${s.start}`} data-status={s.status}>
-              <span className="chip-name">{s.label}</span>{" "}
-              <span className="tag">{s.status}</span>{" "}
-              <span className="muted">
-                GW{s.start} to GW{s.stop}
-              </span>
-              {!s.supported && <span className="flag"> Unsupported</span>}
-              {a && a.name !== chips.recommended?.name &&<div className="muted">{a.reason}</div>}
+            <li className="chip-item" key={`${slot.name}-${slot.start}-${index}`} data-status={slot.status}>
+              <details className="chip-details">
+                <summary title={advice?.reason ?? `${slot.label}: ${state}`}>
+                  <span className={`chip-icon chip-icon-${slot.status}`}>
+                    <ChipGlyph iconKey={slot.icon_key} />
+                  </span>
+                  <span className="chip-title">{slot.label}</span>
+                  <span className="chip-state">{state}</span>
+                  <span className="chip-window">GW{slot.start}–{slot.stop}</span>
+                  {!slot.supported && <span className="chip-unsupported">Unsupported</span>}
+                  {recommended && <span className="chip-recommended-mark"><span aria-hidden="true">★</span><span className="chip-sr-only">Recommended</span></span>}
+                </summary>
+                {(advice || recommended) && (
+                  <div className="chip-popover" role="note">
+                    {recommended && <strong>Recommended this Gameweek</strong>}
+                    {advice && <p>{advice.reason}</p>}
+                  </div>
+                )}
+              </details>
             </li>
           );
         })}

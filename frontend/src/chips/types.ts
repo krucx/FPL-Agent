@@ -6,7 +6,9 @@ export interface ChipSlot {
   stop: number;
   number: number;
   remaining: number;
-  status: "used" | "held" | "upcoming" | "expired";
+  status: "used" | "available" | "upcoming" | "expired";
+  used_event: number | null;
+  icon_key: string;
   supported: boolean;
 }
 
@@ -17,6 +19,8 @@ export interface ChipAdvice {
   gameweek: number;
   reason: string;
   value: number | null;
+  window_start: number;
+  window_stop: number;
 }
 
 export interface ChipReport {

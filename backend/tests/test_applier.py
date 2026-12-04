@@ -11,6 +11,7 @@ from fpl_agent.applier import (
     SignedInTeam,
     import_clipboard_token,
     oidc_credentials_from_clipboard,
+    run_fpl_login,
     transfer_payload,
     used_chips_from_my_team,
 )
@@ -26,6 +27,47 @@ class MemoryTokenStore:
 
     def set(self, token: str) -> None:
         self.token = token
+
+
+def test_fpl_login_waits_for_enter_retries_invalid_clipboard_and_succeeds(monkeypatch, capsys):
+    clipboard = iter(["make fpl-login", '{"refresh_token":"secret"}'])
+    prompts = []
+    store = MemoryTokenStore()
+
+    def fake_pbpaste(*args, **kwargs):
+        return type("Result", (), {"stdout": next(clipboard)})()
+
+    monkeypatch.setattr("fpl_agent.applier.subprocess.run", fake_pbpaste)
+    monkeypatch.setattr("builtins.input", lambda prompt: prompts.append(prompt) or "")
+    monkeypatch.setattr("fpl_agent.applier.KeychainTokenStore", lambda: store)
+    monkeypatch.setattr("fpl_agent.applier.import_clipboard_token", lambda **kw: kw["clipboard"]())
+
+    assert run_fpl_login() == 0
+    out = capsys.readouterr()
+    assert "Copy the value in DevTools, then press Enter here" in prompts[0]
+    assert (
+        "Clipboard doesn't contain the oidc.user value. Run the DevTools line, then press Enter"
+        in out.err
+    )
+
+
+def test_fpl_login_reports_safe_step_and_error_without_secrets(monkeypatch, capsys):
+    monkeypatch.setattr(
+        "fpl_agent.applier.subprocess.run",
+        lambda *a, **k: type("Result", (), {"stdout": '{"refresh_token":"secret"}'})(),
+    )
+    monkeypatch.setattr("builtins.input", lambda prompt: "")
+    monkeypatch.setattr("fpl_agent.applier.KeychainTokenStore", MemoryTokenStore)
+
+    def fail_parse(**kwargs):
+        raise ValueError("safe detail")
+
+    monkeypatch.setattr("fpl_agent.applier.import_clipboard_token", fail_parse)
+
+    assert run_fpl_login() == 1
+    err = capsys.readouterr().err
+    assert "parse" in err and "safe detail" in err
+    assert "secret" not in err
 
 
 def test_oidc_credentials_are_extracted_from_the_clipboard_json():

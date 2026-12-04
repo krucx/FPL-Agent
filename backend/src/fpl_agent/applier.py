@@ -475,7 +475,17 @@ def import_clipboard_token(
     )
 
 
-def run_fpl_login() -> int:
+def _clipboard_value(value: str) -> Callable[[], str]:
+    return lambda: value
+
+
+def run_fpl_login(
+    *,
+    clipboard: Callable[[], str] | None = None,
+    read_input: Callable[[str], str] | None = None,
+    store: TokenStore | None = None,
+    http: httpx.Client | None = None,
+) -> int:
     """Interactive clipboard bootstrap; no token or oidc.user file is created."""
     import sys
 
@@ -484,18 +494,41 @@ def run_fpl_login() -> int:
         "copy(localStorage.getItem(Object.keys(localStorage).find(k=>k.startsWith("
         "'oidc.user:'))))"
     )
-    try:
+    clipboard_reader = clipboard or (
+        lambda: subprocess.run(["pbpaste"], check=True, capture_output=True, text=True).stdout
+    )
+    prompt = read_input or input
+    token_store = store or KeychainTokenStore()
+    for attempt in range(3):
+        prompt("Copy the value in DevTools, then press Enter here: ")
         try:
-            clipboard = subprocess.run(
-                ["pbpaste"], check=True, capture_output=True, text=True
-            ).stdout
+            value = clipboard_reader()
         except (OSError, subprocess.CalledProcessError):
-            clipboard = ""
-        if not clipboard.strip():
-            clipboard = input("Paste the copied oidc.user value: ")
-        import_clipboard_token(clipboard=lambda: clipboard, store=KeychainTokenStore())
-    except (ApplyError, ValueError, OSError, subprocess.CalledProcessError, EOFError) as error:
-        print(f"FPL login failed ({type(error).__name__})", file=sys.stderr)
+            value = ""
+        try:
+            oidc_credentials_from_clipboard(value)
+        except ValueError:
+            print(
+                "Clipboard doesn't contain the oidc.user value. Run the DevTools line, "
+                "then press Enter",
+                file=sys.stderr,
+            )
+            if attempt < 2:
+                continue
+            return 1
+        try:
+            import_clipboard_token(clipboard=_clipboard_value(value), store=token_store, http=http)
+        except ValueError as error:
+            print(f"FPL login failed at parse: {error}", file=sys.stderr)
+            return 1
+        except ApplyError as error:
+            print(f"FPL login failed at token exchange: {error}", file=sys.stderr)
+            return 1
+        except (OSError, subprocess.CalledProcessError, EOFError) as error:
+            print(f"FPL login failed at Keychain save: {error}", file=sys.stderr)
+            return 1
+        break
+    else:
         return 1
     print("FPL login succeeded")
     return 0

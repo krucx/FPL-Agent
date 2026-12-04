@@ -1,4 +1,7 @@
 # FPL-Agent
+
+[![CI](https://github.com/krucx/FPL-Agent/actions/workflows/ci.yml/badge.svg)](https://github.com/krucx/FPL-Agent/actions/workflows/ci.yml)
+
 An agent for FPL (Premier League) that autonomously offers suggestions, analyses budgets and current situations, provides a future outlook for players, and sets the team before each game week’s deadline.
 
 ## Develop

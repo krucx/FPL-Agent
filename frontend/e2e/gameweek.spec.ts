@@ -28,3 +28,30 @@ test("This Gameweek has keyboard steps, accessible contrast, and no phone page o
     }
   }
 });
+
+test("Back to Shortlist saves an edited reaction and returns to the Plan", async ({ page }) => {
+  const run = {
+    run_id: "back-shortlist-e2e", status: "done", plan: { id: "ready" }, approved: false,
+    started_at: "2026-12-04T12:00:00Z", gameweek: 14, rules: null, explanation: null,
+    notices: [], lessons_applied: [], failure: null, llm_calls: 0, finished_at: "2026-12-04T12:01:00Z", elapsed_s: 60,
+    swipes: [], shortlist: [{ player_id: 901, name: "Alex Star", team: "ARS", position: 3,
+      price: 7.2, form: 5.1, xgi: 3.2, availability: "Available", reason: "Strong fixtures.",
+      category: "transfer", fixtures: [] }],
+  };
+  let saved: unknown;
+  await page.route("**/api/runs/latest", (route) => route.fulfill({ json: run }));
+  await page.route("**/api/runs/back-shortlist-e2e/swipes", async (route) => {
+    saved = route.request().postDataJSON();
+    await route.fulfill({ json: { ...run, swipes: (saved as { reactions: unknown[] }).reactions } });
+  });
+  const latestRunResponse = page.waitForResponse((response) => response.url().endsWith("/api/runs/latest"));
+  await page.goto("/");
+  expect((await latestRunResponse).status()).toBe(200);
+  await expect(page.getByRole("heading", { name: "Gameweek 14" })).toBeVisible();
+  await page.getByRole("link", { name: "Back to Shortlist" }).click();
+  await expect(page.getByRole("heading", { name: "Shortlist" })).toBeVisible();
+  await page.getByRole("button", { name: /Reject/ }).click();
+  await expect.poll(() => saved).toEqual({ reactions: [{ player_id: 901, kind: "reject" }] });
+  await page.getByRole("link", { name: "Return to Plan" }).click();
+  await expect(page.getByRole("heading", { name: "Gameweek 14" })).toBeVisible();
+});

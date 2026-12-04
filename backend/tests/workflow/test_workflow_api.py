@@ -238,11 +238,20 @@ def test_swipe_router_reopens_without_a_fetch_or_llm_call(tmp_path: Path) -> Non
     client.post(f"/api/runs/{run_id}/swipes", json={"reactions": []})
     calls_before = len(factory.backend.prompts)
 
+    owned_lock = team().players[0].player_id
+    locked = client.put(
+        f"/api/runs/{run_id}/swipes",
+        json={"reactions": [{"player_id": owned_lock, "kind": "lock"}]},
+    ).json()
+    assert owned_lock in locked["rules"]["locks"]
+    assert svc.store.load_preferences().conviction_bets == ()
+
     reaction = {"reactions": [{"player_id": 18, "kind": "reject"}]}
     changed = client.put(f"/api/runs/{run_id}/swipes", json=reaction).json()
     repeated = client.put(f"/api/runs/{run_id}/swipes", json=reaction).json()
 
     assert changed["plan"] == repeated["plan"]
+    assert owned_lock not in changed["rules"]["locks"]
     assert changed["explanation"]["source"] == "deterministic"
     assert len(factory.backend.prompts) == calls_before
     svc.mark_gameweek_approved(14)

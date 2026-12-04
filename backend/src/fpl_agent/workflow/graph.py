@@ -274,7 +274,7 @@ class RecommendationWorkflow:
         if problems:
             raise ValueError("the stored Snapshot is no longer valid: " + "; ".join(problems))
         base: dict[str, Any] = values.get("base_rules") or values["rules"]
-        reaction_rules, prefs = apply_reactions(
+        reaction_rules, _prefs = apply_reactions(
             snap, _team_from(values["team"]), reactions, self.store.load_preferences()
         )
         merged = dict(base)
@@ -296,7 +296,6 @@ class RecommendationWorkflow:
             "explanation": deterministic_explanation(plan),
             "notices": ["Plan explanation refreshed after Shortlist changes."],
         }
-        self.store.save_preferences(prefs)
         self.graph.update_state(cfg, updates)
         values = dict(self.graph.get_state(cfg).values)
         self.store.save_swipes(run_id, values["gameweek"], values.get("shortlist", []), current)
@@ -519,7 +518,7 @@ class RecommendationWorkflow:
         }
 
     def _swipe(self, s: State) -> State:
-        rules, prefs = apply_reactions(
+        rules, _prefs = apply_reactions(
             self._snap(s),
             _team_from(s["team"]),
             [Reaction(**r) for r in s.get("reactions", [])],
@@ -532,7 +531,6 @@ class RecommendationWorkflow:
         merged["start_preferences"] = sorted(
             set(merged.get("start_preferences", [])) | set(rules["start_preferences"])
         )
-        self.store.save_preferences(prefs)
         return {"base_rules": dict(s["rules"]), "rules": merged, "waiting_for_swipes": False}
 
     def _explain(self, s: State) -> State:

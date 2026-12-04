@@ -9,8 +9,11 @@ import subprocess
 import urllib.parse
 import urllib.request
 
-AUTHORITY = "https://account.premierleague.com/as"
-CLIENT_ID = "1f243d70-a140-4035-8c41-341f5af5aa12"  # public client id of the FPL web app
+import os
+
+# Public OIDC client of the FPL web app (from the localStorage key oidc.user:<authority>:<client_id>).
+AUTHORITY = os.environ.get("FPL_OIDC_AUTHORITY", "https://account.premierleague.com/as")
+CLIENT_ID = os.environ.get("FPL_OIDC_CLIENT_ID", "bfcbaf69-aade-4c1b-8f00-c1cb8a193030")
 KEYCHAIN_SERVICE = "fpl-agent"
 KEYCHAIN_ACCOUNT = "fpl-oidc-refresh-token"
 
@@ -45,12 +48,18 @@ def http_post_form(url, form):
         return json.loads(r.read())
 
 
+def discover_token_endpoint(authority=AUTHORITY):
+    with urllib.request.urlopen(f"{authority}/.well-known/openid-configuration", timeout=20) as r:
+        return json.loads(r.read())["token_endpoint"]
+
+
 class Session:
-    def __init__(self, store, post=http_post_form):
-        self.store, self.post = store, post
+    def __init__(self, store, post=http_post_form, token_url=None):
+        self.store, self.post, self.token_url = store, post, token_url
 
     def access_token(self):
-        tok = self.post(f"{AUTHORITY}/token", {
+        url = self.token_url or discover_token_endpoint()
+        tok = self.post(url, {
             "grant_type": "refresh_token",
             "client_id": CLIENT_ID,
             "refresh_token": self.store.get(),

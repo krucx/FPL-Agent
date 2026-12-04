@@ -13,6 +13,10 @@ Recommendation for T10 (#12): do not build it on this evidence. v1 ships the man
 
 The owner pasted a different, longer token (945 chars, 3 dot-separated parts) as `FPL_OIDC_REFRESH_TOKEN` in `.env`; `DotenvFallbackStore` reads it once, then moves the rotated token to the Keychain and removes the line. PingOne again returned `400 invalid_grant: Failed to decode refresh token`. Still unexplained: a possible cause is that the token was issued to a different OIDC client than the id hard-coded here (the web app's localStorage key is `oidc.user:<authority>:<client_id>`, so its key name shows the real client id and is not secret). Nothing was written to FPL.
 
+## Retry with the owner's real OIDC client id (also FAIL)
+
+The owner's localStorage key `oidc.user:https://account.premierleague.com/as:bfcbaf69-aade-4c1b-8f00-c1cb8a193030` shows the real client id is `bfcbaf69-...`, not the `1f243d70-...` copied from a third-party project. It is now configurable (`FPL_OIDC_CLIENT_ID`, `FPL_OIDC_AUTHORITY`, with these defaults) and the token endpoint is discovered from `<authority>/.well-known/openid-configuration` (it is `https://account.premierleague.com/as/token`, same as before). Retrying with the `.env` token still gave `400 invalid_grant: Failed to decode refresh token`. Observation: that token has 3 dot-separated parts of 42, 632 and 269 chars, which is the shape of a signed JWT (an id or access token), so the value pasted may not be the `refresh_token` field. Nothing was written to FPL. The `.env` token line was removed afterwards.
+
 ## Evidence so far (no credentials used)
 - Scripted email/password login is not the method any more: FPL signs in through PingOne OIDC at `account.premierleague.com/as`.
 - Usable method: refresh-token grant with the web app's public client id, token copied once from the owner's logged-in browser (`oidc.user:*` in localStorage), kept in the Keychain. It rotates on every exchange, so the code stores the new one before using the access token.

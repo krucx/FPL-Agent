@@ -88,7 +88,7 @@ export function ReviewPage() {
         <button type="button" className="button-quiet" aria-current="step">2 <span>Plan</span></button>
         <button type="button" className="button-quiet" onClick={() => setApproving(true)}>3 <span>Approve</span></button>
       </nav>
-      <RunPanel pollMs={2000} playerLabel={(id) => players.find((p) => p.id === id)?.web_name ?? `player ${id}`} positions={options.positions} onComplete={load} showExplanation={false} />
+      <RunPanel pollMs={2000} playerLabel={(id) => players.find((p) => p.id === id)?.web_name ?? `player ${id}`} positions={options.positions} onComplete={load} showExplanation={false} runButtonVariant="secondary" />
       {playersSnapshotTime && <p className="muted">Prices as of {new Date(playersSnapshotTime).toLocaleString()}</p>}
       {error && <p role="alert">{error}</p>}
       <TeamComparison current={review.current_team} proposed={plan} players={players} />

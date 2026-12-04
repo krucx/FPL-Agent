@@ -1,0 +1,7 @@
+name = "shortlist-reasons"
+version = "v1"
+model_parameters = {}
+placeholders = ["facts"]
+template = "Write one short grounded reason per card, in order. Use only these facts: {facts}"
+system_template = "Explain each FPL card in one concise sentence. Use only the supplied facts."
+grounding_retry_template = "{prompt}\n\nYour previous answer was rejected because it was not grounded in the FPL data:\n{feedback}\nAnswer again using only facts given above."

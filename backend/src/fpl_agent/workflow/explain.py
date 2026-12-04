@@ -12,13 +12,14 @@ from collections.abc import Callable
 from typing import Any
 
 from fpl_agent.llm.grounding import check_grounding
+from fpl_agent.llm.prompts import load_prompt
 from fpl_agent.llm.router import LlmUnavailable, Router
 from fpl_agent.plan import Plan
 from fpl_agent.plan.cli import render
 from fpl_agent.snapshot import Snapshot
 
 NODE = "explain_plan"
-PROMPT_VERSION = "explain-v1"
+PROMPT_NAME = "explain"
 
 SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -29,13 +30,6 @@ SCHEMA: dict[str, Any] = {
     "required": ["summary", "risks"],
     "additionalProperties": False,
 }
-
-SYSTEM = (
-    "You explain a Fantasy Premier League Plan to its manager in plain English: what changes "
-    "and why, then the risks. Use only the facts given; never add a player, club, fixture or "
-    "number that is not in them. Keep the summary under 120 words and at most 3 risks. Write "
-    "FPL terms in lower case (captain, bench, transfer, hit) except at the start of a sentence."
-)
 
 # Words the explanation may capitalise beyond Snapshot names.
 TERMS = ("Hit", "Lock", "Locked", "Ban", "XI", "Captain", "Vice-captain", "Bench", "Transfer")
@@ -50,7 +44,7 @@ def explain_plan(
     snap: Snapshot,
     router: Router | None,
     *,
-    prompt_version: str = PROMPT_VERSION,
+    prompt_version: str | None = None,
     on_grounding_check: Callable[[], None] | None = None,
 ) -> tuple[dict[str, Any], str | None]:
     """The explanation, and a notice for the owner when the deterministic summary was used."""
@@ -61,11 +55,15 @@ def explain_plan(
     facts = render(plan)
     allowed = [float(n) for n in re.findall(r"\d+(?:\.\d+)?", facts)]
     try:
+        prompt = load_prompt(PROMPT_NAME, prompt_version)
+        user_prompt, system_prompt = prompt.render({"facts": facts})
         res = router.call(
             NODE,
-            f"Facts:\n{facts}",
-            prompt_version=prompt_version,
-            system=SYSTEM,
+            user_prompt,
+            prompt_version=f"{prompt.name}-{prompt.version}",
+            prompt_name=prompt.name,
+            grounding_retry_template=prompt.grounding_retry_template,
+            system=system_prompt,
             schema=SCHEMA,
             on_grounding_check=on_grounding_check,
             validator=lambda data: check_grounding(

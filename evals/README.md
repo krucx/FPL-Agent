@@ -44,3 +44,29 @@ It writes only FPL responses to `data/eval-cache`; reconstructed Snapshots are h
 workflow state uses a temporary directory. FPL requests use the client's rate limit and LLM calls
 are capped at 40 per session. Use `--data-dir` before or after `replay` to select the agent data
 directory.
+
+## Prompt files
+
+Production prompts live in `backend/src/fpl_agent/prompt_files/<name>/v<number>.toml`: one folder
+per prompt and one immutable file per version. Each TOML file declares its prompt `name`, `version`,
+`model_parameters`, placeholder names, user `template`, and `system_template`. The loader validates
+declared placeholders when a file is loaded and reports missing render values and unknown selections
+as errors. The grounding retry template is stored in the same file. Keep prompt templates free of
+credentials and secrets.
+
+The current inventory is `interpret` (preference interpretation), `explain` (Plan explanation),
+`shortlist-reasons` (Shortlist cards), and `retrospective` (Retrospective narrative). Each v1 file
+matches the former inline prompt. The production workflow defaults to the latest version of each
+prompt; `RecommendationWorkflow` also accepts a `prompt_versions` mapping keyed by prompt name.
+Evals can use the same public lookup without copying version rules:
+
+```python
+from fpl_agent.llm.prompts import load_prompt, prompt_identity
+
+name, version = prompt_identity("explain", "v1")
+prompt = load_prompt(name, version)
+rendered_user, rendered_system = prompt.render({"facts": "grounded Plan facts"})
+```
+
+Use a new `v<number>.toml` file for every prompt revision. Do not edit a released version; select
+versions by prompt name and version so evals can compare them without code changes.

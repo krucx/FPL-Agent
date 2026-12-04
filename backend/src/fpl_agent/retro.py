@@ -16,6 +16,7 @@ from typing import Any, Protocol, cast
 from fpl_agent.applier import LOGIN_HINT, InvalidGrant
 from fpl_agent.fpl_client import FplClient, FplResponse
 from fpl_agent.llm.grounding import check_grounding
+from fpl_agent.llm.prompts import load_prompt
 from fpl_agent.progress import RETROSPECTIVE_STAGES, progress_for
 from fpl_agent.shortlist.store import list_swipes
 from fpl_agent.snapshot import Snapshot
@@ -329,12 +330,16 @@ class RetrospectiveService:
         entry_id_provider: Any = None,
         router_factory: Any = None,
         swipe_source: SwipeSource | None = None,
+        prompt_version: str | None = None,
     ):
         self.data_dir = Path(data_dir)
         self.client = client or FplClient()
         self.entry_id = entry_id
         self.entry_id_provider = entry_id_provider
         self.router_factory = router_factory
+        if prompt_version is not None:
+            load_prompt("retrospective", prompt_version)
+        self.prompt_version = prompt_version
         self.swipe_source = swipe_source or ShortlistSwipeSource(self.data_dir / "agent.db")
         self._auto_stop = threading.Event()
         self._auto_thread: threading.Thread | None = None
@@ -509,16 +514,17 @@ class RetrospectiveService:
                     },
                 )
                 allowed = [float(x) for x in re.findall(r"\d+(?:\.\d+)?", json.dumps(doc))]
+                prompt = load_prompt("retrospective", self.prompt_version)
+                user_prompt, system_prompt = prompt.render({"comparison_json": json.dumps(doc)})
                 narrative = (
                     self.router_factory()
                     .call(
                         RETRO_NODE,
-                        f"Grounded comparison data:\n{json.dumps(doc)}",
-                        prompt_version="retrospective-v1",
-                        system=(
-                            "Write a concise review. Use only supplied facts; never add FPL facts "
-                            "or numbers."
-                        ),
+                        user_prompt,
+                        prompt_version=f"{prompt.name}-{prompt.version}",
+                        prompt_name=prompt.name,
+                        grounding_retry_template=prompt.grounding_retry_template,
+                        system=system_prompt,
                         schema=RETRO_SCHEMA,
                         validator=lambda out: check_grounding(out, snap, allowed_numbers=allowed),
                     )

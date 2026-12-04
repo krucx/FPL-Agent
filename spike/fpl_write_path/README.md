@@ -3,19 +3,15 @@
 Self-contained; no secrets. Run tests: `python3 -m unittest spike.fpl_write_path.tests.test_session`.
 Read-only check: `python3 -m spike.fpl_write_path.read_team` (team ID from `FPL_TEAM_ID`, env or `.env`).
 
-## Verdict: FAIL for sign-in (no write test possible)
+## Verdict: PASS for sign-in and read; write path NOT tested (no OK given)
 
-After the owner re-copied the token into Keychain item `fpl-agent` / `fpl-oidc-refresh-token`, the refresh-token exchange still returns `400 invalid_grant: Failed to decode refresh token`, the same reply a made-up token gets. The stored value has the same shape as before (128 chars, parts of 42 and 85), so it is either the same value or the wrong field; it is not shown to be expired or revoked. Result: no authenticated read of the team and no write test; no FPL write was made.
+The earlier FAILs were a wrong input, not a closed door: the token must be the `refresh_token` field of the browser's `oidc.user:<authority>:<client_id>` localStorage JSON (about 1000 chars, JWT-like, not the short value tried first), with the web app's own client id `bfcbaf69-aade-4c1b-8f00-c1cb8a193030`. With that, the exchange works, the rotated token is stored in the Keychain, and `GET /api/my-team/{id}/` returned the real team: 15 picks, bank, value, free transfers, chips and selling prices. A later run signed in from the Keychain alone, so the session survives between runs.
 
-Recommendation for T10 (#12): do not build it on this evidence. v1 ships the manual checklist as its apply (ADR 0003). Reopen only if someone finds a working token source (for example capturing the token request the FPL web app itself sends, to see what the real refresh token and client look like), then rerun `read_team` and, with the owner's OK, the single no-op picks re-post.
+Write path: the single proposed test was a no-op POST of the unchanged 15 picks to `/api/my-team/{id}/` (body built by `picks.picks_payload`, unit-tested). Tech Lead never replied OK, so under the no-write-without-OK rule it was not sent. Transfers (`POST /api/transfers/`) have no validate-only mode and were not touched. No FPL write was made.
 
-## Retry with token from .env (also FAIL)
+Fragility: the only way in is a refresh token copied by hand from a logged-in browser once; it rotates on every use, so losing the Keychain copy, or the owner logging in elsewhere and superseding it, means pasting a new one. Tokens can be revoked. Bot protection on the write endpoints is unknown.
 
-The owner pasted a different, longer token (945 chars, 3 dot-separated parts) as `FPL_OIDC_REFRESH_TOKEN` in `.env`; `DotenvFallbackStore` reads it once, then moves the rotated token to the Keychain and removes the line. PingOne again returned `400 invalid_grant: Failed to decode refresh token`. Still unexplained: a possible cause is that the token was issued to a different OIDC client than the id hard-coded here (the web app's localStorage key is `oidc.user:<authority>:<client_id>`, so its key name shows the real client id and is not secret). Nothing was written to FPL.
-
-## Retry with the owner's real OIDC client id (also FAIL)
-
-The owner's localStorage key `oidc.user:https://account.premierleague.com/as:bfcbaf69-aade-4c1b-8f00-c1cb8a193030` shows the real client id is `bfcbaf69-...`, not the `1f243d70-...` copied from a third-party project. It is now configurable (`FPL_OIDC_CLIENT_ID`, `FPL_OIDC_AUTHORITY`, with these defaults) and the token endpoint is discovered from `<authority>/.well-known/openid-configuration` (it is `https://account.premierleague.com/as/token`, same as before). Retrying with the `.env` token still gave `400 invalid_grant: Failed to decode refresh token`. Observation: that token has 3 dot-separated parts of 42, 632 and 269 chars, which is the shape of a signed JWT (an id or access token), so the value pasted may not be the `refresh_token` field. Nothing was written to FPL. The `.env` token line was removed afterwards.
+Recommendation for T10 (#12): build it, but behind its own gate: its first step is the owner-approved no-op picks re-post; if that is rejected (403, bot protection), fall back to the manual checklist. It also needs a "re-paste token" path in the UI.
 
 ## Evidence so far (no credentials used)
 - Scripted email/password login is not the method any more: FPL signs in through PingOne OIDC at `account.premierleague.com/as`.

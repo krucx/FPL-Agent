@@ -6,16 +6,21 @@ import { ChipConfirm } from "../chips/ChipConfirm";
 import type { ChipAdvice } from "../chips/types";
 import { ChecklistView } from "./ChecklistView";
 
-type Check = { state: "checking" } | { state: "valid" } | { state: "stale"; reasons: string[] };
+type Check =
+  | { state: "checking" }
+  | { state: "valid" }
+  | { state: "stale"; reasons: string[]; replacement?: Plan };
 
 export function ApproveScreen({
   plan,
   chip,
   onBack,
+  onUpdatedPlan,
 }: {
   plan: Plan;
   chip: ChipAdvice | null;
   onBack: () => void;
+  onUpdatedPlan: (plan: Plan) => void;
 }) {
   const [playChip, setPlayChip] = useState(false);
   const [check, setCheck] = useState<Check>({ state: "checking" });
@@ -24,8 +29,17 @@ export function ApproveScreen({
 
   useEffect(() => {
     let live = true;
-    api<{ valid: boolean; reasons: string[] }>(`/plans/${plan.id}/check`, { method: "POST" })
-      .then((r) => live && setCheck(r.valid ? { state: "valid" } : { state: "stale", reasons: r.reasons }))
+    api<{ valid: boolean; reasons: string[]; replacement?: Plan }>(`/plans/${plan.id}/check`, {
+      method: "POST",
+    })
+      .then((r) =>
+        live &&
+        setCheck(
+          r.valid
+            ? { state: "valid" }
+            : { state: "stale", reasons: r.reasons, replacement: r.replacement },
+        ),
+      )
       .catch((e: Error) => live && setError(e.message));
     return () => {
       live = false;
@@ -42,7 +56,19 @@ export function ApproveScreen({
     } catch (e) {
       if (e instanceof ApiError && e.status === 409) {
         const reasons = (e.detail as { reasons?: string[] }).reasons ?? [];
-        setCheck({ state: "stale", reasons });
+        try {
+          const latest = await api<{ valid: boolean; reasons: string[]; replacement?: Plan }>(
+            `/plans/${plan.id}/check`,
+            { method: "POST" },
+          );
+          setCheck({
+            state: "stale",
+            reasons: latest.reasons.length ? latest.reasons : reasons,
+            replacement: latest.replacement,
+          });
+        } catch {
+          setCheck({ state: "stale", reasons });
+        }
       } else setError((e as Error).message);
     }
   }
@@ -84,12 +110,29 @@ export function ApproveScreen({
       {check.state === "valid" && <p role="status" className="ok">Plan is still valid.</p>}
       {check.state === "stale" && (
         <div role="alert" className="stale">
-          <p>This Plan no longer fits FPL&apos;s latest data. Go back and reload for a fresh Plan.</p>
+          <p>This Plan no longer fits FPL&apos;s latest data.</p>
           <ul>
             {check.reasons.map((r) => (
               <li key={r}>{r}</li>
             ))}
           </ul>
+          {check.replacement && (
+            <>
+              <h3>Updated Plan diff</h3>
+              <p>Before: {transferSummary(plan)}</p>
+              <p>After: {transferSummary(check.replacement)}</p>
+              <p>Bank after: {money(plan.bank_after)} → {money(check.replacement.bank_after)}</p>
+              <p>
+                Captain: {plan.captain.name} → {check.replacement.captain.name}; hit cost: {plan.hit_cost} → {check.replacement.hit_cost}
+              </p>
+              <p>
+                Starting XI: {playerSummary(plan.xi)} → {playerSummary(check.replacement.xi)}
+              </p>
+              <button type="button" onClick={() => onUpdatedPlan(check.replacement!)}>
+                Review updated Plan
+              </button>
+            </>
+          )}
         </div>
       )}
       {error && <p role="alert">{error}</p>}
@@ -102,4 +145,14 @@ export function ApproveScreen({
       </button>
     </section>
   );
+}
+
+function transferSummary(plan: Plan): string {
+  return plan.transfers.length
+    ? plan.transfers.map((t) => `${t.out.name} → ${t.in.name}`).join(", ")
+    : "no transfers";
+}
+
+function playerSummary(players: Plan["xi"]): string {
+  return players.map((player) => player.name).join(", ");
 }

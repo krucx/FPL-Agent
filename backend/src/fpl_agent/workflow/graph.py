@@ -63,6 +63,7 @@ class State(TypedDict, total=False):
     gameweek: int
     team: dict[str, Any]
     rules: dict[str, Any]
+    rules_override: dict[str, Any]
     projections: dict[str, Any]
     lessons_applied: list[str]
     plan: dict[str, Any]
@@ -121,11 +122,16 @@ class RecommendationWorkflow:
 
     # ---- running ------------------------------------------------------------------------
 
-    def run(self, run_id: str | None = None) -> Run:
+    def run(
+        self, run_id: str | None = None, *, rules_override: dict[str, Any] | None = None
+    ) -> Run:
         run_id = run_id or new_run_id()
         started = self._now().isoformat()
         self.store.save_run(Run(run_id, "running", started))
-        return self._drive(run_id, {"run_id": run_id, "started_at": started})
+        inp: State = {"run_id": run_id, "started_at": started}
+        if rules_override is not None:
+            inp["rules_override"] = rules_override
+        return self._drive(run_id, inp)
 
     def resume(self, run_id: str) -> Run:
         """Continue a Run from its last checkpoint (after a pause or a restart), provided the
@@ -242,6 +248,8 @@ class RecommendationWorkflow:
         return {"snapshot_path": str(path), "gameweek": snap.gameweek, "team": _team_doc(team)}
 
     def _interpret(self, s: State) -> State:
+        if "rules_override" in s:
+            return {"rules": s["rules_override"], "notices": [], "llm_calls": 0}
         snap = self._snap(s)
         router = self._router(s)
         before = _calls(router)

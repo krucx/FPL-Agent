@@ -69,6 +69,26 @@ def test_no_strategy_text_means_no_interpretation_call(tmp_path: Path) -> None:
     assert run.llm_calls == 1
 
 
+def test_scheduled_recheck_reuses_the_run_rules_without_reinterpreting(tmp_path: Path) -> None:
+    wf = make_workflow(tmp_path, [reply(GOOD_EXPLANATION)])
+    rules = {
+        "horizon": 2,
+        "risk_aversion": 0.5,
+        "hit_margin": 3.0,
+        "max_hits": 1,
+        "free_transfer_value": 1.0,
+        "formation": {},
+        "locks": [],
+        "bans": [],
+    }
+
+    run = wf.run(rules_override=rules)
+
+    assert run.status == "done"
+    assert run.rules == rules
+    assert run.llm_calls == 1  # explanation only; no second preference interpretation
+
+
 def test_a_run_finishes_well_within_five_minutes(tmp_path: Path) -> None:
     run = make_workflow(tmp_path, [reply(GOOD_EXPLANATION)]).run()
 

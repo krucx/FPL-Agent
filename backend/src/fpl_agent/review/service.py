@@ -78,6 +78,7 @@ class ReviewService:
         used_chips: Callable[[], list[UsedChip]] | None = None,
         fallbacks: list[str] | Callable[[], list[str]] | None = None,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        fetch_snapshot: Callable[[], Snapshot] | None = None,
     ) -> None:
         self._dir = Path(data_dir)
         self._rules = rules
@@ -86,6 +87,7 @@ class ReviewService:
         static = [] if callable(fallbacks) else list(fallbacks or [])
         self._fallbacks = fallbacks if callable(fallbacks) else lambda: static
         self._now = now
+        self._fetch_snapshot = fetch_snapshot
         self._records: dict[str, _Record] = {}
         self._approved: set[tuple[str, str | None]] = set()
 
@@ -126,6 +128,64 @@ class ReviewService:
         """Reasons the Plan no longer fits the latest FPL data; empty when it is still valid."""
         rec = self._record(plan_id)
         latest = self._latest()
+        return self._check_reasons(rec, latest)
+
+    def check_and_refresh(self, plan_id: str) -> dict[str, Any]:
+        """Re-check against fresh data and prepare a replacement Plan when the old one is stale."""
+        rec = self._record(plan_id)
+        latest = self._latest()
+        reasons = self._check_reasons(rec, latest)
+        if not reasons:
+            return {"valid": True, "reasons": []}
+        old_squad = Squad(rec.snap, project(rec.snap, rec.rules.horizon, rec.rules.risk_aversion))
+        old_view = self._plan_view(old_squad, rec, store=False)
+        plan = make_plan(latest, rec.team, rec.rules)
+        squad = Squad(latest, project(latest, rec.rules.horizon, rec.rules.risk_aversion))
+        if rec.captain_override is not None:
+            plan = self._with_captain(squad, plan, rec.captain_override, strict=False)
+        chips = advise(latest, rec.team, self._used_chips(), proj=squad.proj)
+        replacement = _Record(
+            plan,
+            rec.rules,
+            latest,
+            rec.team,
+            rec.captain_override,
+            self._signature(latest, plan, rec.team),
+            chips.recommended.name if chips.recommended else None,
+            chips.warnings,
+        )
+        new_view = self._plan_view(squad, replacement)
+        changed = plan != rec.plan
+        if changed:
+            self._approved = {entry for entry in self._approved if entry[0] != plan_id}
+            self._mark_schedule_plan_changed(latest.gameweek)
+        else:
+            # Refresh the record's Snapshot and signature while keeping the same Plan and Approval.
+            self._records[plan_id] = replacement
+            return {"valid": True, "reasons": [], "plan_changed": False}
+        return {
+            "valid": False,
+            "reasons": reasons,
+            "plan_changed": changed,
+            "replacement": new_view,
+            "diff": {"before": old_view, "after": new_view},
+        }
+
+    def _mark_schedule_plan_changed(self, gameweek: int) -> None:
+        """Make an old approval stop satisfying the scheduler after a stale Plan is replaced."""
+        path = self._dir / "schedule.json"
+        try:
+            state = json.loads(path.read_text())
+        except FileNotFoundError:
+            state = {}
+        gw = state.setdefault(str(gameweek), {})
+        gw["plan_changed"] = True
+        gw["recheck_completed_at"] = self._now().isoformat()
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(state, sort_keys=True))
+        temporary.replace(path)
+
+    def _check_reasons(self, rec: _Record, latest: Snapshot) -> list[str]:
         reasons: list[str] = []
         if latest.gameweek != rec.snap.gameweek:
             reasons.append(
@@ -138,7 +198,7 @@ class ReviewService:
         bought = {t.in_id for t in rec.plan.transfers}
         for pid, (status, chance, cost) in rec.signature.items():
             p = names[pid]
-            if pid in bought and p["now_cost"] != cost:
+            if pid in bought and p["now_cost"] > cost:
                 reasons.append(
                     f"{p['web_name']} price changed from {cost / 10:.1f}m to "
                     f"{p['now_cost'] / 10:.1f}m"
@@ -206,10 +266,14 @@ class ReviewService:
     # ---- helpers --------------------------------------------------------------------------
 
     def _latest(self) -> Snapshot:
-        snap = SnapshotStore(self._dir).latest()
-        if snap is None:
+        if self._fetch_snapshot is not None:
+            snap = self._fetch_snapshot()
+            SnapshotStore(self._dir).save(snap)
+            return snap
+        stored_snap = SnapshotStore(self._dir).latest()
+        if stored_snap is None:
             raise NoSnapshotError("no stored Snapshot; run `fpl-agent snapshot` first")
-        return snap
+        return stored_snap
 
     def _record(self, plan_id: str) -> _Record:
         try:
@@ -274,15 +338,11 @@ class ReviewService:
             f.write(json.dumps(entry) + "\n")
 
 
-def _plan_id(plan: Plan) -> str:
-    key = json.dumps(
-        [
-            plan.gameweek,
-            [(t.out_id, t.in_id) for t in plan.transfers],
-            plan.starting_xi,
-            plan.bench,
-            plan.captain,
-            plan.vice_captain,
-        ]
-    )
+def plan_id_from_doc(plan: dict[str, Any]) -> str:
+    """Stable identifier used by the review and approval log for the complete Plan content."""
+    key = json.dumps(plan, sort_keys=True)
     return hashlib.sha256(key.encode()).hexdigest()[:12]
+
+
+def _plan_id(plan: Plan) -> str:
+    return plan_id_from_doc(json.loads(json.dumps(asdict(plan))))

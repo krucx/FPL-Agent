@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.krucx.fpl-agent</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/REPLACE/WITH/ABSOLUTE/PATH/TO/FPL-Agent/backend/.venv/bin/fpl-agent</string>
+		<string>--data-dir</string>
+		<string>/Users/REPLACE_ME/Library/Application Support/FPL-Agent</string>
+		<string>serve</string>
+		<string>--scheduled</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+	</dict>
+	<key>StandardOutPath</key>
+	<string>/tmp/fpl-agent.out.log</string>
+	<key>StandardErrorPath</key>
+	<string>/tmp/fpl-agent.err.log</string>
+</dict>
+</plist>

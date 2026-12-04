@@ -6,6 +6,7 @@ import fcntl
 import json
 import os
 import subprocess
+import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping
@@ -121,6 +122,45 @@ class KeychainTokenStore:
             )
         except (OSError, subprocess.CalledProcessError) as error:
             raise ApplyError("FPL sign-in could not be saved to Keychain") from error
+
+
+class SecretFileTokenStore:
+    """Refresh-token store for containers; path is mounted from outside the repository."""
+
+    def __init__(self, path: Path | str) -> None:
+        self.path = Path(path)
+        self.cache_key = ("secret-file", str(self.path.resolve()), KEYCHAIN_ACCOUNT)
+
+    def get(self) -> str:
+        try:
+            token = self.path.read_text(encoding="utf-8").strip()
+        except OSError as error:
+            raise MissingCredentials("FPL sign-in secret file is unavailable") from error
+        if not token:
+            raise MissingCredentials("FPL sign-in secret file is empty")
+        return token
+
+    def set(self, token: str) -> None:
+        temp_name = ""
+        try:
+            fd, temp_name = tempfile.mkstemp(dir=self.path.parent, prefix=".fpl-token.")
+            with os.fdopen(fd, "w", encoding="utf-8") as file:
+                file.write(token)
+                file.flush()
+                os.fsync(file.fileno())
+            os.chmod(temp_name, 0o600)
+            os.replace(temp_name, self.path)
+        except OSError as error:
+            raise ApplyError("FPL sign-in could not be updated in the secret file") from error
+        finally:
+            if temp_name:
+                Path(temp_name).unlink(missing_ok=True)
+
+
+def default_token_store() -> TokenStore:
+    """Use a mounted token file in containers and Keychain for the native Mac runtime."""
+    path = os.getenv("FPL_CREDENTIAL_FILE")
+    return SecretFileTokenStore(path) if path else KeychainTokenStore()
 
 
 def oidc_credentials_from_clipboard(value: str) -> tuple[str, str]:
@@ -582,7 +622,7 @@ def run_fpl_login(
         lambda: subprocess.run(["pbpaste"], check=True, capture_output=True, text=True).stdout
     )
     prompt = read_input or input
-    token_store = store or KeychainTokenStore()
+    token_store = store or default_token_store()
     for attempt in range(3):
         prompt("Copy the value in DevTools, then press Enter here: ")
         try:

@@ -19,9 +19,9 @@ from opentelemetry.trace import Tracer
 
 from fpl_agent.applier import (
     FplAccountReader,
-    KeychainTokenStore,
     MissingCredentials,
     configured_team_id_override,
+    default_token_store,
 )
 from fpl_agent.llm.backends import Backend, ClaudeCodeBackend, CodexBackend
 from fpl_agent.llm.config import config_from_dict
@@ -91,7 +91,7 @@ def team_file(path: Path) -> TeamSource:
 
 def signed_team_source(path: Path) -> TeamSource:
     """Prefer signed-in my-team data, with `team.json` as the missing-login fallback."""
-    reader = FplAccountReader(KeychainTokenStore())
+    reader = FplAccountReader(default_token_store())
     fallback = team_file(path)
 
     def fetch(snap: Snapshot) -> Team:

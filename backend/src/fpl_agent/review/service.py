@@ -176,6 +176,11 @@ class ReviewService:
         latest = self._latest()
         team, cap, vice, used_chips = self._team_data()
         reasons = self._check_reasons(rec, latest, team)
+        from opentelemetry import metrics
+
+        metrics.get_meter("fpl_agent.review").create_counter("fpl_stale_plan_checks_total").add(
+            1, {"result": "stale" if reasons else "current"}
+        )
         if not reasons:
             return {"valid": True, "reasons": []}
         old_squad = Squad(rec.snap, project(rec.snap, rec.rules.horizon, rec.rules.risk_aversion))

@@ -11,7 +11,9 @@ from starlette.exceptions import HTTPException
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.responses import Response
 
+from fpl_agent.api.retro import retro_router
 from fpl_agent.api.review import review_router
+from fpl_agent.retro import RetrospectiveService, team_id
 from fpl_agent.review.service import ReviewService
 from fpl_agent.workflow.api import workflow_router
 from fpl_agent.workflow.service import WorkflowService
@@ -50,8 +52,19 @@ def create_app(
     )
     app.include_router(review_router, prefix="/api")
     app.state.workflow = workflow
+    app.state.retrospectives = RetrospectiveService(
+        Path(data_dir), router_factory=workflow.router_factory
+    )
+    try:
+        team_id(Path(data_dir))
+    except ValueError:
+        pass
+    else:
+        app.state.retrospectives.start_auto()
+        app.router.on_shutdown.append(app.state.retrospectives.stop_auto)
     app.state.workflow.resume_unfinished()  # a Run cut off by a restart carries on
     app.include_router(workflow_router, prefix="/api")
+    app.include_router(retro_router, prefix="/api")
     if frontend_dist is not None and frontend_dist.is_dir():
         app.mount("/", SpaFiles(directory=frontend_dist, html=True), name="frontend")
     return app

@@ -30,6 +30,7 @@ class Run:
     started_at: str
     gameweek: int | None = None
     plan: dict[str, Any] | None = None
+    projections: dict[str, Any] | None = None
     rules: dict[str, Any] | None = None
     explanation: dict[str, Any] | None = None
     notices: list[str] = field(default_factory=list)

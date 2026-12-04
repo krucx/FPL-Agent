@@ -23,8 +23,13 @@ review_router = APIRouter()
 
 class EditRequest(BaseModel):
     swap: dict[str, int] | None = None
+    lineup: dict[str, int] | None = None
+    bench: list[int] | None = None
+    transfer: dict[str, int] | None = None
     captain: int | None = None
     vice_captain: int | None = None
+    reset: bool = False
+    undo: bool = False
 
 
 class ApproveRequest(BaseModel):
@@ -71,6 +76,15 @@ def edit_plan(plan_id: str, body: EditRequest, request: Request) -> dict[str, An
             raise HTTPException(422, "swap needs out and in")
         swap = (body.swap["out"], body.swap["in"])
     try:
+        if body.swap is None:
+            edits = {
+                k: v
+                for k, v in body.model_dump(exclude_none=True).items()
+                if k != "swap" and (v is not False)
+            }
+            if len(edits) != 1:
+                raise EditError("make exactly one edit at a time")
+            return _svc(request).manual_edit(plan_id, edits)
         return _svc(request).edit(
             plan_id, swap=swap, captain=body.captain, vice_captain=body.vice_captain
         )

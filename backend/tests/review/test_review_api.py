@@ -358,3 +358,97 @@ def test_end_to_end_approval_flow(client, tmp_path):
     # approving twice does not record twice
     client.post(f"/api/plans/{edited['id']}/approve")
     assert len((tmp_path / "approvals.jsonl").read_text().splitlines()) == 1
+
+
+def test_review_includes_api_lineup_limits_and_player_squad_roles(client):
+    body = open_review(client)
+    plan = body["plan"]
+    assert "lineup_limits" in plan
+    assert all(p["squad_role"] in {"xi", "bench"} for p in plan["xi"] + plan["bench"])
+    assert all(
+        p["squad_role"]
+        == (
+            "xi"
+            if p["id"] in {x["id"] for x in plan["xi"]}
+            else "bench"
+            if p["id"] in {x["id"] for x in plan["bench"]}
+            else "outside"
+        )
+        for p in body["swap_candidates"]
+    )
+
+
+def test_manual_lineup_edit_swaps_exact_xi_and_bench_without_reoptimising(client):
+    plan = open_review(client)["plan"]
+    xi_player = next(p for p in plan["xi"] if p["position"] == plan["bench"][1]["position"])
+    xi_id, bench_id = xi_player["id"], plan["bench"][1]["id"]
+    response = client.post(
+        f"/api/plans/{plan['id']}/edit", json={"lineup": {"out": xi_id, "in": bench_id}}
+    )
+    assert response.status_code == 200
+    edited = response.json()
+    assert {p["id"] for p in edited["xi"]} == ({p["id"] for p in plan["xi"]} - {xi_id}) | {bench_id}
+    assert edited["transfers"] == plan["transfers"]
+    assert edited["edited_by_owner"] is True
+
+
+def test_manual_undo_restores_plan_before_last_edit(client):
+    plan = open_review(client)["plan"]
+    cap = plan["xi"][0]["id"]
+    changed = client.post(f"/api/plans/{plan['id']}/edit", json={"captain": cap}).json()
+    undone = client.post(f"/api/plans/{changed['id']}/edit", json={"undo": True})
+    assert undone.status_code == 200
+    assert undone.json()["id"] == plan["id"]
+    assert undone.json()["captain"]["id"] == plan["captain"]["id"]
+
+
+def test_manual_reset_restores_the_original_proposal(client):
+    plan = open_review(client)["plan"]
+    cap = next(p["id"] for p in plan["xi"] if p["id"] != plan["captain"]["id"])
+    changed = client.post(f"/api/plans/{plan['id']}/edit", json={"captain": cap}).json()
+    reset = client.post(f"/api/plans/{changed['id']}/edit", json={"reset": True})
+    assert reset.status_code == 200
+    assert reset.json()["id"] == plan["id"]
+    assert reset.json()["edited_by_owner"] is False
+
+
+def test_manual_bench_reorder_keeps_the_goalkeeper_first(client):
+    plan = open_review(client)["plan"]
+    bench = [p["id"] for p in plan["bench"]]
+    reordered = [bench[0], *reversed(bench[1:])]
+    response = client.post(f"/api/plans/{plan['id']}/edit", json={"bench": reordered})
+    assert response.status_code == 200
+    assert [p["id"] for p in response.json()["bench"]] == reordered
+    invalid = client.post(f"/api/plans/{plan['id']}/edit", json={"bench": list(reversed(bench))})
+    assert invalid.status_code == 422
+    assert "goalkeeper" in invalid.json()["detail"]
+
+
+def test_manual_transfer_replaces_the_existing_incoming_without_reoptimising(client):
+    plan = open_review(client)["plan"]
+    incoming = plan["transfers"][0]["in"]["id"]
+    replacement = 78
+    response = client.post(
+        f"/api/plans/{plan['id']}/edit", json={"transfer": {"out": incoming, "in": replacement}}
+    )
+    assert response.status_code == 200, response.text
+    edited = response.json()
+    assert len(edited["transfers"]) == 1
+    assert edited["transfers"][0]["in"]["id"] == replacement
+    assert {p["id"] for p in edited["xi"]} == ({p["id"] for p in plan["xi"]} - {incoming}) | {
+        replacement
+    }
+    assert edited["bench"] == plan["bench"]
+
+
+def test_manual_transfer_rejects_unaffordable_move_without_mutating_plan(tmp_path):
+    players = [dict(p, now_cost=120) if p["id"] == 78 else p for p in owned_players(universe())]
+    write_data(tmp_path, players)
+    client = TestClient(create_app(tmp_path), base_url="http://localhost")
+    plan = open_review(client)["plan"]
+    response = client.post(
+        f"/api/plans/{plan['id']}/edit", json={"transfer": {"out": 87, "in": 78}}
+    )
+    assert response.status_code == 422
+    assert "unaffordable" in response.json()["detail"]
+    assert client.post(f"/api/plans/{plan['id']}/check").json()["valid"] is True

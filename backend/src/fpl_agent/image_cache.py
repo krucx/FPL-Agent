@@ -21,7 +21,9 @@ import httpx
 
 from fpl_agent.snapshot import Snapshot
 
-BASE_URL = "https://resources.premierleague.com/premierleague"
+RESOURCE_BASE_URL = "https://resources.premierleague.com"
+PLAYER_PHOTO_SOURCE_VERSION = "premierleague25-110x140-v1"
+CLUB_BADGE_SOURCE_VERSION = "premierleague-badges-v1"
 PNG = b"\x89PNG\r\n\x1a\n"
 
 
@@ -108,8 +110,10 @@ class ImageCache:
                 return True
             if self._is_negative(kind, code):
                 return False
-            folder = "photos/players/110x140/p" if kind == "players" else "badges/70/t"
-            url = f"{BASE_URL}/{folder}{code}.png"
+            if kind == "players":
+                url = f"{RESOURCE_BASE_URL}/premierleague25/photos/players/110x140/{code}.png"
+            else:
+                url = f"{RESOURCE_BASE_URL}/premierleague/badges/70/t{code}.png"
             for attempt in range(self._attempts):
                 try:
                     self._polite_wait()
@@ -216,7 +220,9 @@ class ImageCache:
         if not stamp:
             return False
         try:
-            _, timestamp = self._negative_entry(stamp)
+            _, timestamp, source_version = self._negative_entry(stamp)
+            if source_version != self._source_version(kind):
+                return False
             return self._now() - datetime.fromisoformat(timestamp) < self._negative_ttl
         except ValueError:
             return False
@@ -226,22 +232,32 @@ class ImageCache:
         if not stamp or not self._is_negative(kind, code):
             return None
         try:
-            status, _ = self._negative_entry(stamp)
+            status, _, source_version = self._negative_entry(stamp)
+            if source_version != self._source_version(kind):
+                return None
             return status
         except ValueError:
             return None
 
     @staticmethod
-    def _negative_entry(value: str) -> tuple[int, str]:
-        if "|" not in value:
-            return 404, value  # Existing records represented 404s only.
-        status, timestamp = value.split("|", 1)
-        return int(status), timestamp
+    def _negative_entry(value: str) -> tuple[int, str, str]:
+        parts = value.split("|", 2)
+        if len(parts) == 1:
+            return 404, parts[0], "legacy"
+        if len(parts) == 2:
+            return int(parts[0]), parts[1], "legacy"
+        return int(parts[0]), parts[1], parts[2]
+
+    @staticmethod
+    def _source_version(kind: str) -> str:
+        return PLAYER_PHOTO_SOURCE_VERSION if kind == "players" else CLUB_BADGE_SOURCE_VERSION
 
     def _remember_negative(self, kind: str, code: str, *, status_code: int = 404) -> None:
         with self._locks_guard:
             entries = self._negative()
-            entries[f"{kind}/{code}"] = f"{status_code}|{self._now().isoformat()}"
+            entries[f"{kind}/{code}"] = (
+                f"{status_code}|{self._now().isoformat()}|{self._source_version(kind)}"
+            )
             self._write_json(entries)
 
     def _forget_negative(self, kind: str, code: str) -> None:

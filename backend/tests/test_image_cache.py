@@ -51,6 +51,35 @@ def test_warmup_caches_success_and_is_idempotent(tmp_path):
     assert cache.get("players", "123") == PNG_FIXTURE
 
 
+def test_player_photo_uses_current_premier_league_asset_url(tmp_path):
+    urls = []
+    expected = "https://resources.premierleague.com/premierleague25/photos/players/110x140/123.png"
+
+    def fetch(url, **_kwargs):
+        urls.append(url)
+        return Reply() if url == expected else Reply(403)
+
+    cache = ImageCache(tmp_path, get=fetch, delay=0)
+
+    assert cache.fetch("players", "123") is True
+    assert urls == [expected]
+
+
+def test_old_photo_url_negative_records_are_retried_after_source_change(tmp_path):
+    calls = []
+    cache = ImageCache(
+        tmp_path,
+        get=lambda *_args, **_kwargs: calls.append(1) or Reply(),
+        delay=0,
+    )
+    cache._negative_path.parent.mkdir(parents=True)
+    cache._negative_path.write_text('{"players/123":"403|2026-12-04T19:12:52+00:00"}')
+
+    assert cache.fetch("players", "123") is True
+    assert len(calls) == 1
+    assert cache.get("players", "123") == PNG_FIXTURE
+
+
 def test_404_is_negative_cached_and_retried_after_expiry(tmp_path):
     calls = []
     cache = ImageCache(
@@ -169,7 +198,7 @@ def test_warm_prioritizes_requested_players(tmp_path):
 
     cache.warm(snap, priority_players=[456])
 
-    assert "/p456.png" in calls[0]
+    assert calls[0].endswith("/110x140/456.png")
 
 
 def test_counts_distinguishes_cached_missing_and_known_no_photo(tmp_path):

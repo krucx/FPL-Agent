@@ -22,6 +22,7 @@ from starlette.responses import Response
 
 from fpl_agent.api.retro import retro_router
 from fpl_agent.api.review import review_router
+from fpl_agent.api.settings import settings_router
 from fpl_agent.applier import (
     CommunityTransferWriter,
     FplAccountReader,
@@ -88,6 +89,8 @@ def create_app(
         live_snapshot(tracer=provider.get_tracer("fpl_agent")) if schedule_enabled else None
     )
     account_reader = account_reader or FplAccountReader(KeychainTokenStore())
+    app.state.account_reader = account_reader
+    app.state.data_dir = Path(data_dir)
 
     def fetch_current_team(snap: Snapshot) -> Team:
         try:
@@ -140,6 +143,7 @@ def create_app(
         transfers_write_verified=apply_settings["transfers_write_verified"],
     )
     app.include_router(review_router, prefix="/api")
+    app.include_router(settings_router, prefix="/api")
     app.state.workflow = workflow
     app.state.retrospectives = RetrospectiveService(
         Path(data_dir),

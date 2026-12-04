@@ -66,11 +66,15 @@ class InvalidPreferences(ValueError):
 
 def default_router_factory(data_dir: Path, *, tracer: Tracer | None = None) -> Callable[[], Router]:
     path = data_dir / "llm.json"
-    raw = json.loads(path.read_text()) if path.exists() else DEFAULT_LLM_CONFIG
-    raw.setdefault("nodes", {}).setdefault(RETRO_NODE, DEFAULT_CHAIN)
-    config = config_from_dict(raw)
     backends: dict[str, Backend] = {"claude": ClaudeCodeBackend(), "codex": CodexBackend()}
-    return lambda: Router(backends, config, tracer=tracer)
+
+    def create() -> Router:
+        raw = json.loads(path.read_text()) if path.exists() else DEFAULT_LLM_CONFIG
+        raw.setdefault("nodes", {}).setdefault(RETRO_NODE, DEFAULT_CHAIN)
+        raw.pop("backend_order", None)
+        return Router(backends, config_from_dict(raw), tracer=tracer)
+
+    return create
 
 
 def team_file(path: Path) -> TeamSource:

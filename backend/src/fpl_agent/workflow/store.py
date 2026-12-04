@@ -101,6 +101,12 @@ class AgentStore:
         with self._db() as db:
             db.execute("INSERT OR REPLACE INTO kv VALUES (?, ?)", (key, json.dumps(value)))
 
+    def get_setting(self, key: str, default: Any = None) -> Any:
+        return self._get(f"setting:{key}") if self._get(f"setting:{key}") is not None else default
+
+    def set_setting(self, key: str, value: Any) -> None:
+        self._put(f"setting:{key}", value)
+
     # ---- Preferences --------------------------------------------------------------------
 
     def load_preferences(self) -> Preferences:

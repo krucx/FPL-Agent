@@ -8,6 +8,7 @@ calls go to Claude Code, then Codex (ADR 0002), unless `llm.json` in the data di
 from __future__ import annotations
 
 import json
+import re
 import threading
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -220,7 +221,9 @@ class WorkflowService:
                     "position": positions.get(p["element_type"], ""),
                     "price": p["now_cost"] / 10,
                     "availability": availability,
-                    "photo_url": f"/assets/players/{photo}.png" if photo.isdigit() else None,
+                    "photo_url": f"/assets/players/{photo}.png"
+                    if re.fullmatch(r"[A-Za-z0-9]+", photo)
+                    else None,
                     "badge_url": f"/assets/clubs/{code}.png" if code.isdigit() else None,
                     "image_code": photo or None,
                     "club_image_code": code or None,

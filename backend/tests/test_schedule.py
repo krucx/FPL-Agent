@@ -43,6 +43,31 @@ def test_missed_main_run_starts_on_wake_once_before_deadline(tmp_path, make_clie
     assert notices[0]["url"] == "http://127.0.0.1:8000/review"
 
 
+def test_scheduled_run_completion_is_not_hidden_by_a_later_run(tmp_path, make_client):
+    scheduled_snapshot = build_snapshot(make_client())
+    deadline = scheduled_snapshot.rules.next_deadline
+    assert deadline is not None
+    clock = Clock(deadline - timedelta(hours=23))
+    notices: list[dict] = []
+    runs = {
+        "scheduled": {"run_id": "scheduled", "status": "done", "gameweek": 14},
+    }
+    scheduler = Scheduler(
+        tmp_path,
+        fetch_snapshot=lambda: scheduled_snapshot,
+        start_run=lambda: "scheduled",
+        latest_run=lambda: {"run_id": "manual", "status": "done", "gameweek": 14},
+        get_run=lambda run_id: runs.get(run_id),
+        approved=lambda _gw, _plan: False,
+        notify=notices.append,
+        now=clock,
+    )
+
+    scheduler.tick()
+
+    assert [notice["kind"] for notice in notices] == ["plan-ready"]
+
+
 def test_three_hour_check_keeps_plan_and_approval_when_no_trigger(tmp_path, make_client):
     scheduled_snapshot = build_snapshot(make_client())
     deadline = scheduled_snapshot.rules.next_deadline

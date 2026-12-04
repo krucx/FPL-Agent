@@ -66,6 +66,7 @@ class Scheduler:
         fetch_snapshot: Callable[[], Snapshot],
         start_run: Callable[[], str],
         latest_run: Callable[[], Mapping[str, Any] | None],
+        get_run: Callable[[str], Mapping[str, Any] | None] | None = None,
         approved: Callable[[int, Mapping[str, Any] | None], bool],
         notify: Callable[[dict[str, Any]], None],
         review_url: str = REVIEW_URL,
@@ -104,6 +105,7 @@ class Scheduler:
         self._start_run = start_run
         self._start_recheck = start_recheck or (lambda _rules: self._start_run())
         self._latest_run = latest_run
+        self._get_run = get_run
         self._approved = approved
         self._notify = notify
         self._review_url = review_url
@@ -250,7 +252,12 @@ class Scheduler:
     def _notify_completed_plan(self, gameweek: int, gw: dict[str, Any]) -> None:
         if not gw.get("main_started"):
             return
-        run = self._latest_run()
+        expected_id = (
+            gw.get("recheck_run_id")
+            if gw.get("recheck_started") and not gw.get("recheck_completed")
+            else gw.get("main_run_id")
+        )
+        run = self._get_run(expected_id) if self._get_run and expected_id else self._latest_run()
         if run is None or run.get("status") not in {"done", "failed"}:
             return
         if gw.get("recheck_started") and not gw.get("recheck_completed"):

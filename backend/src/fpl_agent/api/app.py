@@ -76,6 +76,7 @@ def create_app(
             start_run=workflow.start_run,
             start_recheck=lambda rules: workflow.start_run(rules_override=dict(rules)),
             latest_run=workflow.latest_run,
+            get_run=workflow.get_run,
             approved=lambda gw, plan: _is_approved(Path(data_dir), gw, plan),
             notify=notify or MacOSNotifier(),
             review_url=review_url,

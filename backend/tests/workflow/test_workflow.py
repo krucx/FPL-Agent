@@ -302,6 +302,25 @@ def test_overdue_swipe_cutoff_is_three_hours_before_deadline(tmp_path: Path) -> 
     assert wf.swipe_cutoff(paused.run_id) == datetime(2026, 12, 5, 7, 0, tzinfo=UTC)
 
 
+def test_swipe_pause_does_not_consume_the_run_llm_time_budget(tmp_path: Path) -> None:
+    start = datetime(2026, 12, 4, 12, 0, tzinfo=UTC)
+    clock = [start]
+    wf = make_workflow(
+        tmp_path,
+        [reply(GOOD_EXPLANATION), reply(GOOD_EXPLANATION), reply(GOOD_EXPLANATION)],
+        review_swipes=True,
+        now=lambda: clock[0],
+    )
+    paused = wf.run()
+    assert paused.status == "paused"
+
+    clock[0] = start + timedelta(hours=1)
+    result = wf.submit_swipes(paused.run_id, [])
+
+    assert result.status == "done"
+    assert result.explanation is not None and result.explanation["source"] == "llm", result.notices
+
+
 def test_no_llm_call_starts_once_the_time_budget_is_nearly_spent(tmp_path: Path) -> None:
     store = AgentStore(tmp_path / "agent.db")
     store.save_preferences(Preferences(strategy="play it safe"))

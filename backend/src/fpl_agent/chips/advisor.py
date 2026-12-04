@@ -16,7 +16,6 @@ from fpl_agent.chips.model import (
 )
 from fpl_agent.chips.state import build_slots
 from fpl_agent.plan import Projection, Team, project
-from fpl_agent.plan.projections import horizon_gameweeks
 from fpl_agent.snapshot import Snapshot
 
 # When several chips want the same Gameweek only one can be played: the most specific first.
@@ -47,7 +46,8 @@ class _Context:
     def __init__(self, snap: Snapshot, team: Team, proj: dict[int, Projection], r: ChipRules):
         self.snap, self.proj, self.rules = snap, proj, r
         self.squad = [o.player_id for o in team.players]
-        self.gws = horizon_gameweeks(snap, r.horizon)
+        projected_gws = [set(p.by_gameweek) for p in proj.values()]
+        self.gws = sorted(set.intersection(*projected_gws)) if projected_gws else []
         self.players = {p["id"]: p for p in snap.bootstrap["elements"]}
         self.types = {t["id"]: t for t in snap.bootstrap["element_types"]}
         self.play = snap.rules.squad_play
@@ -114,7 +114,16 @@ def _assess(s: ChipSlot, ctx: _Context) -> ChipAdvice:
     r = ctx.rules
 
     def advice(action: str, reason: str, value: float | None) -> ChipAdvice:
+        if s.stop > max(ctx.gws, default=gw):
+            reason += " Part of this chip window is beyond the planning horizon."
         return ChipAdvice(name, lab, action, gw, reason, value)  # type: ignore[arg-type]
+
+    if gw not in ctx.gws:
+        return advice(
+            "hold",
+            "Chip advice is unavailable because this Gameweek is beyond the planning horizon.",
+            None,
+        )
 
     if name in ("bboost", "3xc"):
         bench = name == "bboost"

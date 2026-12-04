@@ -71,6 +71,20 @@ def test_an_expiring_chip_warning_is_shown_on_the_plan(tmp_path):
     assert any("Bench Boost expires" in w for w in plan["warnings"])
 
 
+def test_review_degrades_chip_advice_when_chip_window_exceeds_projection_horizon(tmp_path):
+    from fpl_agent.workflow.preferences import Preferences
+    from fpl_agent.workflow.store import AgentStore
+
+    client = make_client(tmp_path, chips=BOOST_ONLY)
+    AgentStore(tmp_path / "agent.db").save_preferences(Preferences(horizon=2))
+
+    response = client.get("/api/review")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert any("beyond the planning horizon" in a["reason"] for a in body["chips"]["advice"])
+
+
 def test_approving_without_the_chip_confirmation_does_not_play_the_chip(boost_client, tmp_path):
     plan = boost_client.get("/api/review").json()["plan"]
     r = boost_client.post(f"/api/plans/{plan['id']}/approve")

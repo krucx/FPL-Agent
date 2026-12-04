@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import subprocess
-from collections.abc import Callable, Mapping
+import threading
+import time
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Protocol
 
 import httpx
@@ -20,6 +25,25 @@ KEYCHAIN_SERVICE = "fpl-agent"
 KEYCHAIN_ACCOUNT = "fpl-oidc-refresh-token"
 FPL_API = "https://fantasy.premierleague.com/api"
 LOGIN_HINT = "run `make fpl-login`"
+TOKEN_LOCK_PATH = Path(
+    os.getenv("FPL_AGENT_TOKEN_LOCK", "~/Library/Application Support/fpl-agent/token.lock")
+).expanduser()
+TOKEN_SAFETY_MARGIN = 60
+TOKEN_RETRY_DELAYS = (0.1, 0.3)
+_token_mutex = threading.Lock()
+_access_token_cache: dict[tuple[str, str, object], tuple[object, str, float]] = {}
+
+
+@contextmanager
+def _token_file_lock(path: Path = TOKEN_LOCK_PATH) -> Iterator[None]:
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a") as lock_file:
+        fcntl.flock(lock_file.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
 
 
 def configured_team_id_override() -> int | None:
@@ -51,6 +75,8 @@ class TokenStore(Protocol):
 
 class KeychainTokenStore:
     """The macOS Keychain entry is the only persistent token source."""
+
+    cache_key = ("keychain", KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT)
 
     def get(self) -> str:
         try:
@@ -132,44 +158,102 @@ class AuthSession:
     authority: str = AUTHORITY
     client_id: str = CLIENT_ID
     http: httpx.Client | None = None
+    lock_path: Path = TOKEN_LOCK_PATH
 
     def access_token(
         self, initial_token: str | None = None, *, require_rotation: bool = False
     ) -> str:
+        cache_key = (
+            self.authority,
+            self.client_id,
+            getattr(self.store, "cache_key", id(self.store)),
+        )
+        with _token_mutex:
+            cached = _access_token_cache.get(cache_key)
+            if (
+                initial_token is None
+                and not require_rotation
+                and cached
+                and cached[2] > time.monotonic()
+            ):
+                return cached[1]
+            # The process lock is held while checking the cache and refreshing. Other threads
+            # wait here and can reuse the cache entry written by the refresh owner.
+            return self._refresh_locked(cache_key, initial_token, require_rotation)
+
+    def _refresh_locked(
+        self, cache_key: tuple[str, str, object], initial_token: str | None, require_rotation: bool
+    ) -> str:
         client = self.http or httpx.Client(timeout=20)
         try:
-            discovery = client.get(f"{self.authority.rstrip('/')}/.well-known/openid-configuration")
-            discovery.raise_for_status()
-            token_endpoint = discovery.json()["token_endpoint"]
-            refresh_token = initial_token if initial_token is not None else self.store.get()
-            response = client.post(
-                token_endpoint,
-                data={
-                    "grant_type": "refresh_token",
-                    "client_id": self.client_id,
-                    "refresh_token": refresh_token,
-                },
-            )
-            if response.status_code == 400 and response.json().get("error") == "invalid_grant":
-                raise InvalidGrant("FPL sign-in expired; " + LOGIN_HINT)
-            response.raise_for_status()
-            tokens = response.json()
-            access_token = tokens.get("access_token")
-            rotated = tokens.get("refresh_token")
-            if not isinstance(access_token, str) or not access_token:
-                raise ApplyError("FPL sign-in returned no access token")
-            if require_rotation and (not isinstance(rotated, str) or not rotated):
-                raise ApplyError("FPL sign-in returned no rotated refresh token")
-            if isinstance(rotated, str) and rotated:
-                self.store.set(rotated)
-            return access_token
+            with _token_file_lock(self.lock_path):
+                # Another process may have rotated the token while this process waited.
+                refresh_token = initial_token if initial_token is not None else self.store.get()
+                discovery = self._request_with_retry(
+                    lambda: client.get(
+                        f"{self.authority.rstrip('/')}/.well-known/openid-configuration"
+                    )
+                )
+                discovery.raise_for_status()
+                token_endpoint = discovery.json()["token_endpoint"]
+                response = self._request_with_retry(
+                    lambda: client.post(
+                        token_endpoint,
+                        data={
+                            "grant_type": "refresh_token",
+                            "client_id": self.client_id,
+                            "refresh_token": refresh_token,
+                        },
+                    )
+                )
+                if response.status_code == 400 and response.json().get("error") == "invalid_grant":
+                    raise InvalidGrant("FPL sign-in expired; " + LOGIN_HINT)
+                response.raise_for_status()
+                tokens = response.json()
+                access_token = tokens.get("access_token")
+                rotated = tokens.get("refresh_token")
+                if not isinstance(access_token, str) or not access_token:
+                    raise ApplyError("FPL sign-in returned no access token")
+                if require_rotation and (not isinstance(rotated, str) or not rotated):
+                    raise ApplyError("FPL sign-in returned no rotated refresh token")
+                if isinstance(rotated, str) and rotated:
+                    try:
+                        self.store.set(rotated)
+                    except Exception as error:
+                        raise ApplyError("FPL sign-in could not be saved to Keychain") from error
+                expires_in = tokens.get("expires_in")
+                if isinstance(expires_in, (int, float)):
+                    lifetime = max(0, float(expires_in) - TOKEN_SAFETY_MARGIN)
+                    _access_token_cache[cache_key] = (
+                        self.store,
+                        access_token,
+                        time.monotonic() + lifetime,
+                    )
+                return access_token
         except InvalidGrant:
             raise
         except (httpx.HTTPError, KeyError, ValueError, TypeError) as error:
-            raise ApplyError(f"FPL sign-in failed ({type(error).__name__})") from error
+            raise ApplyError("FPL temporarily unreachable") from error
         finally:
             if self.http is None:
                 client.close()
+
+    @staticmethod
+    def _request_with_retry(request: Callable[[], httpx.Response]) -> httpx.Response:
+        for delay in (*TOKEN_RETRY_DELAYS, None):
+            try:
+                response = request()
+            except httpx.HTTPError:
+                if delay is None:
+                    raise
+            else:
+                if response.status_code < 500 and response.status_code != 429:
+                    return response
+                if delay is None:
+                    return response
+            if delay is not None:
+                time.sleep(delay)
+        raise AssertionError("unreachable")
 
 
 @dataclass(frozen=True)

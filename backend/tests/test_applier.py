@@ -1,4 +1,8 @@
 import json
+import multiprocessing
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 import pytest
@@ -129,6 +133,166 @@ def test_refresh_uses_discovery_and_persists_rotated_token_before_returning_acce
     assert requests[1].content == (
         b"grant_type=refresh_token&client_id=client&refresh_token=old-token"
     )
+
+
+def test_concurrent_private_calls_share_one_access_token_exchange():
+    exchanges = []
+    lock = threading.Lock()
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("openid-configuration"):
+            return httpx.Response(200, json={"token_endpoint": "https://issuer.test/token"})
+        with lock:
+            exchanges.append(request.content)
+        time.sleep(0.03)
+        return httpx.Response(
+            200,
+            json={"access_token": "shared-access", "refresh_token": "rotated", "expires_in": 3600},
+        )
+
+    store = MemoryTokenStore()
+    with httpx.Client(transport=httpx.MockTransport(respond)) as http:
+        sessions = [
+            AuthSession(store, authority="https://issuer.test", client_id="client", http=http)
+            for _ in range(12)
+        ]
+        with ThreadPoolExecutor(max_workers=len(sessions)) as pool:
+            tokens = list(pool.map(lambda session: session.access_token(), sessions))
+
+    assert tokens == ["shared-access"] * len(sessions)
+    assert len(exchanges) == 1
+
+
+def test_cached_access_token_is_reused_until_safety_margin(tmp_path, monkeypatch):
+    import fpl_agent.applier as applier
+
+    now = [100.0]
+    monkeypatch.setattr(applier.time, "monotonic", lambda: now[0])
+    requests = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request.url.path)
+        if request.url.path.endswith("openid-configuration"):
+            return httpx.Response(200, json={"token_endpoint": "https://issuer.test/token"})
+        return httpx.Response(
+            200,
+            json={
+                "access_token": f"access-{len(requests)}",
+                "refresh_token": "rotated",
+                "expires_in": 600,
+            },
+        )
+
+    store = MemoryTokenStore()
+    with httpx.Client(transport=httpx.MockTransport(respond)) as http:
+        session = AuthSession(
+            store, authority="https://issuer.test", http=http, lock_path=tmp_path / "token.lock"
+        )
+        first = session.access_token()
+        assert session.access_token() == first
+        assert len(requests) == 2
+        now[0] += 541
+        assert session.access_token() != first
+    assert requests.count("/token") == 2
+
+
+def test_transient_token_endpoint_failure_is_not_classified_as_expired(tmp_path):
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("openid-configuration"):
+            return httpx.Response(200, json={"token_endpoint": "https://issuer.test/token"})
+        return httpx.Response(503)
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as http:
+        session = AuthSession(
+            MemoryTokenStore(),
+            authority="https://issuer.test",
+            http=http,
+            lock_path=tmp_path / "token.lock",
+        )
+        with pytest.raises(Exception, match="FPL temporarily unreachable") as error:
+            session.access_token()
+        assert not isinstance(error.value, InvalidGrant)
+
+
+def test_rotated_token_save_failure_surfaces_without_returning_access(tmp_path):
+    class FailedSaveStore(MemoryTokenStore):
+        def set(self, token):
+            raise OSError("fake Keychain failure")
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("openid-configuration"):
+            return httpx.Response(200, json={"token_endpoint": "https://issuer.test/token"})
+        return httpx.Response(200, json={"access_token": "access", "refresh_token": "rotated"})
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as http:
+        session = AuthSession(
+            FailedSaveStore(),
+            authority="https://issuer.test",
+            http=http,
+            lock_path=tmp_path / "token.lock",
+        )
+        with pytest.raises(Exception, match="could not be saved to Keychain"):
+            session.access_token()
+
+
+def _process_exchange(store_path, lock_path, exchange_log, start):
+    import fpl_agent.applier as applier
+
+    class FileTokenStore:
+        def get(self):
+            return open(store_path).read()
+
+        def set(self, token):
+            with open(store_path, "w") as stream:
+                stream.write(token)
+
+    def respond(request):
+        if request.url.path.endswith("openid-configuration"):
+            return httpx.Response(200, json={"token_endpoint": "https://issuer.test/token"})
+        from urllib.parse import parse_qs
+
+        refresh = parse_qs(request.content.decode())["refresh_token"][0]
+        with open(exchange_log, "a") as stream:
+            stream.write(refresh + "\n")
+        time.sleep(0.05)
+        return httpx.Response(
+            200,
+            json={
+                "access_token": "access",
+                "refresh_token": "rotated-" + refresh,
+                "expires_in": 1800,
+            },
+        )
+
+    start.wait()
+    with httpx.Client(transport=httpx.MockTransport(respond)) as http:
+        applier.AuthSession(
+            FileTokenStore(), authority="https://issuer.test", http=http, lock_path=lock_path
+        ).access_token()
+
+
+def test_two_processes_never_exchange_the_same_refresh_token(tmp_path):
+    store = tmp_path / "refresh-token"
+    store.write_text("original")
+    log = tmp_path / "exchanges"
+    ctx = multiprocessing.get_context("spawn")
+    start = ctx.Barrier(2)
+    workers = [
+        ctx.Process(
+            target=_process_exchange,
+            args=(str(store), str(tmp_path / "token.lock"), str(log), start),
+        )
+        for _ in range(2)
+    ]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join(10)
+        assert worker.exitcode == 0
+    used = log.read_text().splitlines()
+    assert len(used) == 2
+    assert len(set(used)) == 2
+    assert "rotated-original" in used
 
 
 def test_invalid_grant_tells_owner_to_rerun_login():

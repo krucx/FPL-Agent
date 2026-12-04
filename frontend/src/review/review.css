@@ -31,6 +31,21 @@
 .change-legend .change-label { color:var(--primary-foreground); }
 .comparison-side .card.changed { outline:2px solid var(--primary); outline-offset:1px; }
 .change-label { display:inline-block; max-width:100%; padding:.05rem .3rem; border-radius:999px; background:var(--primary); color:var(--primary-foreground); font-size:.68rem; font-weight:700; line-height:1.2; overflow-wrap:normal; text-align:center; }
+.label-in, .label-out, .role-label { border:0; border-radius:999px; font-weight:750; }
+.label-in { background:var(--team-label-in-bg); color:var(--team-label-in-fg); }
+.label-out { background:var(--team-label-out-bg); color:var(--team-label-out-fg); }
+.change-label.label-in { background:var(--team-label-in-bg); color:var(--team-label-in-fg); }
+.change-label.label-out { background:var(--team-label-out-bg); color:var(--team-label-out-fg); }
+.role-label.label-captain { background:var(--team-label-captain-bg); color:var(--team-label-captain-fg); }
+.role-label.label-vice { background:var(--team-label-vice-bg); color:var(--team-label-vice-fg); }
+.card-details { min-width:0; width:100%; display:grid; justify-items:center; gap:2px; }
+.card-details > summary { list-style:none; cursor:pointer; }
+.card-details > summary::-webkit-details-marker { display:none; }
+.card-details > summary:focus-visible { outline:2px solid var(--primary); outline-offset:2px; border-radius:4px; }
+.card-key-info { max-width:100%; white-space:nowrap; font-size:.66rem; }
+.card-extra { display:grid; gap:2px; max-width:100%; overflow-wrap:anywhere; color:var(--muted); font-size:.65rem; }
+.card-labels { display:flex; flex-wrap:wrap; justify-content:center; align-items:center; gap:2px; }
+.card-labels .role-label { display:inline-grid; place-items:center; width:1.4rem; height:1.4rem; font-size:.7rem; text-decoration:none; }
 .team-identical { margin:.25rem 0 .75rem; font-weight:650; }
 .bench-comparison { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:.5rem; margin-top:.6rem; padding:.6rem; border:1px solid var(--border); border-radius:.65rem; background:var(--background); }
 .bench-row { min-width:0; }

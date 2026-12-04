@@ -17,15 +17,6 @@ export function getTeamChanges(current: CurrentTeam, proposed: Plan) {
   proposed.xi.forEach((player) => {
     if (!currentXi.has(player.id)) add(player.id, currentBench.has(player.id) ? "From bench" : "In");
   });
-  const roles = (team: { captain: number | null; vice_captain: number | null }) => new Map([[team.captain, "Captain"], [team.vice_captain, "Vice-captain"]]);
-  const currentRoles = roles(current);
-  const proposedRoles = roles({ captain: proposed.captain.id, vice_captain: proposed.vice_captain.id });
-  for (const id of new Set([...currentRoles.keys(), ...proposedRoles.keys()])) {
-    if (currentRoles.get(id) !== proposedRoles.get(id)) {
-      const role = proposedRoles.get(id) ?? currentRoles.get(id);
-      if (role) add(id as number, `${role} changed`);
-    }
-  }
   return changes;
 }
 
@@ -54,10 +45,9 @@ export function TeamComparison({ current, proposed, players = [] }: { current: C
   return <CollapsibleSection id="team-comparison" title="Team comparison" defaultOpen>
     {identical && <p className="team-identical" role="status">No transfers proposed; the teams are identical.</p>}
     <ul className="change-legend" aria-label="Team change legend">
-      <li><span className="change-label">Out</span> Leaving the squad</li>
-      <li><span className="change-label">In</span> Joining the squad</li>
+      <li><span className="change-label label-out">Out</span> Leaving the squad</li>
+      <li><span className="change-label label-in">In</span> Joining the squad</li>
       <li><span className="change-label">From bench</span> Promoted to the XI</li>
-      <li><span className="change-label">Captain / Vice</span> Role changed</li>
     </ul>
     <div className="team-pitches">
       <div className="comparison-side"><h3>Current</h3><Pitch label="Current team" xi={current.xi} bench={[]} captain={current.captain} vice={current.vice_captain} players={players} changes={changes} /></div>

@@ -29,7 +29,13 @@ def snapshot(players):
         now,
         {
             "/bootstrap-static/": FplResponse(
-                "/bootstrap-static/", now, {"elements": players, "teams": [{"id": 1, "code": 1}]}
+                "/bootstrap-static/",
+                now,
+                {
+                    "elements": players,
+                    "teams": [{"id": 1, "code": 1}],
+                    "events": [{"deadline_time": "2026-08-01T10:00:00Z"}],
+                },
             )
         },
     )
@@ -53,7 +59,7 @@ def test_warmup_caches_success_and_is_idempotent(tmp_path):
 
 def test_player_photo_uses_current_premier_league_asset_url(tmp_path):
     urls = []
-    expected = "https://resources.premierleague.com/premierleague25/photos/players/110x140/123.png"
+    expected = "https://resources.premierleague.com/premierleague26/photos/players/110x140/123.png"
 
     def fetch(url, **_kwargs):
         urls.append(url)
@@ -61,8 +67,49 @@ def test_player_photo_uses_current_premier_league_asset_url(tmp_path):
 
     cache = ImageCache(tmp_path, get=fetch, delay=0)
 
-    assert cache.fetch("players", "123") is True
+    assert cache.fetch("players", "123", player_prefix="premierleague26") is True
     assert urls == [expected]
+
+
+def test_season_photo_prefix_comes_from_first_event_deadline():
+    from fpl_agent.image_cache import player_photo_prefix
+
+    snap = snapshot([{"photo": "123.jpg"}])
+    assert player_photo_prefix(snap) == "premierleague26"
+
+
+def test_player_photo_falls_back_in_order_and_remembers_working_form(tmp_path):
+    urls = []
+    expected = "https://resources.premierleague.com/premierleague/photos/players/110x140/123.png"
+
+    def fetch(url, **_kwargs):
+        urls.append(url)
+        return Reply() if url == expected else Reply(403)
+
+    cache = ImageCache(tmp_path, get=fetch, delay=0)
+    snap = snapshot([{"id": 123, "photo": "123.jpg", "team": 1}])
+
+    cache.warm(snap)
+
+    photo_urls = [url for url in urls if "/photos/players/" in url]
+    assert photo_urls == [
+        "https://resources.premierleague.com/premierleague26/photos/players/110x140/123.png",
+        "https://resources.premierleague.com/premierleague25/photos/players/110x140/123.png",
+        expected,
+    ]
+    assert cache._player_source("premierleague26", "123") == "premierleague"
+    cache._path("players", "123").unlink()
+    urls.clear()
+    assert cache.fetch("players", "123", player_prefix="premierleague26") is True
+    assert [url for url in urls if "/photos/players/" in url] == [expected]
+
+
+def test_negative_photo_records_are_scoped_to_derived_season(tmp_path):
+    cache = ImageCache(tmp_path, get=lambda *_args, **_kwargs: Reply(403), delay=0)
+    cache._remember_negative("players", "123", status_code=403, player_prefix="premierleague26")
+
+    assert cache._is_negative("players", "123", player_prefix="premierleague26")
+    assert not cache._is_negative("players", "123", player_prefix="premierleague27")
 
 
 def test_old_photo_url_negative_records_are_retried_after_source_change(tmp_path):
@@ -138,7 +185,7 @@ def test_warm_remembers_access_denied_without_retrying_every_pass(tmp_path):
 
     assert first.without_upstream == 2
     assert second.without_upstream == 2
-    assert len(calls) == 2
+    assert len(calls) == 4  # Three player URL forms and one club badge on the first pass.
     assert cache.counts(snap) == {
         "cached": 0,
         "missing": 0,
@@ -205,8 +252,8 @@ def test_counts_distinguishes_cached_missing_and_known_no_photo(tmp_path):
     cache = ImageCache(tmp_path, get=lambda *_a, **_kw: Reply(404), delay=0)
     snap = snapshot([{"photo": "123.jpg"}, {"photo": "456.jpg"}, {"photo": "789.jpg"}])
     ImageCache._atomic_write(tmp_path / "images/players/123.png", PNG_FIXTURE)
-    cache._remember_negative("players", "456")
-    cache._remember_negative("players", "789", status_code=403)
+    cache._remember_negative("players", "456", player_prefix="premierleague26")
+    cache._remember_negative("players", "789", status_code=403, player_prefix="premierleague26")
 
     assert cache.counts(snap) == {
         "cached": 1,

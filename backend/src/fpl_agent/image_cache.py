@@ -22,9 +22,19 @@ import httpx
 from fpl_agent.snapshot import Snapshot
 
 RESOURCE_BASE_URL = "https://resources.premierleague.com"
-PLAYER_PHOTO_SOURCE_VERSION = "premierleague25-110x140-v1"
 CLUB_BADGE_SOURCE_VERSION = "premierleague-badges-v1"
 PNG = b"\x89PNG\r\n\x1a\n"
+
+
+def player_photo_prefix(snapshot: Snapshot) -> str:
+    """Return the Premier League asset prefix for the Snapshot's season."""
+    events = snapshot.bootstrap.get("events", [])
+    try:
+        deadline = str(events[0]["deadline_time"])
+        season_start_year = datetime.fromisoformat(deadline.replace("Z", "+00:00")).year
+    except (IndexError, KeyError, TypeError, ValueError):
+        return "premierleague"
+    return f"premierleague{season_start_year % 100:02d}"
 
 
 def _valid_png(data: bytes) -> bool:
@@ -76,6 +86,7 @@ class ImageCache:
     ):
         self.root = Path(data_dir) / "images"
         self._negative_path = self.root / "negative.json"
+        self._player_sources_path = self.root / "player-sources.json"
         self._get, self._workers, self._timeout = get or httpx.get, workers, timeout
         self._attempts, self._backoff, self._delay = attempts, backoff, delay
         self._negative_ttl, self._now = negative_ttl, now
@@ -102,43 +113,70 @@ class ImageCache:
             return None
         return data
 
-    def fetch(self, kind: str, code: str) -> bool:
+    def fetch(self, kind: str, code: str, *, player_prefix: str | None = None) -> bool:
         if kind not in {"players", "clubs"} or not re.fullmatch(r"[A-Za-z0-9]+", code):
             return False
         with self._lock(kind, code):
             if self.get(kind, code) is not None:
                 return True
-            if self._is_negative(kind, code):
+            if self._is_negative(kind, code, player_prefix=player_prefix):
                 return False
+            url_candidates: list[tuple[str | None, str]]
             if kind == "players":
-                url = f"{RESOURCE_BASE_URL}/premierleague25/photos/players/110x140/{code}.png"
+                prefixes = self._player_prefixes(player_prefix)
+                remembered = self._player_source(player_prefix, code) if player_prefix else None
+                if remembered in prefixes:
+                    prefixes.remove(remembered)
+                    prefixes.insert(0, remembered)
+                url_candidates = [
+                    (
+                        prefix,
+                        f"{RESOURCE_BASE_URL}/{prefix}/photos/players/110x140/{code}.png",
+                    )
+                    for prefix in prefixes
+                ]
             else:
-                url = f"{RESOURCE_BASE_URL}/premierleague/badges/70/t{code}.png"
-            for attempt in range(self._attempts):
-                try:
-                    self._polite_wait()
-                    response = self._get(url, timeout=self._timeout, follow_redirects=True)
-                    status_code = getattr(response, "status_code", 200)
-                    if status_code in {403, 404}:
-                        self._remember_negative(kind, code, status_code=status_code)
-                        return False
-                    response.raise_for_status()
-                    content = response.content
-                    valid_type = response.headers.get("content-type", "").startswith("image/")
-                    if not valid_type or not _valid_png(content):
+                url_candidates = [
+                    (None, f"{RESOURCE_BASE_URL}/premierleague/badges/70/t{code}.png")
+                ]
+            denied_statuses: list[int] = []
+            for source_prefix, url in url_candidates:
+                for attempt in range(self._attempts):
+                    try:
+                        self._polite_wait()
+                        response = self._get(url, timeout=self._timeout, follow_redirects=True)
+                        status_code = getattr(response, "status_code", 200)
+                        if status_code in {403, 404}:
+                            denied_statuses.append(status_code)
+                            break
+                        response.raise_for_status()
+                        content = response.content
+                        valid_type = response.headers.get("content-type", "").startswith("image/")
+                        if not valid_type or not _valid_png(content):
+                            if attempt + 1 < self._attempts:
+                                time.sleep(self._backoff * (2**attempt))
+                            continue
+                        self._atomic_write(self._path(kind, code), content)
+                        if kind == "players" and player_prefix is not None:
+                            assert source_prefix is not None
+                            self._remember_player_source(player_prefix, code, source_prefix)
+                        self._forget_negative(kind, code)
+                        return True
+                    except httpx.HTTPError:
                         if attempt + 1 < self._attempts:
                             time.sleep(self._backoff * (2**attempt))
-                        continue
-                    self._atomic_write(self._path(kind, code), content)
-                    self._forget_negative(kind, code)
-                    return True
-                except httpx.HTTPError:
-                    if attempt + 1 < self._attempts:
-                        time.sleep(self._backoff * (2**attempt))
+            if denied_statuses:
+                self._remember_negative(
+                    kind,
+                    code,
+                    status_code=403 if 403 in denied_statuses else 404,
+                    player_prefix=player_prefix,
+                )
             return False
 
     def warm(self, snapshot: Snapshot, *, priority_players: list[int] | None = None) -> WarmResult:
         boot = snapshot.bootstrap
+        player_prefix = player_photo_prefix(snapshot)
         clubs = {str(team.get("id")): team.get("code") for team in boot.get("teams", [])}
         priority_order = {
             str(player_id): rank for rank, player_id in enumerate(priority_players or [])
@@ -155,8 +193,14 @@ class ImageCache:
         assets = {(kind, code) for kind, code in assets if re.fullmatch(r"[A-Za-z0-9]+", code)}
         present = sum(self.get(kind, code) is not None for kind, code in assets)
         missing = [(kind, code) for kind, code in assets if self.get(kind, code) is None]
-        known_missing = sum(self._is_negative(kind, code) for kind, code in missing)
-        eligible = [(kind, code) for kind, code in missing if not self._is_negative(kind, code)]
+        known_missing = sum(
+            self._is_negative(kind, code, player_prefix=player_prefix) for kind, code in missing
+        )
+        eligible = [
+            (kind, code)
+            for kind, code in missing
+            if not self._is_negative(kind, code, player_prefix=player_prefix)
+        ]
         eligible.sort(
             key=lambda asset: (
                 priority_codes.get(asset[1], len(priority_order))
@@ -167,9 +211,11 @@ class ImageCache:
             )
         )
         with ThreadPoolExecutor(max_workers=self._workers) as pool:
-            results = list(pool.map(lambda asset: self.fetch(*asset), eligible))
+            results = list(
+                pool.map(lambda asset: self.fetch(*asset, player_prefix=player_prefix), eligible)
+            )
         newly_missing = sum(
-            not cached and self._is_negative(*asset)
+            not cached and self._is_negative(*asset, player_prefix=player_prefix)
             for asset, cached in zip(eligible, results, strict=True)
         )
         return WarmResult(sum(results), present, known_missing + newly_missing)
@@ -187,7 +233,9 @@ class ImageCache:
         for code in photos:
             if self.get("players", code) is not None:
                 continue
-            status_code = self._negative_status("players", code)
+            status_code = self._negative_status(
+                "players", code, player_prefix=player_photo_prefix(snapshot)
+            )
             no_photo += status_code == 404
             upstream_denied += status_code == 403
         return {
@@ -215,25 +263,27 @@ class ImageCache:
         except (FileNotFoundError, json.JSONDecodeError):
             return {}
 
-    def _is_negative(self, kind: str, code: str) -> bool:
+    def _is_negative(self, kind: str, code: str, *, player_prefix: str | None = None) -> bool:
         stamp = self._negative().get(f"{kind}/{code}")
         if not stamp:
             return False
         try:
             _, timestamp, source_version = self._negative_entry(stamp)
-            if source_version != self._source_version(kind):
+            if source_version != self._source_version(kind, player_prefix):
                 return False
             return self._now() - datetime.fromisoformat(timestamp) < self._negative_ttl
         except ValueError:
             return False
 
-    def _negative_status(self, kind: str, code: str) -> int | None:
+    def _negative_status(
+        self, kind: str, code: str, *, player_prefix: str | None = None
+    ) -> int | None:
         stamp = self._negative().get(f"{kind}/{code}")
-        if not stamp or not self._is_negative(kind, code):
+        if not stamp or not self._is_negative(kind, code, player_prefix=player_prefix):
             return None
         try:
             status, _, source_version = self._negative_entry(stamp)
-            if source_version != self._source_version(kind):
+            if source_version != self._source_version(kind, player_prefix):
                 return None
             return status
         except ValueError:
@@ -249,16 +299,61 @@ class ImageCache:
         return int(parts[0]), parts[1], parts[2]
 
     @staticmethod
-    def _source_version(kind: str) -> str:
-        return PLAYER_PHOTO_SOURCE_VERSION if kind == "players" else CLUB_BADGE_SOURCE_VERSION
+    def _source_version(kind: str, player_prefix: str | None = None) -> str:
+        return (
+            f"{player_prefix or 'premierleague'}-110x140-v1"
+            if kind == "players"
+            else CLUB_BADGE_SOURCE_VERSION
+        )
 
-    def _remember_negative(self, kind: str, code: str, *, status_code: int = 404) -> None:
+    def _remember_negative(
+        self,
+        kind: str,
+        code: str,
+        *,
+        status_code: int = 404,
+        player_prefix: str | None = None,
+    ) -> None:
         with self._locks_guard:
             entries = self._negative()
-            entries[f"{kind}/{code}"] = (
-                f"{status_code}|{self._now().isoformat()}|{self._source_version(kind)}"
-            )
+            version = self._source_version(kind, player_prefix)
+            entries[f"{kind}/{code}"] = f"{status_code}|{self._now().isoformat()}|{version}"
             self._write_json(entries)
+
+    @staticmethod
+    def _player_prefixes(player_prefix: str | None) -> list[str]:
+        if player_prefix is None or player_prefix == "premierleague":
+            return ["premierleague"]
+        match = re.fullmatch(r"premierleague(\d{2})", player_prefix)
+        if match is None:
+            return [player_prefix, "premierleague"]
+        previous_year = (int(match.group(1)) - 1) % 100
+        return list(
+            dict.fromkeys([player_prefix, f"premierleague{previous_year:02d}", "premierleague"])
+        )
+
+    def _player_source(self, player_prefix: str | None, code: str) -> str | None:
+        if player_prefix is None:
+            return None
+        try:
+            sources = json.loads(self._player_sources_path.read_text())
+        except (FileNotFoundError, json.JSONDecodeError):
+            return None
+        if not isinstance(sources, dict):
+            return None
+        source = sources.get(f"{player_prefix}/{code}")
+        return str(source) if source is not None else None
+
+    def _remember_player_source(self, player_prefix: str, code: str, source: str) -> None:
+        with self._locks_guard:
+            try:
+                sources = json.loads(self._player_sources_path.read_text())
+            except (FileNotFoundError, json.JSONDecodeError):
+                sources = {}
+            if not isinstance(sources, dict):
+                sources = {}
+            sources[f"{player_prefix}/{code}"] = source
+            self._atomic_write(self._player_sources_path, json.dumps(sources).encode())
 
     def _forget_negative(self, kind: str, code: str) -> None:
         with self._locks_guard:

@@ -8,13 +8,14 @@ interface Props {
   playerLabel: (id: number) => string;
   positions: Position[];
   onComplete?: () => void;
+  onRunStart?: () => void;
   showExplanation?: boolean;
   runButtonVariant?: "primary" | "secondary";
 }
 
 // Start a Run on demand and show where the latest one stands: its explanation, the solver rules
 // the Preferences became, any notices, or the failure with the manual fallback.
-export function RunPanel({ pollMs, playerLabel, positions, onComplete, showExplanation = true, runButtonVariant = "primary" }: Props) {
+export function RunPanel({ pollMs, playerLabel, positions, onComplete, onRunStart, showExplanation = true, runButtonVariant = "primary" }: Props) {
   const [run, setRun] = useState<Run | null>(null);
   const [error, setError] = useState<string | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -50,6 +51,7 @@ export function RunPanel({ pollMs, playerLabel, positions, onComplete, showExpla
     setError(null);
     try {
       const { run_id } = await api<{ run_id: string }>("/runs", { method: "POST" });
+      onRunStart?.();
       setRun(null);
       follow(run_id);
     } catch (e) {

@@ -54,6 +54,16 @@ def open_review(request: Request) -> dict[str, Any]:
         raise HTTPException(409, {"clashing": e.clashing}) from e
 
 
+@review_router.post("/review/revalidate")
+def revalidate_review(request: Request) -> dict[str, Any]:
+    try:
+        return _svc(request).revalidate()
+    except NoSnapshotError as e:
+        raise HTTPException(503, str(e)) from e
+    except ApplyError as e:
+        raise HTTPException(503, str(e)) from e
+
+
 @review_router.post("/plans/{plan_id}/check")
 def check_plan(plan_id: str, request: Request) -> dict[str, Any]:
     try:

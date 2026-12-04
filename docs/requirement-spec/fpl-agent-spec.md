@@ -4,6 +4,7 @@
 - **Date:** 2026-12-04
 - **Owner:** Kritarth (sole user)
 - **Next steps:** grilling with Product Owner → tickets → Tech Lead implementation
+- **Update 2026-12-04:** the grilling session settled section 14 and more. See [decisions-v0.2.md](decisions-v0.2.md), which wins where it differs from this draft.
 
 ---
 

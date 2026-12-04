@@ -88,3 +88,18 @@ def test_traces_contain_no_credentials(make_client, tmp_path, now):
     text = (tmp_path / "traces.jsonl").read_text().lower()
     for needle in ("cookie", "authorization", "password", "token"):
         assert needle not in text
+
+
+def test_scan_malformed_payload_is_reachable_but_unhealthy(make_client, routes, now, spans):
+    provider, _ = spans
+    del routes["/api/bootstrap-static/"]["game_settings"]
+    report = scan(make_client(), now=now, tracer=provider.get_tracer("t"))
+    assert report.reachable and not report.ok
+
+
+def test_cli_reports_malformed_snapshot_instead_of_crashing(
+    make_client, routes, tmp_path, now, capsys
+):
+    del routes["/api/bootstrap-static/"]["chips"]
+    code = cli.main(["snapshot", "--data-dir", str(tmp_path)], client=make_client(), now=now)
+    assert code == 1 and "malformed" in capsys.readouterr().err

@@ -31,13 +31,6 @@ def test_refuses_when_deadline_passed(make_client, now):
     assert any("older than" in p for p in problems)
 
 
-def test_refuses_when_no_next_gameweek(make_client, now, routes):
-    for e in routes["/api/bootstrap-static/"]["events"]:
-        e["is_next"] = False
-    problems = validate(make(make_client), now=now)
-    assert any("no next Gameweek" in p for p in problems)
-
-
 def test_refuses_gw_number_mismatch(make_client, now):
     snap = make(make_client)
     bad = Snapshot(gameweek=13, taken_at=snap.taken_at, responses=snap.responses)
@@ -52,11 +45,6 @@ def test_refuses_stale_data_timestamps(make_client, now):
 def test_refuses_inconsistent_fixtures(make_client, now, routes):
     routes["/api/fixtures/"] = [f for f in routes["/api/fixtures/"] if f["event"] != 14]
     assert any("fixtures" in p for p in validate(make(make_client), now=now))
-
-
-def test_refuses_missing_season_rules(make_client, now, routes):
-    del routes["/api/bootstrap-static/"]["game_settings"]
-    assert any("game_settings" in p for p in validate(make(make_client), now=now))
 
 
 def test_refuses_timestamps_far_apart(make_client, now):
@@ -100,3 +88,16 @@ def test_retention_must_be_positive(tmp_path):
 def test_stale_error_lists_reasons():
     e = StaleSnapshotError(["a", "b"])
     assert "a" in str(e) and "b" in str(e)
+
+
+def test_build_refuses_malformed_bootstrap_with_reason(make_client, routes):
+    del routes["/api/bootstrap-static/"]["chips"]
+    with pytest.raises(StaleSnapshotError, match="malformed"):
+        make(make_client)
+
+
+def test_build_refuses_when_no_next_gameweek(make_client, routes):
+    for e in routes["/api/bootstrap-static/"]["events"]:
+        e["is_next"] = False
+    with pytest.raises(StaleSnapshotError, match="no next Gameweek"):
+        make(make_client)

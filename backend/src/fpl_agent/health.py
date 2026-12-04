@@ -30,10 +30,14 @@ def scan(client: FplClient, *, now: datetime, tracer: trace.Tracer) -> HealthRep
         try:
             boot = client.get("/bootstrap-static/").body
             rules = SeasonRules.from_bootstrap(boot)
-        except (FplApiError, KeyError) as e:
+        except FplApiError as e:
             span.set_attribute("fpl.reachable", False)
             span.set_attribute("health.ok", False)
             return HealthReport(False, problems=[str(e)])
+        except (KeyError, TypeError) as e:
+            span.set_attribute("fpl.reachable", True)
+            span.set_attribute("health.ok", False)
+            return HealthReport(True, problems=[f"bootstrap-static is malformed: missing {e}"])
         problems: list[str] = []
         if rules.next_gameweek is None or rules.next_deadline is None:
             problems.append("no next Gameweek in the FPL data")

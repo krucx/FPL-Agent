@@ -49,7 +49,7 @@ def test_review_shows_chip_windows_advice_and_the_recommended_chip_on_the_plan(b
     body = boost_client.get("/api/review").json()
     chips = body["chips"]
     assert [s["name"] for s in chips["slots"]] == ["bboost"]
-    assert chips["slots"][0]["status"] == "held"
+    assert chips["slots"][0]["status"] == "available"
     assert chips["recommended"]["name"] == "bboost"
     assert body["plan"]["chip"] == "bboost"
 
@@ -60,6 +60,8 @@ def test_used_chips_come_from_the_team_file(tmp_path):
     )
     body = client.get("/api/review").json()
     assert body["chips"]["slots"][0]["status"] == "used"
+    assert body["chips"]["slots"][0]["used_event"] == 3
+    assert body["chips"]["slots"][0]["icon_key"] == "bboost"
     assert body["plan"]["chip"] is None and body["chips"]["recommended"] is None
 
 

@@ -31,6 +31,9 @@ def build_slots(chips: Iterable[Chip], used: Iterable[UsedChip], gameweek: int) 
             1 for u in used if u.name == c.name and c.start_event <= u.event <= c.stop_event
         )
         remaining = max(0, c.number - count)
+        used_in_window = [
+            u for u in used if u.name == c.name and c.start_event <= u.event <= c.stop_event
+        ]
         if remaining == 0:
             status = "used"
         elif c.stop_event < gameweek:
@@ -38,7 +41,7 @@ def build_slots(chips: Iterable[Chip], used: Iterable[UsedChip], gameweek: int) 
         elif c.start_event > gameweek:
             status = "upcoming"
         else:
-            status = "held"
+            status = "available"
         slots.append(
             ChipSlot(
                 c.name,
@@ -48,6 +51,8 @@ def build_slots(chips: Iterable[Chip], used: Iterable[UsedChip], gameweek: int) 
                 c.number,
                 remaining,
                 status,  # type: ignore[arg-type]
+                used_in_window[0].event if used_in_window else None,
+                c.name,
                 c.name in SUPPORTED,
             )
         )

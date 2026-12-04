@@ -154,3 +154,15 @@ def plan_view(
         "chip": None,
         "warnings": [*plan.warnings, *doubtful_warnings(sq, squad), *extra_warnings],
     }
+
+
+def swap_candidates(sq: Squad, per_position: int = 10) -> list[dict[str, Any]]:
+    """Best players per position by Horizon points, for the edit path. The page hides the squad."""
+    out: list[dict[str, Any]] = []
+    for t in sorted(sq.types):
+        ids = sorted(
+            (i for i, p in sq.players.items() if p["element_type"] == t and sq.proj[i].total > 0),
+            key=lambda i: (-sq.proj[i].total, i),
+        )
+        out += [sq.player(i) for i in ids[:per_position]]
+    return out

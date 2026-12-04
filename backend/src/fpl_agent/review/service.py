@@ -16,7 +16,7 @@ from typing import Any
 
 from fpl_agent.plan import LocksClashError, OwnedPlayer, Plan, PlanRules, Team, make_plan, project
 from fpl_agent.review.checklist import build_checklist
-from fpl_agent.review.view import Squad, current_team_view, fixture_grid, plan_view
+from fpl_agent.review.view import Squad, current_team_view, fixture_grid, plan_view, swap_candidates
 from fpl_agent.snapshot import Snapshot, SnapshotStore
 
 
@@ -95,6 +95,7 @@ class ReviewService:
             "current_team": current_team_view(sq, team, cap, vice),
             "fixture_grid": fixture_grid(sq, club_ids),
             "plan": view,
+            "swap_candidates": swap_candidates(sq),
         }
 
     # ---- check, edit, approve -------------------------------------------------------------

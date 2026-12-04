@@ -211,3 +211,11 @@ def test_non_local_host_is_refused(tmp_path):
 def test_no_snapshot_gives_a_clear_503(tmp_path):
     c = TestClient(create_app(tmp_path), base_url="http://localhost")
     assert c.get("/api/review").status_code == 503
+
+
+def test_review_offers_swap_candidates_outside_the_squad(client):
+    body = open_review(client)
+    cands = body["swap_candidates"]
+    assert 0 < len(cands) <= 40
+    assert {c["position"] for c in cands} == {"GK", "DEF", "MID", "FWD"}
+    assert all("price" in c and "horizon_points" in c for c in cands)

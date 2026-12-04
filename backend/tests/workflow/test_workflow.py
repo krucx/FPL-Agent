@@ -60,6 +60,54 @@ def test_runs_from_fetch_to_an_explained_plan(tmp_path: Path) -> None:
     assert SnapshotStore(tmp_path).gameweeks() == [14]
 
 
+def test_run_persists_trace_link_and_emits_run_node_and_solver_spans(tmp_path: Path) -> None:
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    wf = make_workflow(tmp_path, [reply(GOOD_EXPLANATION)], tracer=provider.get_tracer("test"))
+
+    run = wf.run()
+
+    spans = exporter.get_finished_spans()
+    assert run.trace_id is not None and len(run.trace_id) == 32
+    assert {span.name for span in spans} >= {
+        "recommendation.run",
+        "workflow.node.fetch",
+        "workflow.node.optimise",
+        "solver.run",
+    }
+    assert all(span.context.trace_id == int(run.trace_id, 16) for span in spans)
+    provider.shutdown()
+
+
+def test_resumed_run_keeps_the_original_trace_id(tmp_path: Path) -> None:
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    tracer = provider.get_tracer("test")
+    first = make_workflow(tmp_path, [], interrupt_before=("optimise",), tracer=tracer)
+    paused = first.run()
+    first.close()
+    resumed = make_workflow(tmp_path, [reply(GOOD_EXPLANATION)], tracer=tracer).resume(
+        paused.run_id
+    )
+
+    assert paused.trace_id is not None
+    assert resumed.trace_id == paused.trace_id
+    assert all(
+        span.context.trace_id == int(paused.trace_id, 16) for span in exporter.get_finished_spans()
+    )
+    provider.shutdown()
+
+
 def test_no_strategy_text_means_no_interpretation_call(tmp_path: Path) -> None:
     wf = make_workflow(tmp_path, [reply(GOOD_EXPLANATION)])
 

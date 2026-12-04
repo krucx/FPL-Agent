@@ -23,6 +23,8 @@ from typing import Annotated, Any, TypedDict
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
+from opentelemetry import trace
+from opentelemetry.trace import Tracer
 
 from fpl_agent.fpl_client import FplApiError, FplClient
 from fpl_agent.llm.backends import redact
@@ -37,6 +39,7 @@ from fpl_agent.snapshot import (
     build_snapshot,
     validate,
 )
+from fpl_agent.telemetry import trace_url
 from fpl_agent.workflow.explain import explain_plan
 from fpl_agent.workflow.interpret import LastGood, interpret_preferences
 from fpl_agent.workflow.lessons import apply_lessons
@@ -69,6 +72,8 @@ class State(TypedDict, total=False):
     explanation: dict[str, Any]
     notices: Annotated[list[str], operator.add]
     llm_calls: Annotated[int, operator.add]
+    llm_latency_s: Annotated[float, operator.add]
+    grounding_rejections: Annotated[int, operator.add]
     failure: dict[str, Any] | None
 
 
@@ -76,11 +81,16 @@ SnapshotSource = Callable[[], Snapshot]
 TeamSource = Callable[[Snapshot], Team]
 
 
-def live_snapshot(client: FplClient | None = None) -> SnapshotSource:
+def live_snapshot(
+    client: FplClient | None = None, *, tracer: Tracer | None = None
+) -> SnapshotSource:
     """Fetch the next-GW Snapshot from the FPL API and refuse a stale or inconsistent one."""
 
     def fetch() -> Snapshot:
-        snap = build_snapshot(client or FplClient())
+        api = client or FplClient()
+        if tracer is not None:
+            api.set_tracer(tracer)
+        snap = build_snapshot(api)
         problems = validate(snap, now=datetime.now(UTC))
         if problems:
             raise StaleSnapshotError(problems)
@@ -105,12 +115,14 @@ class RecommendationWorkflow:
         sleep: Callable[[float], None] = time.sleep,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
         interrupt_before: tuple[str, ...] = (),
+        tracer: Tracer | None = None,
     ) -> None:
         self.store, self.snapshots = store, snapshots
         self._fetch_snapshot, self._fetch_team = fetch_snapshot, fetch_team
         self._router_factory = router_factory
         self._attempts, self._delay, self._sleep = fetch_attempts, retry_delay_s, sleep
         self._budget, self._reserve, self._now = time_budget_s, llm_reserve_s, now
+        self._tracer = tracer or trace.get_tracer("fpl_agent.workflow")
         self._routers: dict[str, Router] = {}
         self._snaps: dict[str, Snapshot] = {}
         self._conn = sqlite3.connect(store.path, check_same_thread=False)
@@ -125,26 +137,63 @@ class RecommendationWorkflow:
         run_id = run_id or new_run_id()
         started = self._now().isoformat()
         self.store.save_run(Run(run_id, "running", started))
-        return self._drive(run_id, {"run_id": run_id, "started_at": started})
+        with self._tracer.start_as_current_span("recommendation.run") as span:
+            span.set_attribute("run.id", run_id)
+            result = self._drive(run_id, {"run_id": run_id, "started_at": started})
+            context = span.get_span_context()
+            if context.is_valid:
+                result.trace_id = f"{context.trace_id:032x}"
+                result.trace_span_id = f"{context.span_id:016x}"
+                result.trace_url = trace_url(result.trace_id)
+            span.set_attribute("run.status", result.status)
+            span.set_attribute("run.llm_calls", result.llm_calls)
+            if result.elapsed_s is not None:
+                span.set_attribute("run.duration_s", result.elapsed_s)
+            self.store.save_run(result)
+            return result
 
     def resume(self, run_id: str) -> Run:
         """Continue a Run from its last checkpoint (after a pause or a restart), provided the
         FPL data it was working from is still current."""
-        values = self.graph.get_state({"configurable": {"thread_id": run_id}}).values
-        if values.get("snapshot_path") and not values.get("failure"):
-            problems = validate(self._snap(values), now=self._now())
-            if problems:
-                run = self._failed(
-                    run_id,
-                    values["started_at"],
-                    "resume",
-                    "The paused Run's FPL data is no longer current ("
-                    + "; ".join(problems)
-                    + "); start a new Run.",
-                )
-                self.store.save_run(run)
-                return run
-        return self._drive(run_id, None)
+        known = self.store.get_run(run_id)
+        parent_context = None
+        if known and known.trace_id and known.trace_span_id:
+            persisted_parent = trace.SpanContext(
+                trace_id=int(known.trace_id, 16),
+                span_id=int(known.trace_span_id, 16),
+                is_remote=True,
+                trace_flags=trace.TraceFlags(trace.TraceFlags.SAMPLED),
+            )
+            parent_context = trace.set_span_in_context(trace.NonRecordingSpan(persisted_parent))
+        with self._tracer.start_as_current_span(
+            "recommendation.run.resume", context=parent_context
+        ) as span:
+            values = self.graph.get_state({"configurable": {"thread_id": run_id}}).values
+            if values.get("snapshot_path") and not values.get("failure"):
+                problems = validate(self._snap(values), now=self._now())
+                if problems:
+                    run = self._failed(
+                        run_id,
+                        values["started_at"],
+                        "resume",
+                        "The paused Run's FPL data is no longer current ("
+                        + "; ".join(problems)
+                        + "); start a new Run.",
+                    )
+                else:
+                    run = self._drive(run_id, None)
+            else:
+                run = self._drive(run_id, None)
+            context = span.get_span_context()
+            if context.is_valid:
+                run.trace_id = f"{context.trace_id:032x}"
+                run.trace_span_id = f"{context.span_id:016x}"
+                run.trace_url = trace_url(run.trace_id)
+            span.set_attribute("run.id", run_id)
+            span.set_attribute("run.status", run.status)
+            span.set_attribute("run.llm_calls", run.llm_calls)
+            self.store.save_run(run)
+            return run
 
     def _drive(self, run_id: str, inp: State | None) -> Run:
         cfg: Any = {"configurable": {"thread_id": run_id}}
@@ -201,6 +250,19 @@ class RecommendationWorkflow:
             end = self._now()
             run.finished_at = end.isoformat()
             run.elapsed_s = (end - datetime.fromisoformat(run.started_at)).total_seconds()
+        run.metrics = {
+            "run_duration_s": run.elapsed_s,
+            "node_failures": int(run.status == "failed"),
+            "llm_calls": run.llm_calls,
+            "llm_latency_s": s.get("llm_latency_s", 0.0),
+            "grounding_rejections": s.get("grounding_rejections", 0),
+            "apply_success": None,
+            "projected_points": (run.plan or {}).get("projected_points"),
+            "actual_points": (run.outcome or {}).get("actual_points"),
+            "agent_points_against_override": (run.outcome or {}).get(
+                "agent_points_against_override"
+            ),
+        }
         return run
 
     # ---- the graph ----------------------------------------------------------------------
@@ -216,7 +278,7 @@ class RecommendationWorkflow:
             "explain": self._explain,
         }
         for name, fn in steps.items():
-            g.add_node(name, _guarded(name, fn))  # type: ignore[call-overload]  # stub overloads
+            g.add_node(name, _guarded(name, fn, self._tracer))  # type: ignore[call-overload]  # stub overloads
         g.add_edge(START, NODES[0])
         for a, b in zip(NODES, (*NODES[1:], END), strict=True):
             g.add_conditional_edges(a, _next_unless_failed(b), [b, END] if b != END else [END])
@@ -245,13 +307,21 @@ class RecommendationWorkflow:
         snap = self._snap(s)
         router = self._router(s)
         before = _calls(router)
+        record_before = len(router.records) if router else 0
         prefs = self.store.load_preferences()
         result = interpret_preferences(prefs, snap, router, last_good=self.store.load_last_good())
         if result.output is not None:
             last = LastGood(result.output, prefs.strategy, s["started_at"], snap.gameweek)
             self.store.save_last_good(last)
         calls = _calls(router) - before
-        return {"rules": result.rules, "notices": result.notices, "llm_calls": calls}
+        latency, rejections = _router_metrics(router, record_before)
+        return {
+            "rules": result.rules,
+            "notices": result.notices,
+            "llm_calls": calls,
+            "llm_latency_s": latency,
+            "grounding_rejections": rejections,
+        }
 
     def _project(self, s: State) -> State:
         rules = to_plan_rules(s["rules"])
@@ -266,12 +336,14 @@ class RecommendationWorkflow:
 
     def _optimise(self, s: State) -> State:
         try:
-            plan = make_plan(
-                self._snap(s),
-                _team_from(s["team"]),
-                to_plan_rules(s["rules"]),
-                projections=_proj_from(s["projections"]),
-            )
+            with self._tracer.start_as_current_span("solver.run") as span:
+                plan = make_plan(
+                    self._snap(s),
+                    _team_from(s["team"]),
+                    to_plan_rules(s["rules"]),
+                    projections=_proj_from(s["projections"]),
+                )
+                span.set_attribute("solver.completed", True)
         except LocksClashError as e:
             raise _Failure(
                 "These Locks and Bans cannot all hold: "
@@ -284,11 +356,15 @@ class RecommendationWorkflow:
         plan = plan_from_doc(s["plan"])
         router = self._router(s)
         before = _calls(router)
+        record_before = len(router.records) if router else 0
         explanation, notice = explain_plan(plan, self._snap(s), router)
+        latency, rejections = _router_metrics(router, record_before)
         return {
             "explanation": explanation,
             "notices": [notice] if notice else [],
             "llm_calls": _calls(router) - before,
+            "llm_latency_s": latency,
+            "grounding_rejections": rejections,
         }
 
     # ---- helpers ------------------------------------------------------------------------
@@ -314,6 +390,14 @@ def _calls(router: Router | None) -> int:
     return len(router.records) if router else 0
 
 
+def _router_metrics(router: Router | None, start: int) -> tuple[float, int]:
+    records = router.records[start:] if router else []
+    return (
+        sum(record.latency_s for record in records),
+        sum(record.outcome == "ungrounded" for record in records),
+    )
+
+
 def failure_state(stage: str, message: str) -> dict[str, Any]:
     return {"stage": stage, "message": message, "manual_fallback": MANUAL_FALLBACK}
 
@@ -326,15 +410,22 @@ class _Failure(Exception):
     """A failure with a message already fit for the owner."""
 
 
-def _guarded(stage: str, fn: Callable[[State], State]) -> Callable[[State], State]:
+def _guarded(stage: str, fn: Callable[[State], State], tracer: Tracer) -> Callable[[State], State]:
     def node(state: State) -> State:
-        try:
-            return fn(state)
-        except _Failure as e:
-            message = str(e)
-        except Exception as e:  # every failure becomes an owner-visible state
-            message = f"The {stage} step failed: {type(e).__name__}: {redact(str(e))}"
-        return {"failure": failure_state(stage, message)}
+        with tracer.start_as_current_span(f"workflow.node.{stage}") as span:
+            span.set_attribute("run.id", state.get("run_id", ""))
+            try:
+                result = fn(state)
+                span.set_attribute("node.status", "ok")
+                return result
+            except _Failure as e:
+                message, failure_type = str(e), type(e).__name__
+            except Exception as e:  # every failure becomes an owner-visible state
+                message = f"The {stage} step failed: {type(e).__name__}: {redact(str(e))}"
+                failure_type = type(e).__name__
+            span.set_attribute("node.status", "failed")
+            span.set_attribute("node.failure", failure_type)
+            return {"failure": failure_state(stage, message)}
 
     return node
 

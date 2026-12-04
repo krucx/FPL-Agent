@@ -1,0 +1,5 @@
+.run-history { max-width: 880px; margin: 0 auto; padding: 16px; }
+.run-history-card { display: flex; justify-content: space-between; gap: 20px; align-items: center; margin: 12px 0; padding: 16px; border: 1px solid #d9dee7; border-radius: 8px; background: #fff; }
+.run-history-card h2 { margin: 0 0 6px; font-size: 1.1rem; }
+.run-history-card p { margin: 4px 0; }
+.run-history-card a { white-space: nowrap; }

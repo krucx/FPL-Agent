@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass
 from typing import Any
 
@@ -111,7 +112,13 @@ class Router:
         while True:
             outcome, result = self._attempt(node, chain, text, prompt_version, system, schema)
             if result is not None and validator is not None:
-                problems = validator(result.data)
+                if self.tracer is None:
+                    problems = validator(result.data)
+                else:
+                    with self.tracer.start_as_current_span("grounding.validate") as span:
+                        problems = validator(result.data)
+                        span.set_attribute("grounding.valid", not problems)
+                        span.set_attribute("grounding.rejected", bool(problems))
                 if problems:
                     self._amend(outcome, "ungrounded")
                     rejections += 1
@@ -145,37 +152,45 @@ class Router:
                 raise CallCapReached("LLM call cap reached; continue with no narrative")
             self._calls += 1
             backend = self.backends[choice.provider]
-            start = self.clock()
-            tokens: tuple[int | None, int | None] = (None, None)
-            data: Any = None
-            text = ""
-            try:
-                res = backend.complete(prompt, system=system, schema=schema, model=choice.model)
-                text, tokens = res.text, (res.input_tokens, res.output_tokens)
-                data = _parse(text, schema)
-                outcome = "ok"
-            except UsageLimitError:
-                outcome = "usage_limit"
-                self._exhausted.add(choice.provider)
-            except BackendError:
-                outcome = "error"
-            except ValueError:
-                outcome = "invalid_output"
-            rec = CallRecord(
-                node,
-                choice.provider,
-                choice.model,
-                version,
-                self.clock() - start,
-                tokens[0],
-                tokens[1],
-                outcome,
+            span_scope = (
+                self.tracer.start_as_current_span("llm.call") if self.tracer else nullcontext(None)
             )
-            self._record(rec)
-            if outcome == "ok":
-                return rec, RouterResult(text, data, choice.provider, choice.model)
-            if outcome == "invalid_output":
-                return rec, None
+            with span_scope as span:
+                start = self.clock()
+                tokens: tuple[int | None, int | None] = (None, None)
+                data: Any = None
+                text = ""
+                try:
+                    res = backend.complete(prompt, system=system, schema=schema, model=choice.model)
+                    text, tokens = res.text, (res.input_tokens, res.output_tokens)
+                    data = _parse(text, schema)
+                    outcome = "ok"
+                except UsageLimitError:
+                    outcome = "usage_limit"
+                    self._exhausted.add(choice.provider)
+                except BackendError:
+                    outcome = "error"
+                except ValueError:
+                    outcome = "invalid_output"
+                rec = CallRecord(
+                    node,
+                    choice.provider,
+                    choice.model,
+                    version,
+                    self.clock() - start,
+                    tokens[0],
+                    tokens[1],
+                    outcome,
+                )
+                if span is not None:
+                    for key, value in rec.__dict__.items():
+                        if value is not None:
+                            span.set_attribute(f"llm.{key}", value)
+                self._record(rec)
+                if outcome == "ok":
+                    return rec, RouterResult(text, data, choice.provider, choice.model)
+                if outcome == "invalid_output":
+                    return rec, None
         raise AllProvidersFailed("no provider could answer; continue with no narrative")
 
     def _amend(self, rec: CallRecord, outcome: str) -> None:
@@ -183,11 +198,6 @@ class Router:
 
     def _record(self, rec: CallRecord) -> None:
         self.records.append(rec)
-        if self.tracer is not None:
-            with self.tracer.start_as_current_span("llm.call") as span:
-                for k, v in rec.__dict__.items():
-                    if v is not None:
-                        span.set_attribute(f"llm.{k}", v)
 
 
 def _parse(text: str, schema: dict[str, Any] | None) -> Any:

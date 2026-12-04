@@ -3,7 +3,9 @@ name = "fpl-evals"
 version = "0.1.0"
 description = "Eval runners and scorers (ADR 0004: replayed from FPL history)"
 requires-python = ">=3.11"
-dependencies = []
+dependencies = [
+    "fpl-agent",
+]
 
 [dependency-groups]
 dev = ["pytest>=8", "ruff>=0.6"]
@@ -20,3 +22,6 @@ testpaths = ["tests"]
 
 [tool.ruff]
 line-length = 100
+
+[tool.uv.sources]
+fpl-agent = { path = "../backend", editable = true }

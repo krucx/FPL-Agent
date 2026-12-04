@@ -100,6 +100,54 @@ def test_a_run_on_demand_returns_the_explained_plan(tmp_path: Path) -> None:
     assert client.get("/api/runs/latest").json() == run
 
 
+def test_run_history_lists_past_plans_and_links_to_traces(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("LANGFUSE_HOST", "http://localhost:3000")
+    monkeypatch.setenv("LANGFUSE_PROJECT_ID", "local-project")
+    client = client_for(tmp_path, [reply(GOOD_EXPLANATION)])
+    newest_id = client.post("/api/runs").json()["run_id"]
+    store: AgentStore = client.app.state.workflow.store  # type: ignore[attr-defined]
+    store.save_run(
+        Run("older", "done", "2026-12-03T10:00:00+00:00", gameweek=13, trace_id="abc123")
+    )
+
+    history = client.get("/api/runs").json()
+
+    assert [run["run_id"] for run in history] == [newest_id, "older"]
+    assert history[0]["plan"] is not None
+    assert history[1]["trace_url"] == "http://localhost:3000/project/local-project/traces/abc123"
+
+
+def test_metrics_api_aggregates_run_and_outcome_metrics(tmp_path: Path) -> None:
+    client = client_for(tmp_path, [reply(GOOD_EXPLANATION)])
+    client.post("/api/runs")
+    store: AgentStore = client.app.state.workflow.store  # type: ignore[attr-defined]
+    store.save_run(
+        Run(
+            "scored",
+            "done",
+            "2026-12-03T10:00:00+00:00",
+            elapsed_s=12.0,
+            llm_calls=2,
+            metrics={
+                "run_duration_s": 12.0,
+                "node_failures": 0,
+                "llm_calls": 2,
+                "llm_latency_s": 1.5,
+                "grounding_rejections": 1,
+                "projected_points": 62,
+            },
+        )
+    )
+    store.save_run_outcome("scored", actual_points=58, owner_override_points=55, apply_success=True)
+
+    metrics = client.get("/api/metrics").json()
+
+    assert metrics["apply_success_rate"] == 1.0
+    assert metrics["grounding_rejections"] == 1
+    assert metrics["projected_against_actual"][0]["difference"] == 4
+    assert metrics["agent_points_against_overrides"] == [3]
+
+
 def test_no_runs_yet_is_a_404(client: TestClient) -> None:
     assert client.get("/api/runs/latest").status_code == 404
     assert client.get("/api/runs/nope").status_code == 404

@@ -53,6 +53,18 @@ def latest_run(request: Request) -> dict[str, Any]:
     return run
 
 
+@workflow_router.get("/runs")
+def run_history(request: Request, limit: int = 100) -> list[dict[str, Any]]:
+    if not 1 <= limit <= 500:
+        raise HTTPException(422, "limit must be between 1 and 500")
+    return [run.to_dict() for run in _svc(request).store.list_runs(limit=limit)]
+
+
+@workflow_router.get("/metrics")
+def run_metrics(request: Request) -> dict[str, Any]:
+    return _svc(request).metrics_summary()
+
+
 @workflow_router.get("/runs/{run_id}")
 def get_run(run_id: str, request: Request) -> dict[str, Any]:
     run = _svc(request).get_run(run_id)

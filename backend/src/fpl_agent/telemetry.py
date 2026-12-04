@@ -1,22 +1,94 @@
-"""OpenTelemetry baseline: spans are appended as JSON lines under the data dir."""
+"""Optional OpenTelemetry export to a local Langfuse instance.
+
+Tracing is deliberately disabled unless ``FPL_OBSERVABILITY_ENABLED=1``. Span attributes
+contain operational metadata only; prompts, model responses, credentials and player data must
+never be attached to spans.
+"""
 
 from __future__ import annotations
 
+import base64
+import logging
+import os
 from pathlib import Path
-from typing import IO
 
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
-from opentelemetry.sdk.trace.export import ConsoleSpanExporter, SimpleSpanProcessor
+from opentelemetry.sdk.trace.export import SpanExporter
 
 
-def setup_tracing(data_dir: Path) -> tuple[TracerProvider, IO[str]]:
-    data_dir.mkdir(parents=True, exist_ok=True)
-    out = (data_dir / "traces.jsonl").open("a")
+def setup_tracing(
+    data_dir: Path,
+    *,
+    enabled: bool | None = None,
+    exporter: SpanExporter | None = None,
+) -> TracerProvider:
+    """Create a provider; export nothing by default and never persist trace data locally.
+
+    ``exporter`` is the seam used by tests. Production export targets Langfuse's OTLP/HTTP
+    endpoint and obtains the auth credentials only from the process environment.
+    """
+    del data_dir  # retained for a backwards-compatible call shape; traces are not written here
+    active = enabled if enabled is not None else os.getenv("FPL_OBSERVABILITY_ENABLED") == "1"
     provider = TracerProvider(resource=Resource.create({"service.name": "fpl-agent"}))
-    provider.add_span_processor(
-        SimpleSpanProcessor(
-            ConsoleSpanExporter(out=out, formatter=lambda s: s.to_json(indent=None) + "\n")
+    if not active:
+        return provider
+    root_logger = logging.getLogger()
+    if not root_logger.handlers:
+        logging.basicConfig(
+            format=(
+                "%(asctime)s %(levelname)s [trace_id=%(trace_id)s span_id=%(span_id)s] "
+                "%(name)s %(message)s"
+            )
         )
-    )
-    return provider, out
+    for handler in root_logger.handlers:
+        handler.addFilter(TraceContextLogFilter())
+    if exporter is None:
+        public_key = os.getenv("LANGFUSE_PUBLIC_KEY")
+        secret_key = os.getenv("LANGFUSE_SECRET_KEY")
+        if not public_key or not secret_key:
+            raise RuntimeError(
+                "Langfuse tracing requires LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY"
+            )
+        from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+        from opentelemetry.sdk.trace.export import BatchSpanProcessor
+
+        endpoint = os.getenv(
+            "LANGFUSE_OTLP_ENDPOINT",
+            "http://localhost:3000/api/public/otel/v1/traces",
+        )
+        auth = base64.b64encode(f"{public_key}:{secret_key}".encode()).decode()
+        exporter = OTLPSpanExporter(
+            endpoint=endpoint,
+            headers={
+                "Authorization": f"Basic {auth}",
+                "x-langfuse-ingestion-version": "4",
+            },
+        )
+        provider.add_span_processor(BatchSpanProcessor(exporter))
+    else:
+        from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+
+        provider.add_span_processor(SimpleSpanProcessor(exporter))
+    return provider
+
+
+def trace_url(trace_id: str | None) -> str | None:
+    """Return the private project trace link when its non-secret ID is configured."""
+    project_id = os.getenv("LANGFUSE_PROJECT_ID")
+    if not trace_id or not project_id:
+        return None
+    host = os.getenv("LANGFUSE_HOST", "http://localhost:3000").rstrip("/")
+    return f"{host}/project/{project_id}/traces/{trace_id}"
+
+
+class TraceContextLogFilter(logging.Filter):
+    """Add the active trace identifiers to log records without recording request contents."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        from opentelemetry import trace
+
+        context = trace.get_current_span().get_span_context()
+        record.trace_id = f"{context.trace_id:032x}" if context.is_valid else ""
+        record.span_id = f"{context.span_id:016x}" if context.is_valid else ""
+        return True

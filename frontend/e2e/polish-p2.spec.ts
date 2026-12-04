@@ -60,6 +60,7 @@ test("compact team cards fit all formations at phone and desktop widths in both 
         }));
         expect(boxes.every((box) => Math.abs(box.top - boxes[0]!.top) < 1)).toBe(true);
         expect(boxes.every((box) => box.left >= bounds!.x && box.right <= bounds!.x + bounds!.width)).toBe(true);
+        expect(boxes.every((box, index) => boxes.every((other, otherIndex) => index === otherIndex || box.right <= other.left || other.right <= box.left))).toBe(true);
         const names = await pitch.locator(".player-title strong").evaluateAll((elements) => elements.map((element) => ({
           text: element.textContent,
           clientWidth: element.clientWidth,
@@ -67,6 +68,8 @@ test("compact team cards fit all formations at phone and desktop widths in both 
         })));
         expect(names.length).toBeGreaterThan(0);
         expect(names.filter((name) => name.scrollWidth > name.clientWidth)).toEqual([]);
+        const pointLines = await pitch.locator(".card-key-info").evaluateAll((elements) => elements.map((element) => ({ text: element.textContent, clientWidth: element.clientWidth, scrollWidth: element.scrollWidth })));
+        expect(pointLines.filter((line) => line.scrollWidth > line.clientWidth)).toEqual([]);
         const avatarText = await pitch.locator(".line .player-avatar > span[aria-hidden='true']").evaluateAll((elements) => elements.map((element) => {
           const avatar = element.parentElement!.getBoundingClientRect();
           const name = element.closest(".player-title")!.querySelector("strong")!.getBoundingClientRect();
@@ -88,6 +91,9 @@ test("compact team cards fit all formations at phone and desktop widths in both 
           const rect = element.getBoundingClientRect(); return { left: rect.left, right: rect.right };
         }));
         expect(benchCards.every((box) => box.left >= benchBounds!.x && box.right <= benchBounds!.x + benchBounds!.width)).toBe(true);
+        expect(benchCards.every((box, index) => benchCards.every((other, otherIndex) => index === otherIndex || box.right <= other.left || other.right <= box.left))).toBe(true);
+        const benchText = await bench.locator(".player-title strong, .card-key-info").evaluateAll((elements) => elements.map((element) => ({ text: element.textContent, clientWidth: element.clientWidth, scrollWidth: element.scrollWidth })));
+        expect(benchText.filter((line) => line.scrollWidth > line.clientWidth)).toEqual([]);
       }
       const viewport = await page.evaluate(() => ({ width: document.documentElement.clientWidth, scrollWidth: Math.max(document.body.scrollWidth, document.documentElement.scrollWidth) }));
       expect(viewport.scrollWidth).toBeLessThanOrEqual(viewport.width);

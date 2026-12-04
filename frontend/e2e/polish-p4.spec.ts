@@ -103,7 +103,7 @@ test("keeps each position in one row and captures a positive one-transfer compar
   const proposed = page.getByRole("region", { name: "Proposed team" });
 
   for (const theme of ["light", "dark"] as const) {
-    for (const width of [1280, 390] as const) {
+    for (const width of [1280, 768, 390] as const) {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
       await page.getByRole("combobox", { name: "Theme" }).selectOption(theme);
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
@@ -133,13 +133,13 @@ test("keeps each position in one row and captures a positive one-transfer compar
   }
 });
 
-test("captures the drag hints, slot and pitch in both themes at desktop and phone widths", async ({ page }) => {
+test("captures drag hints and aligned responsive pitches in both themes", async ({ page }) => {
   mkdirSync("../docs/screenshots/ui/polish-q3", { recursive: true });
   await page.route("**/api/review", (route) => route.fulfill({ json: screenshotReview }));
   await page.route("**/api/players", (route) => route.fulfill({ json: searchIndex }));
   await page.goto("/");
   for (const theme of ["light", "dark"] as const) {
-    for (const width of [1280, 390] as const) {
+    for (const width of [1280, 768, 390] as const) {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
       await page.getByRole("combobox", { name: "Theme" }).selectOption(theme);
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
@@ -149,21 +149,29 @@ test("captures the drag hints, slot and pitch in both themes at desktop and phon
       const proposedSide = proposed.locator("xpath=..");
       const currentSideBox = await currentSide.boundingBox();
       const proposedSideBox = await proposedSide.boundingBox();
-      expect(Math.abs(currentSideBox!.y - proposedSideBox!.y)).toBeLessThan(1);
-      expect(currentSideBox!.x).toBeLessThan(proposedSideBox!.x);
-      const currentRows = current.locator(".pitch-row");
-      const proposedRows = proposed.locator(".pitch-row");
-      for (let row = 0; row < await currentRows.count(); row += 1) {
-        const currentBox = await currentRows.nth(row).boundingBox();
-        const proposedBox = await proposedRows.nth(row).boundingBox();
-        expect(Math.abs(currentBox!.y - proposedBox!.y)).toBeLessThan(1);
+      if (width >= 768) {
+        expect(Math.abs(currentSideBox!.y - proposedSideBox!.y)).toBeLessThan(1);
+        expect(currentSideBox!.x).toBeLessThan(proposedSideBox!.x);
+        const currentRows = current.locator(".pitch-row");
+        const proposedRows = proposed.locator(".pitch-row");
+        for (let row = 0; row < await currentRows.count(); row += 1) {
+          const currentBox = await currentRows.nth(row).boundingBox();
+          const proposedBox = await proposedRows.nth(row).boundingBox();
+          expect(Math.abs(currentBox!.y - proposedBox!.y)).toBeLessThan(1);
+        }
+        const currentBench = await current.locator(".bench").boundingBox();
+        const proposedBench = await proposed.locator(".bench").boundingBox();
+        expect(Math.abs(currentBench!.y - proposedBench!.y)).toBeLessThan(1);
+      } else {
+        expect(proposedSideBox!.y).toBeGreaterThan(currentSideBox!.y);
       }
-      const currentBench = await current.locator(".bench").boundingBox();
-      const proposedBench = await proposed.locator(".bench").boundingBox();
-      expect(Math.abs(currentBench!.y - proposedBench!.y)).toBeLessThan(1);
       await expect(page.getByRole("heading", { name: "Current" })).toHaveAttribute("title", /Drag players to swap/);
       await expect(page.getByRole("heading", { name: "Proposed", exact: true })).toHaveAttribute("title", /Drag players to swap/);
       await expect(page.locator("#pitch-edit-guidance")).toHaveClass(/sr-only/);
+      await expect(proposed.locator(".drag-status")).toContainText("Drag or tap a player to swap");
+      await expect(proposed.locator(".drag-status")).toContainText("drag C or V to change captain.");
+      const hintFits = await proposed.locator(".drag-status").evaluate((element) => element.scrollHeight <= element.clientHeight);
+      expect(hintFits).toBe(true);
       await expect(proposed.getByRole("button", { name: "Add player to bench" })).toBeVisible();
       if (width === 390) await expect(proposed.locator(".add-player-plus")).toBeVisible();
       if (width === 390) {
@@ -171,8 +179,8 @@ test("captures the drag hints, slot and pitch in both themes at desktop and phon
         expect(sizes.scroll).toBeLessThanOrEqual(sizes.client);
       }
       await expectNoSeriousA11yIssues(page);
-      await page.screenshot({ path: `../docs/screenshots/ui/polish-q3/pitch-edit-${theme}-${width}.png`, fullPage: true });
-      if (width === 1280) {
+      if (width !== 768) await page.screenshot({ path: `../docs/screenshots/ui/polish-q3/pitch-edit-${theme}-${width}.png`, fullPage: true });
+      if (width === 1280 || width === 390) {
         await page.evaluate(() => {
           const source = document.querySelector<HTMLElement>('[data-testid="player-115"]')!;
           const target = document.querySelector<HTMLElement>('[data-testid="player-113"]')!;

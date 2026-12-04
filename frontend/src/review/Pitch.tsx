@@ -176,7 +176,7 @@ export function Pitch({ xi, bench, captain, vice, label, players = [], changes, 
   return (
     <section aria-label={label} className="pitch-wrap" onKeyDown={(event) => { if (event.key === "Escape" && dragSource) { event.preventDefault(); cancelDrag(); } }}>
       {editable && <p className="sr-only">Drag players to swap; drag C/V to change captain. Tap, click, or use Space/Enter to pick up, then use an arrow key or Tab to choose a target. Press Escape to cancel.</p>}
-      <p className={`drag-status${editable ? " editable" : ""}`} role={editable ? "status" : undefined}>{dragSource ? announcement : " "}</p>
+      <p className={`drag-status${editable ? " editable" : ""}`} role={editable ? "status" : undefined}>{dragSource ? announcement : editable ? "Drag or tap a player to swap; drag C or V to change captain." : " "}</p>
       <p className="sr-only" aria-live="polite" aria-atomic="true">{announcement}</p>
       <div className={`pitch${dragSource ? " has-active-drag" : ""}`}>
         {rows.map((row, i) => <div className="pitch-row" key={i}>

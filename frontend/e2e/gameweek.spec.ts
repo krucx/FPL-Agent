@@ -1,8 +1,14 @@
 import { expect, test } from "@playwright/test";
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { expectNoSeriousA11yIssues } from "./accessibility";
 
 test("This Gameweek has keyboard steps, accessible contrast, and no phone page overflow", async ({ page }) => {
+  await page.route("**/assets/clubs/*.png", (route) => route.fulfill({ status: 200, contentType: "image/png", body: readFileSync("../backend/tests/fixtures/tiny.png") }));
+  await page.route("**/api/players", async (route) => {
+    const response = await route.fetch();
+    const body = await response.json() as { players: { badge_url: string | null }[] };
+    await route.fulfill({ response, json: { ...body, players: body.players.map((player) => ({ ...player, badge_url: player.badge_url ?? "/assets/clubs/1.png" })) } });
+  });
   await page.route("**/api/runs/latest", (route) => route.fulfill({ json: {
     run_id: "earlier-plan", status: "done", started_at: "2026-12-04T12:00:00Z", gameweek: 14,
     plan: { transfers: [] }, rules: null,
@@ -27,12 +33,13 @@ test("This Gameweek has keyboard steps, accessible contrast, and no phone page o
       await page.getByRole("combobox", { name: "Theme" }).selectOption(theme);
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       await expect(page.getByRole("heading", { name: "Gameweek 14" })).toBeVisible();
+      const fixtureToggle = page.getByRole("button", { name: /^Fixtures/ });
+      if (await fixtureToggle.getAttribute("aria-expanded") === "false") await fixtureToggle.click();
+      const fixtures = page.getByRole("region", { name: "Fixture difficulty" });
+      await expect(fixtures.locator("img").first()).toHaveAttribute("src", /^\/assets\/clubs\//);
       if (width === 390) {
         const sizes = await page.evaluate(() => ({ client: document.documentElement.clientWidth, scroll: document.documentElement.scrollWidth }));
         expect(sizes.scroll).toBeLessThanOrEqual(sizes.client);
-        const fixtureToggle = page.getByRole("button", { name: "Fixtures" });
-        if (await fixtureToggle.getAttribute("aria-expanded") === "false") await fixtureToggle.click();
-        const fixtures = page.getByRole("region", { name: "Fixture difficulty" });
         await expect(page.getByText("Scroll sideways or use ← / → to see all Gameweeks")).toBeVisible();
         await fixtures.focus();
         await page.keyboard.press("ArrowRight");
@@ -40,8 +47,8 @@ test("This Gameweek has keyboard steps, accessible contrast, and no phone page o
         await fixtures.evaluate((element) => { element.scrollLeft = 0; });
       }
       await expectNoSeriousA11yIssues(page);
-      mkdirSync("../docs/screenshots/ui/u5", { recursive: true });
-      await page.screenshot({ path: `../docs/screenshots/ui/u5/gameweek-${theme}-${width}.png`, fullPage: true });
+      mkdirSync("../docs/screenshots/ui/polish-p6", { recursive: true });
+      await page.screenshot({ path: `../docs/screenshots/ui/polish-p6/gameweek-${theme}-${width}.png`, fullPage: true });
     }
   }
 });

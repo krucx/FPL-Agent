@@ -52,3 +52,6 @@ button.primary:disabled { opacity: 0.4; cursor: not-allowed; }
 @media (max-width:520px) { .review { padding-inline:12px; } .gw-header { align-items:flex-start; } .gw-steps button, .gw-steps a { gap:.35rem; padding:.5rem .35rem; font-size:.85rem; } .pitch { padding:6px; gap:4px; } .line { min-height:72px; gap:4px; } .card { font-size:.72rem; padding:4px; width:24%; } .player-title { gap:3px; } .bench { gap:4px; } .facts { grid-template-columns:1fr; gap:0; } .facts dd { margin-bottom:.45rem; } .approve-summary { grid-template-columns:1fr; } .fixture-scroll-hint { display:block; } }
 .edit { margin: 12px 0; }
 .edit label { display: block; margin: 6px 0; }
+.fixture-club { display:inline-flex; align-items:center; justify-content:center; gap:.3rem; white-space:nowrap; }
+.fixture-club img { display:block; flex:0 0 18px; object-fit:contain; }
+.fixture-club span { line-height:1.25; }

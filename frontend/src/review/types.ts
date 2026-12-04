@@ -1,3 +1,5 @@
+import type { ChipReport } from "../chips/types";
+
 // Shapes returned by GET /api/review and the plan endpoints. Prices are tenths of a million.
 export interface Player {
   id: number;
@@ -65,6 +67,7 @@ export interface Review {
   current_team: CurrentTeam;
   fixture_grid: FixtureGridData;
   plan: Plan;
+  chips: ChipReport;
   swap_candidates: Player[];
 }
 

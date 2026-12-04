@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../api";
+import { ChipPanel } from "../chips/ChipPanel";
 import { ApproveScreen } from "./ApproveScreen";
 import { FixtureGrid } from "./FixtureGrid";
 import { CurrentTeamView } from "./Pitch";
@@ -54,6 +55,7 @@ export function ReviewPage() {
     return (
       <ApproveScreen
         plan={plan}
+        chip={review.chips.recommended}
         onBack={() => {
           setApproving(false);
         }}
@@ -70,6 +72,7 @@ export function ReviewPage() {
       <h2>Fixtures</h2>
       <FixtureGrid grid={review.fixture_grid} />
       <PlanDiff plan={plan} candidates={review.swap_candidates} busy={busy} onEdit={edit} />
+      <ChipPanel chips={review.chips} />
       <p>
         <button type="button" className="primary" onClick={() => setApproving(true)}>
           Approve

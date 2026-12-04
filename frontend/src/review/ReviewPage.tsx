@@ -6,14 +6,22 @@ import { FixtureGrid } from "./FixtureGrid";
 import { CurrentTeamView } from "./Pitch";
 import { PlanDiff, type EditBody } from "./PlanDiff";
 import type { Plan, Review } from "./types";
+import type { Player as SearchPlayer } from "../players/search";
+import type { PlayersIndex } from "../preferences/types";
+import type { Options } from "../preferences/types";
+import { RunPanel } from "../preferences/RunPanel";
 import "./review.css";
 
 export function ReviewPage() {
   const [review, setReview] = useState<Review | null>(null);
+  const [players, setPlayers] = useState<SearchPlayer[]>([]);
+  const [playersSnapshotTime, setPlayersSnapshotTime] = useState<string | null>(null);
   const [plan, setPlan] = useState<Plan | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [approving, setApproving] = useState(false);
+  const [options, setOptions] = useState<Options>({ gameweek: null, positions: [] });
+  const [latestRun, setLatestRun] = useState<{ approved?: boolean; status?: string } | null>(null);
 
   const load = useCallback(() => {
     setError(null);
@@ -23,6 +31,9 @@ export function ReviewPage() {
         setPlan(r.plan);
       })
       .catch((e: Error) => setError(e.message));
+    api<PlayersIndex>("/players").then((index) => { setPlayers(index.players); setPlayersSnapshotTime(index.snapshot_time); }).catch(() => setPlayers([]));
+    api<Options>("/preferences/options").then(setOptions).catch(() => undefined);
+    api<{ approved?: boolean; status?: string }>("/runs/latest").then(setLatestRun).catch(() => setLatestRun(null));
   }, []);
   useEffect(load, [load]);
 
@@ -62,23 +73,30 @@ export function ReviewPage() {
           setPlan(updated);
           setApproving(false);
         }}
-        onBack={() => {
-          setApproving(false);
-        }}
+        onBack={() => setApproving(false)}
       />
     );
   }
   return (
     <div className="review">
-      <h1>Gameweek {review.gameweek} review</h1>
-      {review.deadline && <p className="muted">Deadline {new Date(review.deadline).toLocaleString()}</p>}
+      <header className="gw-header"><div><p className="eyebrow">THIS GAMEWEEK</p><h1>Gameweek {review.gameweek}</h1>
+        {review.deadline && <p className="muted">Deadline {new Date(review.deadline).toLocaleString()}</p>}</div>
+        <span className="run-status">Plan ready</span></header>
+      <nav className="gw-steps" aria-label="Gameweek steps">
+        <a href="/swipe">1 <span>Shortlist</span></a>
+        <button type="button" aria-current="step">2 <span>Plan</span></button>
+        <button type="button" onClick={() => setApproving(true)}>3 <span>Approve</span></button>
+      </nav>
+      <RunPanel pollMs={2000} playerLabel={(id) => players.find((p) => p.id === id)?.web_name ?? `player ${id}`} positions={options.positions} onComplete={load} showExplanation={false} />
+      {playersSnapshotTime && <p className="muted">Prices as of {new Date(playersSnapshotTime).toLocaleString()}</p>}
       {error && <p role="alert">{error}</p>}
       <h2>Your current team</h2>
-      <CurrentTeamView team={review.current_team} />
+      <CurrentTeamView team={review.current_team} players={players} />
       <h2>Fixtures</h2>
       <FixtureGrid grid={review.fixture_grid} />
-      <PlanDiff plan={plan} candidates={review.swap_candidates} busy={busy} onEdit={edit} />
-      <ChipPanel chips={review.chips} />
+      <PlanDiff plan={plan} players={players} busy={busy} onEdit={edit} />
+      <details className="chip-advice"><summary>Chip advice</summary><ChipPanel chips={review.chips} /></details>
+      {!latestRun?.approved && <a className="button-secondary back-shortlist" href="/swipe">Back to Shortlist</a>}
       <p>
         <button type="button" className="primary" onClick={() => setApproving(true)}>
           Approve

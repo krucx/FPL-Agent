@@ -66,11 +66,15 @@ class InvalidPreferences(ValueError):
 
 def default_router_factory(data_dir: Path, *, tracer: Tracer | None = None) -> Callable[[], Router]:
     path = data_dir / "llm.json"
-    raw = json.loads(path.read_text()) if path.exists() else DEFAULT_LLM_CONFIG
-    raw.setdefault("nodes", {}).setdefault(RETRO_NODE, DEFAULT_CHAIN)
-    config = config_from_dict(raw)
     backends: dict[str, Backend] = {"claude": ClaudeCodeBackend(), "codex": CodexBackend()}
-    return lambda: Router(backends, config, tracer=tracer)
+
+    def create() -> Router:
+        raw = json.loads(path.read_text()) if path.exists() else DEFAULT_LLM_CONFIG
+        raw.setdefault("nodes", {}).setdefault(RETRO_NODE, DEFAULT_CHAIN)
+        raw.pop("backend_order", None)
+        return Router(backends, config_from_dict(raw), tracer=tracer)
+
+    return create
 
 
 def team_file(path: Path) -> TeamSource:
@@ -159,12 +163,11 @@ class WorkflowService:
         return self.preferences()
 
     def options(self) -> dict[str, Any]:
-        """Positions and players from the latest Snapshot, for the Preferences pickers."""
+        """Position rules and Gameweek; player details live in the shared players index."""
         snap = self.snapshots.latest()
         if snap is None:
-            return {"gameweek": None, "positions": [], "players": []}
+            return {"gameweek": None, "positions": []}
         boot = snap.bootstrap
-        teams = {t["id"]: t["short_name"] for t in boot["teams"]}
         return {
             "gameweek": snap.gameweek,
             "positions": [
@@ -177,18 +180,59 @@ class WorkflowService:
                 }
                 for t in sorted(boot["element_types"], key=lambda t: t["id"])
             ],
-            "players": sorted(
-                (
-                    {
-                        "id": p["id"],
-                        "name": p["web_name"],
-                        "team": teams.get(p["team"], ""),
-                        "position": p["element_type"],
-                    }
-                    for p in boot["elements"]
-                ),
-                key=lambda p: (str(p["name"]).lower(), p["id"]),
-            ),
+        }
+
+    def players_index(self) -> dict[str, Any]:
+        """Player facts and image codes from one latest Snapshot."""
+        snap = self.snapshots.latest()
+        if snap is None:
+            return {"gameweek": None, "snapshot_time": None, "players": []}
+        boot = snap.bootstrap
+        teams = {t["id"]: t for t in boot["teams"]}
+        positions = {p["id"]: p["singular_name"] for p in boot["element_types"]}
+        players = []
+        for p in boot["elements"]:
+            club = teams.get(p["team"], {})
+            photo = str(p.get("photo") or "").rsplit(".", 1)[0]
+            code = str(club.get("code") or "")
+            status = p.get("status", "a")
+            state_label = {
+                "d": "Doubtful",
+                "i": "Injured",
+                "s": "Suspended",
+                "u": "Unavailable",
+                "n": "Not playing",
+            }.get(status, "Unavailable")
+            news = str(p.get("news") or "").strip()
+            availability = "Available"
+            if status != "a":
+                availability = f"{state_label} · {news}" if news else state_label
+            players.append(
+                {
+                    "id": p["id"],
+                    "web_name": p["web_name"],
+                    "full_name": " ".join(
+                        x for x in (p.get("first_name"), p.get("second_name")) if x
+                    )
+                    or p["web_name"],
+                    "club_name": club.get("name", ""),
+                    "club_code": club.get("short_name", ""),
+                    "position": positions.get(p["element_type"], ""),
+                    "price": p["now_cost"] / 10,
+                    "availability": availability,
+                    "photo_url": f"/assets/players/{photo}.png" if photo.isdigit() else None,
+                    "badge_url": f"/assets/clubs/{code}.png" if code.isdigit() else None,
+                    "image_code": photo or None,
+                    "club_image_code": code or None,
+                    "projected_points": float(p["ep_next"])
+                    if p.get("ep_next") not in (None, "")
+                    else None,
+                }
+            )
+        return {
+            "gameweek": snap.gameweek,
+            "snapshot_time": snap.taken_at.isoformat(),
+            "players": players,
         }
 
     def current_rules(self) -> PlanRules:
@@ -251,9 +295,23 @@ class WorkflowService:
         return run.to_dict()
 
     def save_swipes(self, run_id: str, reactions: list[Reaction]) -> dict[str, Any]:
-        run = self.workflow.save_swipes(run_id, reactions)
+        existing = self.store.get_run(run_id)
+        if existing is None:
+            raise ValueError("unknown Run")
+        if existing.approved:
+            raise ValueError("this Plan is approved; Shortlist reactions are locked")
+        if existing.status == "done" and existing.plan:
+            run = self.workflow.reopen_swipes(run_id, reactions)
+        else:
+            run = self.workflow.save_swipes(run_id, reactions)
         self.store.save_run(run)
         return run.to_dict()
+
+    def mark_gameweek_approved(self, gameweek: int) -> None:
+        run = self.store.latest_run()
+        if run and run.gameweek == gameweek:
+            run.approved = True
+            self.store.save_run(run)
 
     def continue_swipe(self, run_id: str) -> dict[str, Any]:
         return self.submit_swipes(run_id, [])

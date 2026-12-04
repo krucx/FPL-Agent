@@ -12,6 +12,10 @@ type RunRecord = {
   trace_url: string | null;
 };
 
+function readableStatus(status: string) {
+  return status.replaceAll("_", " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
+}
+
 export function RunHistory() {
   const [runs, setRuns] = useState<RunRecord[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -23,33 +27,27 @@ export function RunHistory() {
   }, []);
 
   return (
-    <section className="run-history">
-      <h1>Run history</h1>
-      {error ? <p role="alert">{error}</p> : null}
-      {runs === null && !error ? <p role="status">Loading run history…</p> : null}
-      {runs?.length === 0 ? <p>No past Runs yet.</p> : null}
-      {runs?.map((run) => (
-        <article className="run-history-card" key={run.run_id}>
-          <div>
-            <h2>{run.gameweek ? `Gameweek ${run.gameweek}` : "Gameweek pending"}</h2>
-            <p>{new Date(run.started_at).toLocaleString()} · {run.status}</p>
-            {run.plan ? (
-              <p>
-                {run.plan.transfers?.length
-                  ? `${run.plan.transfers.length} proposed transfer${run.plan.transfers.length === 1 ? "" : "s"}`
-                  : "No transfers proposed"}
-                {run.plan.captain ? ` · captain ID ${run.plan.captain}` : ""}
-              </p>
-            ) : null}
-            {typeof run.outcome?.actual_points === "number" ? (
-              <p>{run.outcome.actual_points} actual points</p>
-            ) : null}
-          </div>
-          {run.trace_url ? (
-            <a href={run.trace_url} target="_blank" rel="noreferrer">Open trace</a>
-          ) : null}
-        </article>
-      ))}
+    <section className="history-page" aria-labelledby="run-history-title">
+      <header className="history-heading">
+        <div><p className="eyebrow">PAST RECOMMENDATIONS</p><h1 id="run-history-title">Run history</h1></div>
+        <p>Review each run, its Gameweek, result and trace.</p>
+      </header>
+      {error ? <div className="history-state history-error" role="alert"><strong>Run history is unavailable</strong><span>{error}</span></div> : null}
+      {runs === null && !error ? <p className="history-state" role="status">Loading run history…</p> : null}
+      {runs?.length === 0 ? <div className="history-state"><strong>No runs yet</strong><span>Completed runs will appear here with their outcomes and traces.</span></div> : null}
+      {runs && runs.length > 0 ? <div className="history-table-wrap" role="region" aria-label="Past agent runs table" tabIndex={0}>
+        <table className="history-table">
+          <caption className="sr-only">Past agent runs</caption>
+          <thead><tr><th scope="col">Gameweek</th><th scope="col">Started</th><th scope="col">Status</th><th scope="col">Outcome</th><th scope="col">Trace</th></tr></thead>
+          <tbody>{runs.map((run) => <tr key={run.run_id}>
+            <th scope="row">{run.gameweek ? `Gameweek ${run.gameweek}` : "Gameweek pending"}</th>
+            <td data-label="Started"><time dateTime={run.started_at}>{new Date(run.started_at).toLocaleString()}</time></td>
+            <td data-label="Status"><span className={`run-status run-status-${run.status}`}><span aria-hidden="true" className="status-dot" />{readableStatus(run.status)}</span></td>
+            <td data-label="Outcome">{typeof run.outcome?.actual_points === "number" ? <strong>{run.outcome.actual_points} points</strong> : run.plan ? `${run.plan.transfers?.length ?? 0} proposed transfer${run.plan.transfers?.length === 1 ? "" : "s"}` : "Outcome pending"}</td>
+            <td data-label="Trace">{run.trace_url ? <a className="trace-link" href={run.trace_url} target="_blank" rel="noreferrer">Open trace<span className="sr-only"> for {run.gameweek ? `Gameweek ${run.gameweek}` : run.run_id}</span><span aria-hidden="true"> ↗</span></a> : <span className="muted-value">—</span>}</td>
+          </tr>)}</tbody>
+        </table>
+      </div> : null}
     </section>
   );
 }

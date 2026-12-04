@@ -12,6 +12,7 @@ beforeEach(() => {
   calls = [];
   routes = {
     "GET /api/review": () => ({ json: review }),
+    "GET /api/players": () => ({ json: { gameweek: 14, snapshot_time: "2026-12-04T11:00:00Z", players: [...review.plan.xi, ...review.plan.bench, ...review.plan.transfers.map((t) => t.out), ...review.swap_candidates].map((p) => ({ id: p.id, web_name: p.name, full_name: p.name, club_name: p.club, club_code: p.club, position: ({ GK: "Goalkeeper", DEF: "Defender", MID: "Midfielder", FWD: "Forward" } as const)[p.position], price: p.price / 10, availability: p.status === "a" ? "Available" : p.news, photo_url: null, badge_url: null, projected_points: p.projected_points })) } }),
     "POST /api/plans/plan1/check": () => ({ json: { valid: true, reasons: [] } }),
     "POST /api/plans/plan1/approve": () => ({
       json: {
@@ -58,13 +59,37 @@ test("plan diff shows transfers, bank, hit, captains and the comparison", async 
   expect(within(plan).getByText(/Saka out \(£10\.0m\)/)).toBeTruthy();
   expect(within(plan).getByText(/Palmer in \(£10\.5m\)/)).toBeTruthy();
   expect(within(plan).getByText("No hit")).toBeTruthy();
-  expect(within(plan).getByText(/61\.3 vs 57\.8 keeping the current team/)).toBeTruthy();
+  expect(plan.textContent).toContain("61.3 vs 57.8 keeping the current team (+3.5 net)");
+  expect(plan.textContent).not.toContain("after the hit");
+});
+
+test("a hit Plan labels the projected gain as after the hit", async () => {
+  routes["GET /api/review"] = () => ({ json: { ...review, plan: { ...review.plan, hit_cost: 4 } } });
+  render(<ReviewPage />);
+  const plan = await screen.findByRole("region", { name: "Proposed Plan" });
+  expect(plan.textContent).toContain("after the hit");
+});
+
+test("a previous Run explanation is hidden when it may describe a different Plan", async () => {
+  routes["GET /api/runs/latest"] = () => ({ json: {
+    run_id: "earlier-run", status: "done", started_at: "2026-12-04T12:00:00Z", gameweek: 14,
+    plan: { transfers: [] }, rules: null,
+    explanation: { summary: "Keep the squad as it is and roll the free transfer.", risks: [], source: "llm" },
+    notices: [], lessons_applied: [], failure: null, llm_calls: 1, finished_at: "2026-12-04T12:01:00Z", elapsed_s: 60,
+  } });
+  render(<ReviewPage />);
+  await screen.findByRole("region", { name: "Proposed Plan" });
+  expect(screen.queryByText("Keep the squad as it is and roll the free transfer.")).toBeNull();
+  const summary = screen.getByRole("group", { name: "Current Plan summary" });
+  expect(within(summary).getByText(/Saka out, Palmer in/)).toBeTruthy();
+  expect(summary.textContent).toContain("Projected points: 61.3 vs 57.8 keeping the current team (+3.5 net)");
 });
 
 test("approve opens warnings and a validity check, then shows the manual checklist", async () => {
   const user = userEvent.setup();
   render(<ReviewPage />);
   await user.click(await screen.findByRole("button", { name: "Approve" }));
+  expect(screen.getByRole("region", { name: "Approve" }).textContent).not.toContain("after the hit");
   const alert = await screen.findByRole("alert");
   expect(within(alert).getByText(/Doubtful: Palmer/)).toBeTruthy();
   expect(await screen.findByText("Plan is still valid.")).toBeTruthy();
@@ -124,10 +149,22 @@ test("changing the captain re-optimises through the backend and shows the new pl
   render(<ReviewPage />);
   await screen.findByRole("region", { name: "Proposed Plan" });
   await user.click(screen.getByText("Edit this Plan"));
-  await user.selectOptions(screen.getByLabelText("Captain"), "9");
+  await user.type(screen.getByLabelText("Captain"), "Palmer");
+  await user.click(await screen.findByRole("option", { name: /Palmer/ }));
   await waitFor(() => expect(calls.find((c) => c.path.endsWith("/edit"))?.body).toEqual({ captain: 9 }));
   const facts = await screen.findByText("Captain", { selector: "dt" });
   expect(facts.nextElementSibling?.textContent).toBe("Palmer");
+});
+
+test("vice-captain search is restricted to the starting XI", async () => {
+  routes["POST /api/plans/plan1/edit"] = () => ({ json: review.plan });
+  const user = userEvent.setup();
+  render(<ReviewPage />);
+  await screen.findByRole("region", { name: "Proposed Plan" });
+  await user.click(screen.getByText("Edit this Plan"));
+  await user.type(screen.getByLabelText("Vice-captain"), "Gabriel");
+  await user.click(await screen.findByRole("option", { name: /Gabriel/ }));
+  await waitFor(() => expect(calls.find((c) => c.path.endsWith("/edit"))?.body).toEqual({ vice_captain: 2 }));
 });
 
 test("a swap sends out and in ids and an unholdable swap shows the server's message", async () => {
@@ -136,11 +173,13 @@ test("a swap sends out and in ids and an unholdable swap shows the server's mess
   render(<ReviewPage />);
   await screen.findByRole("region", { name: "Proposed Plan" });
   await user.click(screen.getByText("Edit this Plan"));
-  await user.selectOptions(screen.getByLabelText("Swap out"), "9");
-  await user.selectOptions(screen.getByLabelText("Swap in"), "20");
+  await user.type(screen.getByLabelText("Swap out"), "Saka");
+  await user.click(await screen.findByRole("option", { name: /Saka/ }));
+  await user.type(screen.getByLabelText("Swap in"), "Salah");
+  await user.click(await screen.findByRole("option", { name: /Salah/ }));
   await user.click(screen.getByRole("button", { name: /Re-optimise/ }));
   expect(await screen.findByText(/clashes with: Lock X/)).toBeTruthy();
-  expect(calls.find((c) => c.path.endsWith("/edit"))?.body).toEqual({ swap: { out: 9, in: 20 } });
+  expect(calls.find((c) => c.path.endsWith("/edit"))?.body).toEqual({ swap: { out: 3, in: 20 } });
 });
 
 test("a missing snapshot shows the reason and can retry", async () => {

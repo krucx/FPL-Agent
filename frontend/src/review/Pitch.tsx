@@ -1,11 +1,22 @@
 import type { CurrentTeam, Player } from "./types";
 import { availability, money, pts } from "./format";
+import { Avatar } from "../players/PlayerSearch";
+import type { Player as SearchPlayer } from "../players/search";
+import { clubAccents } from "../ui/clubs";
 
-function Card({ p, captain, vice }: { p: Player; captain: boolean; vice: boolean }) {
+function Card({ p, captain, vice, players, benchOrder }: { p: Player; captain: boolean; vice: boolean; players: SearchPlayer[]; benchOrder?: string }) {
   const flag = availability(p);
+  const indexed = players.find((player) => player.id === p.id);
+  const visual: SearchPlayer = indexed ?? {
+    id: p.id, web_name: p.name, full_name: p.name, club_name: p.club, club_code: p.club,
+    position: p.position === "GK" ? "Goalkeeper" : p.position === "DEF" ? "Defender" : p.position === "MID" ? "Midfielder" : "Forward",
+    price: p.price / 10, availability: p.status === "a" ? "Available" : p.news || "Unavailable", photo_url: null, badge_url: null,
+    projected_points: p.projected_points,
+  };
   return (
-    <li className={`card${flag ? " flagged" : ""}`} data-testid={`player-${p.id}`}>
-      <strong>{p.name}</strong>
+    <li className={`card${flag ? " flagged" : ""}`} data-testid={`player-${p.id}`} style={{ "--club-accent": (clubAccents as Record<string, string>)[p.club] ?? "var(--border)" } as React.CSSProperties}>
+      {benchOrder && <span className="bench-order">{benchOrder}</span>}
+      <span className="player-title"><Avatar player={visual} size="small" /><strong>{p.name}</strong></span>
       {captain && <abbr title="Captain">C</abbr>}
       {vice && <abbr title="Vice-captain">V</abbr>}
       <span className="muted">
@@ -27,35 +38,34 @@ export function Pitch({
   captain,
   vice,
   label,
+  players = [],
 }: {
   xi: Player[];
   bench: Player[];
   captain: number | null;
   vice: number | null;
   label: string;
+  players?: SearchPlayer[];
 }) {
   const rows = (["GK", "DEF", "MID", "FWD"] as const).map((pos) => xi.filter((p) => p.position === pos));
   return (
     <section aria-label={label} className="pitch-wrap">
       <div className="pitch">
-        {rows.map((row, i) => (
-          <ul key={i} className="line">
-            {row.map((p) => (
-              <Card key={p.id} p={p} captain={p.id === captain} vice={p.id === vice} />
-            ))}
+        {rows.map((row, i) => <div className="pitch-row" key={i}>
+          <span className="position-label">{(["GK", "DEF", "MID", "FWD"] as const)[i]}</span>
+          <ul className="line" aria-label={({ GK: "Goalkeeper row", DEF: "Defender row", MID: "Midfielder row", FWD: "Forward row" } as const)[(["GK", "DEF", "MID", "FWD"] as const)[i]]}>
+            {row.map((p) => <Card key={p.id} p={p} captain={p.id === captain} vice={p.id === vice} players={players} />)}
           </ul>
-        ))}
+        </div>)}
       </div>
       <ul className="bench" aria-label="Bench">
-        {bench.map((p) => (
-          <Card key={p.id} p={p} captain={p.id === captain} vice={p.id === vice} />
-        ))}
+        {bench.map((p, i) => <Card key={p.id} p={p} captain={p.id === captain} vice={p.id === vice} players={players} benchOrder={i === 0 ? "Bench GK" : `Bench ${i}`} />)}
       </ul>
     </section>
   );
 }
 
-export function CurrentTeamView({ team }: { team: CurrentTeam }) {
+export function CurrentTeamView({ team, players = [] }: { team: CurrentTeam; players?: SearchPlayer[] }) {
   return (
     <>
       <p className="muted">
@@ -68,6 +78,7 @@ export function CurrentTeamView({ team }: { team: CurrentTeam }) {
         bench={team.bench}
         captain={team.captain}
         vice={team.vice_captain}
+        players={players}
       />
     </>
   );

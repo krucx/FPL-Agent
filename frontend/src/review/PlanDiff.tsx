@@ -2,29 +2,42 @@ import { useState } from "react";
 import type { Player, Plan } from "./types";
 import { money, pts, signed } from "./format";
 import { Pitch } from "./Pitch";
+import { PlayerSearch } from "../players/PlayerSearch";
+import type { Player as SearchPlayer } from "../players/search";
 
 export interface EditBody {
   swap?: { out: number; in: number };
   captain?: number;
+  vice_captain?: number;
 }
 
 export function PlanDiff({
   plan,
-  candidates,
+  players,
   busy,
   onEdit,
 }: {
   plan: Plan;
-  candidates: Player[];
+  players: SearchPlayer[];
   busy: boolean;
   onEdit: (body: EditBody) => void;
 }) {
-  const squad = [...plan.xi, ...plan.bench];
+  const squad = [...plan.xi, ...plan.bench, ...plan.transfers.map((transfer) => transfer.out)];
   const inSquad = new Set(squad.map((p) => p.id));
-  const [out, setOut] = useState<number | "">("");
-  const [inn, setInn] = useState<number | "">("");
-  const outPos = squad.find((p) => p.id === out)?.position;
-  const options = candidates.filter((c) => !inSquad.has(c.id) && (!outPos || c.position === outPos));
+  const [out, setOut] = useState<number | null>(null);
+  const [inn, setInn] = useState<number | null>(null);
+  const toSearch = (p: Player): SearchPlayer => players.find((x) => x.id === p.id) ?? {
+    id: p.id, web_name: p.name, full_name: p.name, club_name: p.club, club_code: p.club,
+    position: p.position === "GK" ? "Goalkeeper" : p.position === "DEF" ? "Defender" : p.position === "MID" ? "Midfielder" : "Forward",
+    price: p.price / 10, availability: p.status === "a" ? "Available" : p.news || "Unavailable", photo_url: null, badge_url: null, projected_points: p.projected_points,
+  };
+  const outSearch = squad.map(toSearch);
+  const selectedOut = squad.find((p) => p.id === out);
+  const outPos = selectedOut?.position;
+  const swapPlayers = players.filter((p) => !inSquad.has(p.id) && outPos !== undefined && p.position === (outPos === "GK" ? "Goalkeeper" : outPos === "DEF" ? "Defender" : outPos === "MID" ? "Midfielder" : "Forward"));
+  const spendable = (plan.bank_after + (selectedOut?.price ?? 0)) / 10;
+  const unaffordable = (player: SearchPlayer) => player.price > spendable;
+  const overBank = (player: SearchPlayer) => unaffordable(player) ? `£${(player.price - spendable).toFixed(1)}m over your bank` : undefined;
   return (
     <section aria-label="Proposed Plan">
       <h2>Proposed Plan for GW{plan.gameweek}</h2>
@@ -55,60 +68,34 @@ export function PlanDiff({
         <dt>Projected points</dt>
         <dd>
           {pts(plan.projected_points)} vs {pts(plan.keep_points)} keeping the current team (
-          {signed(plan.net_gain)} after the hit)
+          {signed(plan.net_gain)} {plan.hit_cost > 0 ? "after the hit" : "net"})
         </dd>
       </dl>
+      <div className="plan-summary" role="group" aria-label="Current Plan summary">
+        <strong>Current Plan summary</strong>
+        <p>{plan.transfers.length ? plan.transfers.map((t) => `${t.out.name} out, ${t.in.name} in`).join("; ") : "No transfers are proposed."}</p>
+        <p>Projected points: {pts(plan.projected_points)} vs {pts(plan.keep_points)} keeping the current team ({signed(plan.net_gain)} {plan.hit_cost > 0 ? "net after the hit" : "net"}).</p>
+      </div>
       <Pitch
         label="Proposed team"
         xi={plan.xi}
         bench={plan.bench}
         captain={plan.captain.id}
         vice={plan.vice_captain.id}
+        players={players}
       />
       <details className="edit">
         <summary>Edit this Plan</summary>
-        <label>
-          Captain{" "}
-          <select
-            value={plan.captain.id}
-            disabled={busy}
-            onChange={(e) => onEdit({ captain: Number(e.target.value) })}
-          >
-            {plan.xi.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-        </label>
+        <PlayerSearch label="Captain" players={plan.xi.map(toSearch)} selectedId={plan.captain.id} mineIds={plan.xi.map((p) => p.id)} allow={() => !busy} onSelect={(p) => onEdit({ captain: p.id })} />
+        <PlayerSearch label="Vice-captain" players={plan.xi.map(toSearch)} selectedId={plan.vice_captain.id} mineIds={plan.xi.map((p) => p.id)} allow={() => !busy} onSelect={(p) => onEdit({ vice_captain: p.id })} />
         <fieldset>
           <legend>Swap a player</legend>
-          <label>
-            Swap out{" "}
-            <select value={out} onChange={(e) => { setOut(e.target.value ? Number(e.target.value) : ""); setInn(""); }}>
-              <option value="">Choose…</option>
-              {squad.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label>
-            Swap in{" "}
-            <select value={inn} onChange={(e) => setInn(e.target.value ? Number(e.target.value) : "")}>
-              <option value="">Choose…</option>
-              {options.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name} ({money(p.price)})
-                </option>
-              ))}
-            </select>
-          </label>
+          <PlayerSearch label="Swap out" players={outSearch} selectedId={out} mineIds={outSearch.map((p) => p.id)} allow={() => !busy} onSelect={(p) => { setOut(p.id); setInn(null); }} />
+          <PlayerSearch label="Swap in" players={swapPlayers} selectedId={inn} allow={() => !busy} disabled={unaffordable} reason={overBank} placeholder={outPos ? "Search eligible players" : "Choose a player to swap out first"} onSelect={(p) => setInn(p.id)} />
           <button
             type="button"
-            disabled={busy || out === "" || inn === ""}
-            onClick={() => out !== "" && inn !== "" && onEdit({ swap: { out, in: inn } })}
+            disabled={busy || out === null || inn === null}
+            onClick={() => out !== null && inn !== null && onEdit({ swap: { out, in: inn } })}
           >
             Re-optimise with this swap
           </button>

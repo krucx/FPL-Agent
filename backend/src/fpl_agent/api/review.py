@@ -24,6 +24,7 @@ review_router = APIRouter()
 class EditRequest(BaseModel):
     swap: dict[str, int] | None = None
     captain: int | None = None
+    vice_captain: int | None = None
 
 
 class ApproveRequest(BaseModel):
@@ -70,7 +71,9 @@ def edit_plan(plan_id: str, body: EditRequest, request: Request) -> dict[str, An
             raise HTTPException(422, "swap needs out and in")
         swap = (body.swap["out"], body.swap["in"])
     try:
-        return _svc(request).edit(plan_id, swap=swap, captain=body.captain)
+        return _svc(request).edit(
+            plan_id, swap=swap, captain=body.captain, vice_captain=body.vice_captain
+        )
     except UnknownPlanError as e:
         raise HTTPException(404, "unknown plan") from e
     except EditError as e:
@@ -82,7 +85,11 @@ def approve_plan(
     plan_id: str, request: Request, body: ApproveRequest | None = None
 ) -> dict[str, Any]:
     try:
-        return _svc(request).approve(plan_id, play_chip=body.play_chip if body else False)
+        result = _svc(request).approve(plan_id, play_chip=body.play_chip if body else False)
+        workflow = getattr(request.app.state, "workflow", None)
+        if workflow is not None:
+            workflow.mark_gameweek_approved(result["gameweek"])
+        return result
     except UnknownPlanError as e:
         raise HTTPException(404, "unknown plan") from e
     except ChipError as e:

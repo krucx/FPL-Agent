@@ -21,7 +21,7 @@ from fpl_agent.workflow import (
     RecommendationWorkflow,
     Run,
 )
-from plan_helpers import team
+from plan_helpers import TAKEN, team
 
 
 def make_workflow(tmp_path: Path, script: list[object], **kw: Any) -> RecommendationWorkflow:
@@ -280,14 +280,17 @@ def test_an_unexpected_error_is_an_owner_visible_failure(tmp_path: Path) -> None
 
 
 def test_a_paused_run_survives_a_restart(tmp_path: Path) -> None:
-    first = make_workflow(tmp_path, [], interrupt_before=("optimise",))
+    def fixed_now() -> datetime:
+        return TAKEN + timedelta(minutes=30)
+
+    first = make_workflow(tmp_path, [], interrupt_before=("optimise",), now=fixed_now)
     paused = first.run()
     first.close()
     assert paused.status == "running"
     assert AgentStore(tmp_path / "agent.db").unfinished_runs() == [paused.run_id]
 
     # a new process: fresh workflow object over the same files
-    second = make_workflow(tmp_path, [reply(GOOD_EXPLANATION)])
+    second = make_workflow(tmp_path, [reply(GOOD_EXPLANATION)], now=fixed_now)
     run = second.resume(paused.run_id)
 
     assert run.status == "done"
@@ -313,6 +316,28 @@ def test_swipe_pause_resumes_with_reactions_after_restart(tmp_path: Path) -> Non
     assert [(s.kind, s.decision) for s in list_swipes(14, db_path=second.store.path)] == [
         ("transfer", "reject")
     ]
+
+
+def test_finished_plan_reopens_deterministically_without_an_llm_call(tmp_path: Path) -> None:
+    from fpl_agent.shortlist import Reaction
+
+    clock = [TAKEN]
+    wf = make_workflow(
+        tmp_path, [reply(GOOD_EXPLANATION)], review_swipes=True, now=lambda: clock[0]
+    )
+    paused = wf.run()
+    finished = wf.submit_swipes(paused.run_id, [])
+    assert finished.status == "done" and finished.plan
+    calls_before = finished.llm_calls
+
+    changed = wf.reopen_swipes(paused.run_id, [Reaction(18, "reject")])
+    repeated = wf.reopen_swipes(paused.run_id, [Reaction(18, "reject")])
+
+    assert changed.plan == repeated.plan
+    assert changed.rules and 18 in changed.rules["bans"]
+    assert changed.explanation and changed.explanation["source"] == "deterministic"
+    assert changed.llm_calls == repeated.llm_calls == calls_before
+    assert changed.plan is not None
 
 
 @pytest.mark.parametrize("kind", ["accept", "reject", "skip", "lock"])

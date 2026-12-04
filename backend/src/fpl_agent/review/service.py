@@ -63,6 +63,7 @@ class _Record:
     signature: dict[int, tuple[str, int]]  # id -> (status, cost)
     chip: str | None = None  # the chip recommended with this Plan; played only if confirmed
     chip_warnings: tuple[str, ...] = ()
+    vice_override: int | None = None
 
 
 def load_team(path: Path) -> tuple[Team, int | None, int | None]:
@@ -166,6 +167,8 @@ class ReviewService:
         squad = Squad(latest, project(latest, rec.rules.horizon, rec.rules.risk_aversion))
         if rec.captain_override is not None:
             plan = self._with_captain(squad, plan, rec.captain_override, strict=False)
+        if rec.vice_override is not None:
+            plan = self._with_vice(plan, rec.vice_override, strict=False)
         chips = self._chip_advice(latest, team, used_chips, squad.proj)
         replacement = _Record(
             plan,
@@ -176,6 +179,7 @@ class ReviewService:
             self._signature(latest, plan, team),
             chips.recommended.name if chips.recommended else None,
             chips.warnings,
+            rec.vice_override,
         )
         new_view = self._plan_view(squad, replacement)
         changed = plan != rec.plan
@@ -250,10 +254,20 @@ class ReviewService:
         return reasons
 
     def edit(
-        self, plan_id: str, *, swap: tuple[int, int] | None, captain: int | None
+        self,
+        plan_id: str,
+        *,
+        swap: tuple[int, int] | None,
+        captain: int | None,
+        vice_captain: int | None,
     ) -> dict[str, Any]:
         rec = self._record(plan_id)
-        rules, plan, override = rec.rules, rec.plan, rec.captain_override
+        rules, plan, override, vice_override = (
+            rec.rules,
+            rec.plan,
+            rec.captain_override,
+            rec.vice_override,
+        )
         if swap is not None:
             out_id, in_id = swap
             squad = {*plan.starting_xi, *plan.bench}
@@ -277,6 +291,12 @@ class ReviewService:
             override = captain
         if override is not None:
             plan = self._with_captain(sq, plan, override, strict=captain is not None)
+        if captain is not None and vice_override == captain:
+            vice_override = None
+        if vice_captain is not None:
+            vice_override = vice_captain
+        if vice_override is not None:
+            plan = self._with_vice(plan, vice_override, strict=vice_captain is not None)
         new = _Record(
             plan,
             rules,
@@ -286,6 +306,7 @@ class ReviewService:
             self._signature(rec.snap, plan, rec.team),
             rec.chip,
             rec.chip_warnings,
+            vice_override,
         )
         return self._plan_view(sq, new)
 
@@ -314,6 +335,7 @@ class ReviewService:
         return {
             "approved": True,
             "plan_id": plan_id,
+            "gameweek": rec.snap.gameweek,
             "checklist": checklist,
             "apply": (
                 None if result is None else {"success": result.success, "message": result.message}
@@ -402,6 +424,14 @@ class ReviewService:
             projected_points=plan.projected_points + gain,
             net_gain=plan.net_gain + gain,
         )
+
+    @staticmethod
+    def _with_vice(plan: Plan, vice: int, *, strict: bool) -> Plan:
+        if vice not in plan.starting_xi or vice == plan.captain:
+            if strict:
+                raise EditError("the vice-captain must be a different player in the starting XI")
+            return plan
+        return replace(plan, vice_captain=vice)
 
     def _append_approval(self, plan_id: str, rec: _Record, view: dict[str, Any]) -> None:
         entry = {

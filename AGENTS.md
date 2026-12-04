@@ -1,0 +1,44 @@
+# Repository guidance for coding agents
+
+This is the one authoritative steering file. `CLAUDE.md` only points here. Skills live in
+`.claude/skills/` (`.agents/skills` is a symlink to it).
+
+## What this is
+
+A personal FPL (Fantasy Premier League) agent that runs on the owner's Mac: it prepares a
+recommendation before each GW deadline, reminds the owner, applies the approved changes, and
+learns from a retrospective. The requirements are in
+[docs/requirement-spec/fpl-agent-spec.md](docs/requirement-spec/fpl-agent-spec.md); where a
+decision in `docs/adr/` or `docs/GLOSSARY.md` differs from the spec, the ADR and glossary win.
+
+## Engineering principles
+
+- **Grounding comes first.** Every number, price, fixture and player in a recommendation comes
+  from the current FPL data for that GW, computed by deterministic code. The LLM only
+  interprets preferences and explains; it never supplies a fact from its own memory. A
+  grounding validator enforces this. Never hard-code season rules (chips, windows, squad
+  limits); read them from the FPL API.
+- Follow YAGNI, but do not compromise on good UI/UX, performance and maintainability. Prefer
+  simple, reusable code over fewer lines.
+- No secrets in the repo, logs or traces. FPL credentials live in the macOS Keychain. All FPL
+  writes go through the one isolated applier module.
+- No FPL write without the owner's approval (unless the owner enabled auto-apply). Show the
+  hit cost before approval. Development and evals run in dry-run mode.
+
+## Contribution workflow
+
+- Work on a branch and open a pull request. **Never push to `main`, never approve a PR, and
+  never merge or enable auto-merge on one**: the owner presses merge. You open the pull
+  request, answer review comments and stop.
+- Tickets that belong to an `integration/*` branch target that branch; others target `main`.
+
+## Pointers
+
+- Issues are tracked in GitHub Issues on krucx/FPL-Agent, using the `gh` CLI.
+  See [docs/agents/issue-tracker.md](docs/agents/issue-tracker.md).
+- Triage labels: the five defaults. See [docs/agents/triage-labels.md](docs/agents/triage-labels.md).
+- Domain docs are single-context: read [docs/GLOSSARY.md](docs/GLOSSARY.md) and the relevant
+  decisions in [docs/adr](docs/adr) when changing domain behaviour. See
+  [docs/agents/domain.md](docs/agents/domain.md).
+- Planned layout: `backend/` (Python, FastAPI, LangGraph), `frontend/` (React, Vite,
+  TypeScript), `evals/`, `infra/`. See the spec, section 7.

@@ -1,0 +1,77 @@
+"""Review endpoints: open the review, check a Plan, edit it, approve it."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel
+
+from fpl_agent.plan import LocksClashError
+from fpl_agent.review.service import (
+    EditError,
+    NoSnapshotError,
+    ReviewService,
+    StalePlanError,
+    UnknownPlanError,
+)
+
+review_router = APIRouter()
+
+
+class EditRequest(BaseModel):
+    swap: dict[str, int] | None = None
+    captain: int | None = None
+
+
+def _svc(request: Request) -> ReviewService:
+    svc: ReviewService = request.app.state.review
+    return svc
+
+
+@review_router.get("/review")
+def open_review(request: Request) -> dict[str, Any]:
+    try:
+        return _svc(request).review()
+    except NoSnapshotError as e:
+        raise HTTPException(503, str(e)) from e
+    except LocksClashError as e:
+        raise HTTPException(409, {"clashing": e.clashing}) from e
+
+
+@review_router.post("/plans/{plan_id}/check")
+def check_plan(plan_id: str, request: Request) -> dict[str, Any]:
+    try:
+        reasons = _svc(request).check(plan_id)
+    except UnknownPlanError as e:
+        raise HTTPException(404, "unknown plan") from e
+    except NoSnapshotError as e:
+        raise HTTPException(503, str(e)) from e
+    return {"valid": not reasons, "reasons": reasons}
+
+
+@review_router.post("/plans/{plan_id}/edit")
+def edit_plan(plan_id: str, body: EditRequest, request: Request) -> dict[str, Any]:
+    swap = None
+    if body.swap is not None:
+        if set(body.swap) != {"out", "in"}:
+            raise HTTPException(422, "swap needs out and in")
+        swap = (body.swap["out"], body.swap["in"])
+    try:
+        return _svc(request).edit(plan_id, swap=swap, captain=body.captain)
+    except UnknownPlanError as e:
+        raise HTTPException(404, "unknown plan") from e
+    except EditError as e:
+        raise HTTPException(422, str(e)) from e
+
+
+@review_router.post("/plans/{plan_id}/approve")
+def approve_plan(plan_id: str, request: Request) -> dict[str, Any]:
+    try:
+        return _svc(request).approve(plan_id)
+    except UnknownPlanError as e:
+        raise HTTPException(404, "unknown plan") from e
+    except StalePlanError as e:
+        raise HTTPException(409, {"reasons": e.reasons}) from e
+    except NoSnapshotError as e:
+        raise HTTPException(503, str(e)) from e

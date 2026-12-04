@@ -1,0 +1,252 @@
+"""The review flow: build a Plan for the owner, check it is still valid, edit it, record Approval.
+
+Approval only records the owner's decision here; nothing is written to FPL (that is the applier,
+a later ticket). Plans are kept in memory for the life of the server, keyed by a content hash.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from fpl_agent.plan import LocksClashError, OwnedPlayer, Plan, PlanRules, Team, make_plan, project
+from fpl_agent.review.checklist import build_checklist
+from fpl_agent.review.view import Squad, current_team_view, fixture_grid, plan_view, swap_candidates
+from fpl_agent.snapshot import Snapshot, SnapshotStore
+
+
+class NoSnapshotError(Exception):
+    """No stored Snapshot, or no team file, to review."""
+
+
+class UnknownPlanError(KeyError):
+    pass
+
+
+class EditError(ValueError):
+    """The requested edit cannot hold; the message says why."""
+
+
+class StalePlanError(Exception):
+    def __init__(self, reasons: list[str]) -> None:
+        self.reasons = reasons
+        super().__init__("; ".join(reasons))
+
+
+@dataclass(frozen=True)
+class _Record:
+    plan: Plan
+    rules: PlanRules
+    snap: Snapshot
+    team: Team
+    captain_override: int | None
+    signature: dict[int, tuple[str, int | None, int]]  # id -> (status, chance, cost)
+
+
+def load_team(path: Path) -> tuple[Team, int | None, int | None]:
+    """The owner's team file: bank, free_transfers, players and optional captains."""
+    try:
+        doc = json.loads(path.read_text())
+    except FileNotFoundError as e:
+        raise NoSnapshotError(f"no team file at {path}") from e
+    team = Team(
+        tuple(OwnedPlayer(p["id"], p["selling_price"]) for p in doc["players"]),
+        doc["bank"],
+        doc["free_transfers"],
+    )
+    return team, doc.get("captain"), doc.get("vice_captain")
+
+
+class ReviewService:
+    def __init__(
+        self,
+        data_dir: Path,
+        *,
+        rules: Callable[[], PlanRules] = PlanRules,
+        fallbacks: list[str] | None = None,
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
+        self._dir = Path(data_dir)
+        self._rules = rules
+        self._fallbacks = list(fallbacks or [])
+        self._now = now
+        self._records: dict[str, _Record] = {}
+        self._approved: set[str] = set()
+
+    # ---- open -----------------------------------------------------------------------------
+
+    def review(self) -> dict[str, Any]:
+        snap = self._latest()
+        team, cap, vice = load_team(self._dir / "team.json")
+        rules = self._rules()
+        plan = make_plan(snap, team, rules)
+        sq = Squad(snap, project(snap, rules.horizon, rules.risk_aversion))
+        record = _Record(plan, rules, snap, team, None, self._signature(snap, plan, team))
+        view = self._plan_view(sq, record)
+        club_ids = [sq.players[i]["team"] for i in [*record.signature]]
+        return {
+            "gameweek": snap.gameweek,
+            "deadline": snap.rules.next_deadline.isoformat() if snap.rules.next_deadline else None,
+            "current_team": current_team_view(sq, team, cap, vice),
+            "fixture_grid": fixture_grid(sq, club_ids),
+            "plan": view,
+            "swap_candidates": swap_candidates(sq),
+        }
+
+    # ---- check, edit, approve -------------------------------------------------------------
+
+    def check(self, plan_id: str) -> list[str]:
+        """Reasons the Plan no longer fits the latest FPL data; empty when it is still valid."""
+        rec = self._record(plan_id)
+        latest = self._latest()
+        reasons: list[str] = []
+        if latest.gameweek != rec.snap.gameweek:
+            reasons.append(
+                f"the Plan is for Gameweek {rec.snap.gameweek} but FPL is now on {latest.gameweek}"
+            )
+        deadline = latest.rules.next_deadline
+        if deadline is not None and deadline <= self._now():
+            reasons.append("the Deadline has passed")
+        names = {p["id"]: p for p in latest.bootstrap["elements"]}
+        bought = {t.in_id for t in rec.plan.transfers}
+        for pid, (status, chance, cost) in rec.signature.items():
+            p = names[pid]
+            if pid in bought and p["now_cost"] != cost:
+                reasons.append(
+                    f"{p['web_name']} price changed from {cost / 10:.1f}m to "
+                    f"{p['now_cost'] / 10:.1f}m"
+                )
+            if (p.get("status", "a"), p.get("chance_of_playing_next_round")) != (status, chance):
+                reasons.append(f"{p['web_name']}'s availability changed in FPL's data")
+        return reasons
+
+    def edit(
+        self, plan_id: str, *, swap: tuple[int, int] | None, captain: int | None
+    ) -> dict[str, Any]:
+        rec = self._record(plan_id)
+        rules, plan, override = rec.rules, rec.plan, rec.captain_override
+        if swap is not None:
+            out_id, in_id = swap
+            squad = {*plan.starting_xi, *plan.bench}
+            known = {p["id"] for p in rec.snap.bootstrap["elements"]}
+            if out_id not in squad:
+                raise EditError("the player to swap out is not in the proposed squad")
+            if in_id in squad or in_id not in known:
+                raise EditError("the player to swap in is already in the squad or unknown")
+            rules = replace(
+                rules, locks=rules.locks | {in_id}, bans=(rules.bans | {out_id}) - {in_id}
+            )
+            rules = replace(rules, locks=rules.locks - {out_id})
+            try:
+                plan = make_plan(rec.snap, rec.team, rules)
+            except LocksClashError as e:
+                raise EditError("that swap clashes with: " + "; ".join(e.clashing)) from e
+            except ValueError as e:
+                raise EditError(str(e)) from e
+        sq = Squad(rec.snap, project(rec.snap, rules.horizon, rules.risk_aversion))
+        if captain is not None:
+            override = captain
+        if override is not None:
+            plan = self._with_captain(sq, plan, override, strict=captain is not None)
+        new = _Record(
+            plan, rules, rec.snap, rec.team, override, self._signature(rec.snap, plan, rec.team)
+        )
+        return self._plan_view(sq, new)
+
+    def approve(self, plan_id: str) -> dict[str, Any]:
+        rec = self._record(plan_id)
+        reasons = self.check(plan_id)
+        if reasons:
+            raise StalePlanError(reasons)
+        sq = Squad(rec.snap, project(rec.snap, rec.rules.horizon, rec.rules.risk_aversion))
+        view = self._plan_view(sq, rec, store=False)
+        if plan_id not in self._approved:
+            self._append_approval(plan_id, rec, view)
+            self._approved.add(plan_id)
+        return {"approved": True, "plan_id": plan_id, "checklist": build_checklist(view)}
+
+    # ---- helpers --------------------------------------------------------------------------
+
+    def _latest(self) -> Snapshot:
+        snap = SnapshotStore(self._dir).latest()
+        if snap is None:
+            raise NoSnapshotError("no stored Snapshot; run `fpl-agent snapshot` first")
+        return snap
+
+    def _record(self, plan_id: str) -> _Record:
+        try:
+            return self._records[plan_id]
+        except KeyError:
+            raise UnknownPlanError(plan_id) from None
+
+    def _plan_view(self, sq: Squad, rec: _Record, *, store: bool = True) -> dict[str, Any]:
+        plan_id = _plan_id(rec.plan)
+        if store:
+            self._records[plan_id] = rec
+        prices = {o.player_id: o.selling_price for o in rec.team.players}
+        extra = [f"Fallback used: {f}" for f in self._fallbacks]
+        return plan_view(sq, rec.plan, plan_id, old_prices=prices, extra_warnings=extra)
+
+    @staticmethod
+    def _signature(
+        snap: Snapshot, plan: Plan, team: Team
+    ) -> dict[int, tuple[str, int | None, int]]:
+        by_id = {p["id"]: p for p in snap.bootstrap["elements"]}
+        ids = {*plan.starting_xi, *plan.bench, *(o.player_id for o in team.players)}
+        return {
+            i: (
+                by_id[i].get("status", "a"),
+                by_id[i].get("chance_of_playing_next_round"),
+                by_id[i]["now_cost"],
+            )
+            for i in sorted(ids)
+        }
+
+    @staticmethod
+    def _with_captain(sq: Squad, plan: Plan, captain: int, *, strict: bool) -> Plan:
+        if captain not in plan.starting_xi:
+            if strict:
+                raise EditError("the captain must be in the starting XI")
+            return plan
+        g0 = sq.gws[0]
+        gain = sq.proj[captain].by_gameweek[g0] - sq.proj[plan.captain].by_gameweek[g0]
+        vice = plan.vice_captain if plan.vice_captain != captain else plan.captain
+        return replace(
+            plan,
+            captain=captain,
+            vice_captain=vice,
+            projected_points=plan.projected_points + gain,
+            net_gain=plan.net_gain + gain,
+        )
+
+    def _append_approval(self, plan_id: str, rec: _Record, view: dict[str, Any]) -> None:
+        entry = {
+            "plan_id": plan_id,
+            "gameweek": rec.snap.gameweek,
+            "approved_at": self._now().isoformat(),
+            "transfers": [[t["out"]["id"], t["in"]["id"]] for t in view["transfers"]],
+            "hit_cost": view["hit_cost"],
+            "captain": view["captain"]["id"],
+            "vice_captain": view["vice_captain"]["id"],
+        }
+        with (self._dir / "approvals.jsonl").open("a") as f:
+            f.write(json.dumps(entry) + "\n")
+
+
+def _plan_id(plan: Plan) -> str:
+    key = json.dumps(
+        [
+            plan.gameweek,
+            [(t.out_id, t.in_id) for t in plan.transfers],
+            plan.starting_xi,
+            plan.bench,
+            plan.captain,
+            plan.vice_captain,
+        ]
+    )
+    return hashlib.sha256(key.encode()).hexdigest()[:12]

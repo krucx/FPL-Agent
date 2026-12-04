@@ -1,0 +1,28 @@
+"""`fpl-agent serve`: run the local API (and the built frontend) on 127.0.0.1 only."""
+
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+from typing import Any
+
+import uvicorn
+
+from fpl_agent.api.app import create_app
+
+HOST = "127.0.0.1"  # never configurable: the page is for this Mac only
+
+
+def add_parser(sub: Any) -> None:
+    p = sub.add_parser("serve", help="serve the review page on localhost")
+    p.add_argument("--port", type=int, default=8000)
+    p.add_argument("--data-dir", type=Path, default=argparse.SUPPRESS)
+
+
+def _run(app: Any, host: str, port: int) -> None:
+    uvicorn.run(app, host=host, port=port, log_level="warning")
+
+
+def run(args: argparse.Namespace) -> int:
+    _run(create_app(args.data_dir), HOST, args.port)
+    return 0

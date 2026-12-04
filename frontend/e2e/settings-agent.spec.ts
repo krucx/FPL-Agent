@@ -1,5 +1,5 @@
 import { mkdirSync } from "node:fs";
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { expectNoSeriousA11yIssues } from "./accessibility";
 
 const screens = [
@@ -7,6 +7,12 @@ const screens = [
   ["ai", "AI and Lessons"],
   ["appearance", "Appearance and connection"],
 ] as const;
+
+async function saveSetting(page: Page, action: () => Promise<unknown>) {
+  const saved = page.waitForResponse((response) => response.url().endsWith("/api/settings") && response.request().method() === "PUT");
+  await action();
+  await saved;
+}
 
 test("Agent and app settings persist safely and work at desktop and phone widths", async ({ page }) => {
   mkdirSync("../docs/screenshots/ui/u7", { recursive: true });
@@ -22,9 +28,9 @@ test("Agent and app settings persist safely and work at desktop and phone widths
   await expect(autoApply).not.toBeChecked();
   await autoApply.focus();
   await page.keyboard.press("Space");
-  await page.getByRole("button", { name: "Turn on auto-apply" }).click();
+  await saveSetting(page, () => page.getByRole("button", { name: "Turn on auto-apply" }).click());
   await expect(autoApply).toBeChecked();
-  await autoApply.click();
+  await saveSetting(page, () => autoApply.click());
   await expect(autoApply).not.toBeChecked();
 
   for (const [section, heading] of screens) {
@@ -32,7 +38,7 @@ test("Agent and app settings persist safely and work at desktop and phone widths
       for (const width of [1280, 390] as const) {
         await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
         await page.goto("/settings/appearance");
-        await page.getByRole("combobox", { name: "Theme preference" }).selectOption(theme);
+        await saveSetting(page, () => page.getByRole("combobox", { name: "Theme preference" }).selectOption(theme));
         await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
         await page.goto(`/settings/${section}`);
         await expect(page.getByRole("heading", { name: heading })).toBeVisible();
@@ -64,8 +70,8 @@ test("Agent and app settings persist safely and work at desktop and phone widths
   await expect(page.getByRole("switch", { name: "Dry-run mode" })).toBeChecked();
   await page.getByRole("switch", { name: "Dry-run mode" }).focus();
   await page.keyboard.press("Space");
-  await page.getByRole("button", { name: "Turn off dry-run" }).click();
+  await saveSetting(page, () => page.getByRole("button", { name: "Turn off dry-run" }).click());
   await expect.poll(async () => (await (await page.request.get("/api/settings")).json()).dry_run).toBe(false);
-  await page.getByRole("switch", { name: "Dry-run mode" }).click();
+  await saveSetting(page, () => page.getByRole("switch", { name: "Dry-run mode" }).click());
   await expect.poll(async () => (await (await page.request.get("/api/settings")).json()).dry_run).toBe(true);
 });

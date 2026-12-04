@@ -5,6 +5,7 @@ import { ReviewPage } from "./review/ReviewPage";
 import { RunHistory } from "./history/RunHistory";
 import { RetrospectivePage } from "./retro/RetrospectivePage";
 import { ComponentGallery } from "./ui/ComponentGallery";
+import { SwipePage } from "./swipe/SwipePage";
 
 type Theme = "light" | "dark" | "system";
 function useTheme() {
@@ -35,7 +36,7 @@ export function App() {
       <label className="theme-control">Theme <select aria-label="Theme" value={theme} onChange={(event) => setTheme(event.target.value as Theme)}><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
     </header>
     <main className="page-content"><Routes>
-      <Route path="/" element={<ReviewPage />} /><Route path="/review" element={<Navigate to="/" replace />} /><Route path="/swipe" element={<Navigate to="/" replace />} />
+      <Route path="/" element={<ReviewPage />} /><Route path="/review" element={<Navigate to="/" replace />} /><Route path="/swipe" element={<SwipePage />} />
       <Route path="/history" element={<HistoryArea />} /><Route path="/retrospective" element={<HistoryArea />} />
       <Route path="/preferences" element={<><section className="page-heading"><p className="eyebrow">AGENT AND APP</p><h1>Settings</h1><p>Appearance and preferences for your FPL Agent.</p></section><section className="panel appearance-panel"><h2>Appearance</h2><p>Theme follows your Mac setting by default. Use the Theme control above to change it.</p></section><PreferencesPage /></>} />
       <Route path="/components" element={<ComponentGallery />} /><Route path="*" element={<p>Page not found.</p>} />

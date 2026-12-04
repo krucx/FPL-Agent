@@ -63,6 +63,7 @@ export interface SolverRules {
 
 export interface Run {
   run_id: string;
+  approved?: boolean;
   status: "running" | "paused" | "done" | "failed";
   started_at: string;
   gameweek: number | null;

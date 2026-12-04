@@ -28,6 +28,12 @@ beforeEach(() => {
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     const key = `${init?.method ?? "GET"} ${url}`;
     if (key === "GET /api/review") return new Response(JSON.stringify(withChip));
+    if (key === "GET /api/runs/latest") return new Response(JSON.stringify({
+      run_id: "chip-run", status: "done", started_at: "2026-12-04T12:00:00Z", gameweek: 14,
+      plan: { transfers: [] }, rules: null, explanation: null, notices: [], lessons_applied: [],
+      failure: null, llm_calls: 1, finished_at: "2026-12-04T12:01:00Z", elapsed_s: 60,
+      approved: false,
+    }));
     if (key === "POST /api/plans/plan1/check") return new Response(JSON.stringify({ valid: true, reasons: [] }));
     if (key === "POST /api/plans/plan1/approve") {
       bodies.push(init?.body ? JSON.parse(init.body as string) : undefined);

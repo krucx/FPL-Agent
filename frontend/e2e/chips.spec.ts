@@ -8,11 +8,11 @@ const chipReport = {
     { name: "wildcard", label: "Wildcard", start: 2, stop: 19, number: 1, remaining: 0, status: "used", used_event: 12, icon_key: "wildcard", supported: true },
     { name: "freehit", label: "Free Hit", start: 22, stop: 38, number: 1, remaining: 1, status: "upcoming", used_event: null, icon_key: "freehit", supported: true },
     { name: "3xc", label: "Triple Captain", start: 1, stop: 13, number: 1, remaining: 1, status: "expired", used_event: null, icon_key: "3xc", supported: true },
-    { name: "manager", label: "manager", start: 10, stop: 30, number: 1, remaining: 1, status: "available", used_event: null, icon_key: "manager", supported: false },
+    { name: "manager", label: "Manager", start: 10, stop: 30, number: 1, remaining: 1, status: "available", used_event: null, icon_key: "manager", supported: false },
   ],
   advice: [
     { name: "bboost", label: "Bench Boost", action: "play", gameweek: 14, value: 25.6, window_start: 1, window_stop: 19, reason: "Your bench is projected 25.6 points this Gameweek." },
-    { name: "manager", label: "manager", action: "unsupported", gameweek: 14, value: null, window_start: 10, window_stop: 30, reason: "The agent does not judge this chip; decide on it yourself." },
+    { name: "manager", label: "Manager", action: "unsupported", gameweek: 14, value: null, window_start: 10, window_stop: 30, reason: "The agent does not judge this chip; decide on it yourself." },
   ],
   recommended: { name: "bboost", label: "Bench Boost", action: "play", gameweek: 14, value: 25.6, window_start: 1, window_stop: 19, reason: "Your bench is projected 25.6 points this Gameweek." },
   warnings: ["Bench Boost expires after Gameweek 19 and is still unused."],
@@ -35,12 +35,20 @@ test("chip icons show all states, open advice by keyboard, pass axe, and fit des
   await expect(panel.getByText("Expired", { exact: true })).toBeVisible();
   await expect(panel.getByText("Recommended", { exact: true })).toBeVisible();
   await expect(panel.getByText("Unsupported")).toBeVisible();
+  await expect(panel.getByText("Manager", { exact: true })).toBeVisible();
+  await expect(panel.locator("svg[data-icon-key]")).toHaveCount(5);
+  for (const key of ["bboost", "wildcard", "freehit", "3xc", "manager"]) {
+    await expect(panel.locator(`svg[data-icon-key="${key}"]`)).toBeVisible();
+  }
   const first = panel.locator(".chip-details summary").first();
   await first.focus();
   await page.keyboard.press("Enter");
   await expect(first.locator("xpath=..")).toHaveAttribute("open", "");
   await expect(panel.getByText(/projected 25\.6 points/)).toBeVisible();
   await expectNoSeriousA11yIssues(page);
+  await first.click();
+  await first.evaluate((element) => (element as HTMLElement).blur());
+  await page.mouse.move(0, 0);
 
   for (const theme of ["light", "dark"] as const) {
     for (const width of [1280, 390] as const) {
@@ -50,7 +58,29 @@ test("chip icons show all states, open advice by keyboard, pass axe, and fit des
       const overflow = await page.evaluate(() => Math.max(document.body.scrollWidth, document.documentElement.scrollWidth) - document.documentElement.clientWidth);
       expect(overflow).toBeLessThanOrEqual(0);
       await expectNoSeriousA11yIssues(page);
+      await expect(panel.locator(".chip-popover").first()).not.toBeVisible();
       await page.screenshot({ path: `../docs/screenshots/ui/polish-q5/chips-${theme}-${width}.png`, fullPage: true });
+
+      if (width === 390) {
+        await first.focus();
+        await page.keyboard.press("Enter");
+        const popover = panel.locator(".chip-popover").first();
+        await expect(popover).toBeVisible();
+        await expectNoSeriousA11yIssues(page);
+        const popoverBox = await popover.boundingBox();
+        const panelBox = await panel.boundingBox();
+        const fifthChipBox = await panel.locator(".chip-item").nth(4).boundingBox();
+        expect(popoverBox).not.toBeNull();
+        expect(panelBox).not.toBeNull();
+        expect(fifthChipBox).not.toBeNull();
+        expect(popoverBox!.x).toBeGreaterThanOrEqual(panelBox!.x);
+        expect(popoverBox!.x + popoverBox!.width).toBeLessThanOrEqual(panelBox!.x + panelBox!.width + 1);
+        expect(popoverBox!.y + popoverBox!.height).toBeLessThanOrEqual(fifthChipBox!.y);
+        await page.screenshot({ path: `../docs/screenshots/ui/polish-q5/chips-open-${theme}-390.png`, fullPage: true });
+        await first.click();
+        await first.evaluate((element) => (element as HTMLElement).blur());
+        await page.mouse.move(0, 0);
+      }
     }
   }
 });

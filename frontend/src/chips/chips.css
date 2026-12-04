@@ -5,7 +5,7 @@
 .chip-details summary::-webkit-details-marker { display: none; }
 .chip-details summary:focus-visible { outline: 3px solid var(--primary); outline-offset: 3px; }
 .chip-icon { display: grid; place-items: center; width: 2.7rem; height: 2.7rem; border: 2px solid currentColor; border-radius: .65rem; font-weight: 800; }
-.chip-glyph { font-size: .85rem; letter-spacing: -.04em; }
+.chip-icon svg { width: 2rem; height: 2rem; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
 .chip-icon-available { color: #146c38; background: #e5f4e9; }
 .chip-icon-used { color: #a3222c; background: #fde8e8; }
 .chip-icon-upcoming, .chip-icon-expired { color: #4c5561; background: #e9edf1; }
@@ -15,10 +15,11 @@
 .chip-title { font-weight: 650; font-size: .84rem; }
 .chip-state { font-size: .76rem; }
 .chip-window, .chip-unsupported { color: var(--muted); font-size: .7rem; }
-.chip-recommended-mark { color: var(--primary); font-size: .62rem; font-weight: 750; }
+.chip-recommended-mark { color: var(--primary); font-size: 1rem; line-height: 1; }
+.chip-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 .chip-popover { position: absolute; z-index: 5; top: calc(100% + .35rem); left: 0; width: min(18rem, calc(100vw - 2rem)); padding: .7rem .8rem; border: 1px solid var(--border); border-radius: .65rem; background: var(--surface); color: var(--foreground); box-shadow: 0 8px 24px rgb(0 0 0 / .18); }
 .chip-popover p { margin: .3rem 0 0; font-size: .85rem; }
 .chip-details:not([open]) .chip-popover { display: none; }
 .chip-details:hover .chip-popover, .chip-details:focus-within .chip-popover { display: block; }
 .chip-confirm { border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; margin: 12px 0; background: var(--accent); }
-@media (max-width: 480px) { .chips { gap: .45rem; } .chip-item { min-width: calc((100% - 1.35rem) / 4); max-width: none; flex: 1 1 calc((100% - 1.35rem) / 4); } .chip-details summary { min-height: 6.8rem; padding: .5rem .2rem; } .chip-title { font-size: .72rem; } .chip-window, .chip-unsupported { font-size: .62rem; } }
+@media (max-width: 480px) { .chips { gap: .45rem; } .chip-item { min-width: calc((100% - 1.35rem) / 4); max-width: none; flex: 1 1 calc((100% - 1.35rem) / 4); } .chip-details summary { min-height: 6.8rem; padding: .5rem .2rem; } .chip-title { font-size: .72rem; } .chip-window, .chip-unsupported { font-size: .62rem; } .chip-item:has(.chip-details[open]) { flex: 1 0 100%; } .chip-details[open] summary { width: calc((100% - 1.35rem) / 4); } .chip-popover { position: static; width: auto; margin-top: .45rem; } }

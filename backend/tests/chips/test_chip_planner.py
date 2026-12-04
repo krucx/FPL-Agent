@@ -82,8 +82,9 @@ def test_unsupported_chips_are_shown_and_flagged():
     report = advise(s, team(), [])
     slot = next(x for x in report.slots if x.name == "manager")
     assert slot.supported is False
+    assert slot.label == "Manager"
     assert by_name(report)["manager"].action == "unsupported"
-    assert any("manager" in w and "not supported" in w for w in report.warnings)
+    assert any("Manager" in w and "not supported" in w for w in report.warnings)
 
 
 # ---- the expiry warning ---------------------------------------------------------------------

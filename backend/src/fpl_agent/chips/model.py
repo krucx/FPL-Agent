@@ -21,7 +21,7 @@ Action = Literal["play", "hold", "unsupported"]
 
 
 def label(name: str) -> str:
-    return LABELS.get(name, name)
+    return LABELS.get(name, name.replace("_", " ").replace("-", " ").title())
 
 
 @dataclass(frozen=True)

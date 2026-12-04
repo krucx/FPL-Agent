@@ -101,6 +101,9 @@ def snapshot(
 ) -> Snapshot:
     boot = json.loads((FIXTURES / "bootstrap-static.json").read_text())
     boot["elements"] = players if players is not None else universe()
+    boot["teams"] = [
+        {"id": t, "name": f"Club {t}", "short_name": f"C{t:02d}"} for t in range(1, CLUBS + 1)
+    ]
     boot["events"] = [
         {
             "id": g,

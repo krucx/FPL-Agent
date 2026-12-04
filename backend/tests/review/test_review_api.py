@@ -1,0 +1,213 @@
+"""The review flow through the HTTP API: open, check, edit, approve. No FPL write anywhere."""
+
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+
+from fpl_agent.api import create_app
+from fpl_agent.snapshot import SnapshotStore
+from plan_helpers import GW, OWNED_IDS, fixtures, owned_players, player, snapshot, universe
+
+STAR = player(99, 3, 4, ppg=9.0)  # a clearly better forward than any owned one
+
+
+def write_data(tmp_path, players=None, fix=None, *, captain=10):
+    players = players if players is not None else owned_players(universe()) + [STAR]
+    SnapshotStore(tmp_path).save(snapshot(players, fix))
+    by_id = {p["id"]: p for p in players}
+    team = {
+        "bank": 0,
+        "free_transfers": 1,
+        "captain": captain,
+        "vice_captain": 20,
+        "players": [{"id": i, "selling_price": by_id[i]["now_cost"]} for i in OWNED_IDS],
+    }
+    (tmp_path / "team.json").write_text(json.dumps(team))
+
+
+@pytest.fixture
+def client(tmp_path):
+    write_data(tmp_path)
+    return TestClient(create_app(tmp_path), base_url="http://localhost")
+
+
+def open_review(client):
+    r = client.get("/api/review")
+    assert r.status_code == 200
+    return r.json()
+
+
+def test_review_shows_current_team_on_a_pitch(client):
+    body = open_review(client)
+    team = body["current_team"]
+    assert body["gameweek"] == GW
+    assert len(team["xi"]) == 11 and len(team["bench"]) == 4
+    assert {p["id"] for p in team["xi"] + team["bench"]} == set(OWNED_IDS)
+    first = team["xi"][0]
+    for key in ("name", "position", "price", "status", "chance", "projected_points", "club"):
+        assert key in first
+    assert team["captain"] == 10 and team["vice_captain"] == 20
+    assert team["bank"] == 0
+
+
+def test_availability_flags_come_from_fpl_status(tmp_path):
+    players = owned_players(universe())
+    for p in players:
+        if p["id"] == 11:
+            p.update(status="d", chance_of_playing_next_round=50, news="Knock")
+    write_data(tmp_path, players)
+    body = open_review(TestClient(create_app(tmp_path), base_url="http://localhost"))
+    flagged = {p["id"]: p for p in body["current_team"]["xi"] + body["current_team"]["bench"]}[11]
+    assert flagged["status"] == "d" and flagged["chance"] == 50 and flagged["news"] == "Knock"
+
+
+def test_fixture_grid_marks_blank_and_double_gameweeks(tmp_path):
+    fix = fixtures(doubles={1: [GW + 1]}, blanks={3: [GW + 2]})
+    write_data(tmp_path, fix=fix)
+    body = open_review(TestClient(create_app(tmp_path), base_url="http://localhost"))
+    grid = body["fixture_grid"]
+    assert grid["gameweeks"] == [GW, GW + 1, GW + 2, GW + 3, GW + 4]
+    rows = {r["team_id"]: r for r in grid["rows"]}
+    assert rows[1]["cells"][1]["kind"] == "double" and len(rows[1]["cells"][1]["fixtures"]) == 2
+    assert rows[3]["cells"][2]["kind"] == "blank" and rows[3]["cells"][2]["fixtures"] == []
+    one = rows[1]["cells"][0]["fixtures"][0]
+    assert {"opponent", "home", "difficulty"} <= one.keys()
+
+
+def test_plan_diff_has_transfers_prices_bank_hit_and_comparison(client):
+    plan = open_review(client)["plan"]
+    assert plan["transfers"], "the star forward should be bought"
+    t = plan["transfers"][0]
+    assert t["in"]["id"] == 99 and {"name", "price"} <= t["in"].keys() and "price" in t["out"]
+    assert plan["bank_after"] >= 0
+    assert plan["hit_cost"] == 0
+    assert plan["captain"] and plan["vice_captain"]
+    assert len(plan["xi"]) == 11 and len(plan["bench"]) == 4
+    assert plan["projected_points"] > plan["keep_points"]
+    assert plan["id"]
+
+
+def test_check_is_valid_when_nothing_changed(client):
+    plan_id = open_review(client)["plan"]["id"]
+    r = client.post(f"/api/plans/{plan_id}/check")
+    assert r.status_code == 200 and r.json() == {"valid": True, "reasons": []}
+
+
+def test_check_fails_when_a_target_price_rises(tmp_path):
+    client = TestClient(create_app(tmp_path), base_url="http://localhost")
+    write_data(tmp_path)
+    plan_id = open_review(client)["plan"]["id"]
+    risen = [
+        dict(p, now_cost=p["now_cost"] + 5) if p["id"] == 99 else p
+        for p in owned_players(universe()) + [STAR]
+    ]
+    write_data(tmp_path, risen)
+    r = client.post(f"/api/plans/{plan_id}/check").json()
+    assert r["valid"] is False and any("P99" in x and "price" in x for x in r["reasons"])
+
+
+def test_check_fails_when_a_player_in_the_plan_is_flagged(tmp_path):
+    client = TestClient(create_app(tmp_path), base_url="http://localhost")
+    write_data(tmp_path)
+    plan_id = open_review(client)["plan"]["id"]
+    hurt = [
+        dict(p, status="i", chance_of_playing_next_round=0) if p["id"] == 99 else p
+        for p in owned_players(universe()) + [STAR]
+    ]
+    write_data(tmp_path, hurt)
+    r = client.post(f"/api/plans/{plan_id}/check").json()
+    assert r["valid"] is False and any("P99" in x for x in r["reasons"])
+
+
+def test_approve_records_approval_and_returns_manual_checklist(client, tmp_path):
+    body = open_review(client)
+    plan = body["plan"]
+    r = client.post(f"/api/plans/{plan['id']}/approve")
+    assert r.status_code == 200
+    out = r.json()
+    assert out["approved"] is True
+    steps = out["checklist"]["steps"]
+    assert steps[0]["text"].lower().startswith("open")
+    assert any("P99" in s["text"] for s in steps)  # the transfer in
+    assert any("captain" in s["text"].lower() for s in steps)
+    assert out["checklist"]["fpl_url"] == "https://fantasy.premierleague.com/transfers"
+    log = [json.loads(line) for line in (tmp_path / "approvals.jsonl").read_text().splitlines()]
+    assert log[0]["plan_id"] == plan["id"] and log[0]["gameweek"] == GW
+
+
+def test_approve_refuses_a_stale_plan_and_records_nothing(tmp_path):
+    client = TestClient(create_app(tmp_path), base_url="http://localhost")
+    write_data(tmp_path)
+    plan_id = open_review(client)["plan"]["id"]
+    risen = [
+        dict(p, now_cost=p["now_cost"] + 5) if p["id"] == 99 else p
+        for p in owned_players(universe()) + [STAR]
+    ]
+    write_data(tmp_path, risen)
+    r = client.post(f"/api/plans/{plan_id}/approve")
+    assert r.status_code == 409 and r.json()["detail"]["reasons"]
+    assert not (tmp_path / "approvals.jsonl").exists()
+
+
+def test_approve_unknown_plan_is_404(client):
+    assert client.post("/api/plans/nope/approve").status_code == 404
+
+
+def test_edit_swap_bans_the_player_out_and_locks_the_player_in(client):
+    plan = open_review(client)["plan"]
+    squad = {p["id"] for p in plan["xi"] + plan["bench"]}
+    out_id = plan["bench"][0]["id"]
+    in_id = 31 if 31 not in squad else 32
+    r = client.post(f"/api/plans/{plan['id']}/edit", json={"swap": {"out": out_id, "in": in_id}})
+    assert r.status_code == 200
+    new_squad = {p["id"] for p in r.json()["xi"] + r.json()["bench"]}
+    assert in_id in new_squad and out_id not in new_squad
+    assert r.json()["id"] != plan["id"]
+
+
+def test_edit_rejects_a_swap_that_cannot_hold(client):
+    plan = open_review(client)["plan"]
+    r = client.post(f"/api/plans/{plan['id']}/edit", json={"swap": {"out": 424242, "in": 31}})
+    assert r.status_code == 422
+
+
+def test_edit_captain_changes_captain_and_projection(client):
+    plan = open_review(client)["plan"]
+    other = next(p for p in plan["xi"] if p["id"] != plan["captain"]["id"])
+    r = client.post(f"/api/plans/{plan['id']}/edit", json={"captain": other["id"]})
+    assert r.status_code == 200
+    new = r.json()
+    assert new["captain"]["id"] == other["id"]
+    assert new["vice_captain"]["id"] != other["id"]
+    assert new["projected_points"] <= plan["projected_points"] + 1e-9
+
+
+def test_edit_captain_must_be_in_the_xi(client):
+    plan = open_review(client)["plan"]
+    r = client.post(f"/api/plans/{plan['id']}/edit", json={"captain": plan["bench"][0]["id"]})
+    assert r.status_code == 422
+
+
+def test_warnings_cover_benched_lock_doubtful_and_fallback(tmp_path):
+    players = owned_players(universe()) + [STAR]
+    for p in players:
+        if p["id"] == 99:
+            p.update(status="d", chance_of_playing_next_round=75)
+    write_data(tmp_path, players)
+    app = create_app(tmp_path, fallbacks=["explanation fell back to a plain summary"])
+    plan = TestClient(app, base_url="http://localhost").get("/api/review").json()["plan"]
+    text = " | ".join(w for w in plan["warnings"])
+    assert "fallback" in text.lower() or "plain summary" in text
+    assert any("doubtful" in w.lower() and "P99" in w for w in plan["warnings"])
+
+
+def test_non_local_host_is_refused(tmp_path):
+    write_data(tmp_path)
+    c = TestClient(create_app(tmp_path), base_url="http://evil.example")
+    assert c.get("/api/review").status_code == 400
+
+
+def test_no_snapshot_gives_a_clear_503(tmp_path):
+    c = TestClient(create_app(tmp_path), base_url="http://localhost")
+    assert c.get("/api/review").status_code == 503

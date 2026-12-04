@@ -214,7 +214,7 @@ def create_app(
         return (
             image_cache.counts(snap)
             if snap
-            else {"cached": 0, "missing": 0, "no_photo": 0, "total": 0}
+            else {"cached": 0, "missing": 0, "no_photo": 0, "upstream_denied": 0, "total": 0}
         )
 
     if schedule_enabled:

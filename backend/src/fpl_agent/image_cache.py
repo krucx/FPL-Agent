@@ -114,8 +114,9 @@ class ImageCache:
                 try:
                     self._polite_wait()
                     response = self._get(url, timeout=self._timeout, follow_redirects=True)
-                    if getattr(response, "status_code", 200) == 404:
-                        self._remember_negative(kind, code)
+                    status_code = getattr(response, "status_code", 200)
+                    if status_code in {403, 404}:
+                        self._remember_negative(kind, code, status_code=status_code)
                         return False
                     response.raise_for_status()
                     content = response.content
@@ -177,15 +178,19 @@ class ImageCache:
         }
         photos = {code for code in photos if re.fullmatch(r"[A-Za-z0-9]+", code)}
         cached = sum(self.get("players", code) is not None for code in photos)
-        no_photo = sum(
-            self._is_negative("players", code)
-            for code in photos
-            if self.get("players", code) is None
-        )
+        no_photo = 0
+        upstream_denied = 0
+        for code in photos:
+            if self.get("players", code) is not None:
+                continue
+            status_code = self._negative_status("players", code)
+            no_photo += status_code == 404
+            upstream_denied += status_code == 403
         return {
             "cached": cached,
-            "missing": len(photos) - cached - no_photo,
+            "missing": len(photos) - cached - no_photo - upstream_denied,
             "no_photo": no_photo,
+            "upstream_denied": upstream_denied,
             "total": len(photos),
         }
 
@@ -211,14 +216,32 @@ class ImageCache:
         if not stamp:
             return False
         try:
-            return self._now() - datetime.fromisoformat(stamp) < self._negative_ttl
+            _, timestamp = self._negative_entry(stamp)
+            return self._now() - datetime.fromisoformat(timestamp) < self._negative_ttl
         except ValueError:
             return False
 
-    def _remember_negative(self, kind: str, code: str) -> None:
+    def _negative_status(self, kind: str, code: str) -> int | None:
+        stamp = self._negative().get(f"{kind}/{code}")
+        if not stamp or not self._is_negative(kind, code):
+            return None
+        try:
+            status, _ = self._negative_entry(stamp)
+            return status
+        except ValueError:
+            return None
+
+    @staticmethod
+    def _negative_entry(value: str) -> tuple[int, str]:
+        if "|" not in value:
+            return 404, value  # Existing records represented 404s only.
+        status, timestamp = value.split("|", 1)
+        return int(status), timestamp
+
+    def _remember_negative(self, kind: str, code: str, *, status_code: int = 404) -> None:
         with self._locks_guard:
             entries = self._negative()
-            entries[f"{kind}/{code}"] = self._now().isoformat()
+            entries[f"{kind}/{code}"] = f"{status_code}|{self._now().isoformat()}"
             self._write_json(entries)
 
     def _forget_negative(self, kind: str, code: str) -> None:

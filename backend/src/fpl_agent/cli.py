@@ -63,6 +63,7 @@ def main(
             print(f"cached: {counts['cached']}")
             print(f"missing: {counts['missing']}")
             print(f"without upstream image: {counts['no_photo']}")
+            print(f"upstream denied: {counts['upstream_denied']}")
             print(f"total: {counts['total']}")
             return 0
         result = cache.warm(snap)

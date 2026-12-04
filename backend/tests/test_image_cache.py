@@ -67,6 +67,23 @@ def test_404_is_negative_cached_and_retried_after_expiry(tmp_path):
     assert len(calls) == 2
 
 
+def test_access_denied_is_negative_cached_and_retried_after_expiry(tmp_path):
+    calls = []
+    cache = ImageCache(
+        tmp_path,
+        get=lambda *_a, **_kw: calls.append(1) or Reply(403),
+        delay=0,
+        backoff=0,
+        negative_ttl=timedelta(days=1),
+    )
+    cache.fetch("players", "789")
+    cache.fetch("players", "789")
+    assert len(calls) == 1
+    cache._now = lambda: datetime.now(UTC) + timedelta(days=2)
+    cache.fetch("players", "789")
+    assert len(calls) == 2
+
+
 def test_warm_reports_and_retains_known_missing_images(tmp_path):
     cache = ImageCache(tmp_path, get=lambda *_a, **_kw: Reply(404), delay=0)
     snap = snapshot([{"photo": "789.jpg", "team": 1}])
@@ -75,6 +92,31 @@ def test_warm_reports_and_retains_known_missing_images(tmp_path):
     assert first.without_upstream == 2
     assert second.without_upstream == 2
     assert second.already_present == 0
+
+
+def test_warm_remembers_access_denied_without_retrying_every_pass(tmp_path):
+    calls = []
+    cache = ImageCache(
+        tmp_path,
+        get=lambda *_a, **_kw: calls.append(1) or Reply(403),
+        delay=0,
+        backoff=0,
+    )
+    snap = snapshot([{"id": 1, "photo": "789.jpg", "team": 1}])
+
+    first = cache.warm(snap)
+    second = cache.warm(snap)
+
+    assert first.without_upstream == 2
+    assert second.without_upstream == 2
+    assert len(calls) == 2
+    assert cache.counts(snap) == {
+        "cached": 0,
+        "missing": 0,
+        "no_photo": 0,
+        "upstream_denied": 1,
+        "total": 1,
+    }
 
 
 def test_timeout_retries_and_same_asset_fetches_once(tmp_path):
@@ -132,11 +174,18 @@ def test_warm_prioritizes_requested_players(tmp_path):
 
 def test_counts_distinguishes_cached_missing_and_known_no_photo(tmp_path):
     cache = ImageCache(tmp_path, get=lambda *_a, **_kw: Reply(404), delay=0)
-    snap = snapshot([{"photo": "123.jpg"}, {"photo": "456.jpg"}])
+    snap = snapshot([{"photo": "123.jpg"}, {"photo": "456.jpg"}, {"photo": "789.jpg"}])
     ImageCache._atomic_write(tmp_path / "images/players/123.png", PNG_FIXTURE)
     cache._remember_negative("players", "456")
+    cache._remember_negative("players", "789", status_code=403)
 
-    assert cache.counts(snap) == {"cached": 1, "missing": 0, "no_photo": 1, "total": 2}
+    assert cache.counts(snap) == {
+        "cached": 1,
+        "missing": 0,
+        "no_photo": 1,
+        "upstream_denied": 1,
+        "total": 3,
+    }
 
 
 def test_warm_images_cli_uses_the_latest_snapshot(tmp_path, capsys):

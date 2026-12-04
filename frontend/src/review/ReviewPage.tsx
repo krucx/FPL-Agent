@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api } from "../api";
 import { ChipPanel } from "../chips/ChipPanel";
 import { ApproveScreen } from "./ApproveScreen";
-import { FixtureGrid } from "./FixtureGrid";
+import { FixturesSection } from "./FixturesSection";
 import { TeamComparison } from "./TeamComparison";
 import { PlanDiff, type EditBody } from "./PlanDiff";
 import type { Plan, Review } from "./types";
@@ -92,9 +92,7 @@ export function ReviewPage() {
       {playersSnapshotTime && <p className="muted">Prices as of {new Date(playersSnapshotTime).toLocaleString()}</p>}
       {error && <p role="alert">{error}</p>}
       <TeamComparison current={review.current_team} proposed={plan} players={players} />
-      <CollapsibleSection id="fixtures" title="Fixtures" defaultOpen={false}>
-        <FixtureGrid grid={review.fixture_grid} />
-      </CollapsibleSection>
+      <FixturesSection grid={review.fixture_grid} players={players} />
       <PlanDiff plan={plan} players={players} busy={busy} onEdit={edit} />
       {review.chips.warnings.length > 0 && <div role="alert" className="warnings"><ul>{review.chips.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul></div>}
       <CollapsibleSection id="chip-advice" title="Chip advice" defaultOpen={false}>

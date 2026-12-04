@@ -52,13 +52,14 @@
 .fixture-grid-wrap { max-width:100%; overflow-x:auto; }
 .fixture-grid-wrap:focus-visible { outline:3px solid var(--primary); outline-offset:3px; }
 .fixture-scroll-hint { display:none; margin:0; padding:.4rem .55rem; background:var(--accent); color:var(--foreground); font-size:.8rem; }
-.grid { border-collapse: collapse; width: 100%; min-width:460px; font-size: 0.85em; }
-.grid th, .grid td { border: 1px solid var(--border); padding: 4px 6px; text-align: center; }
+.fixture-grid-wrap table.grid { display:table; table-layout:fixed; width:100%; min-width:760px; border-collapse:collapse; font-size:.85em; }
+.fixture-grid-wrap .fixture-club-column { width:110px; }
+.fixture-grid-wrap table.grid th, .fixture-grid-wrap table.grid td { border:1px solid var(--border); padding:4px 6px; text-align:center; }
 .fx { display: table-cell; }
 .fx span { display: block; }
 .fx.double { background: color-mix(in srgb, var(--success) 16%, var(--surface)); }
 .fx.blank { background: color-mix(in srgb, var(--danger) 14%, var(--surface)); }
-.fixture-difficulty { display:flex; justify-content:center; gap:.25rem; align-items:center; }
+.fx .fixture-difficulty { display:flex; flex-wrap:nowrap; justify-content:center; gap:.25rem; align-items:center; width:max-content; max-width:none; margin-inline:auto; white-space:nowrap; }
 .fixture-difficulty b { display:inline-grid; place-items:center; width:1.35rem; height:1.35rem; border-radius:50%; background:var(--success); color:var(--primary-foreground); }
 .grid .difficulty-1 b { background:var(--success); color:var(--primary-foreground); }.grid .difficulty-2 b { background:color-mix(in srgb,var(--success) 65%,var(--surface)); color:var(--foreground); }.grid .difficulty-3 b { background:var(--muted); color:var(--surface); }.grid .difficulty-4 b { background:color-mix(in srgb,var(--danger) 65%,var(--surface)); color:var(--foreground); }.grid .difficulty-5 b { background:var(--danger); color:var(--primary-foreground); }
 .blank-label { font-weight:700; }
@@ -94,3 +95,11 @@ button.primary:disabled { opacity: 0.4; cursor: not-allowed; }
 @media (max-width:520px) { .review { padding-inline:12px; } .gw-header { align-items:flex-start; } .gw-steps button, .gw-steps a { gap:.35rem; padding:.5rem .35rem; font-size:.85rem; } .team-pitches { grid-template-columns:minmax(0,1fr); gap:.8rem; } .pitch { padding:6px; gap:4px; } .line { min-height:72px; gap:4px; } .card { font-size:.72rem; padding:4px; width:24%; } .player-title { flex-direction:column; align-items:center; gap:3px; } .player-title strong { display:block; width:100%; text-align:center; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; } .change-label { font-size:.58rem; } .bench { gap:4px; } .bench-comparison { grid-template-columns:minmax(0,1fr); } .plan-transfer { gap:.3rem; padding:.55rem; } .plan-player { align-items:flex-start; gap:.35rem; } .plan-player .player-avatar { width:2.2rem; height:2.2rem; } .plan-player-copy { font-size:.84rem; } .plan-player-copy > span { font-size:.75rem; } .plan-captains, .plan-stats { grid-template-columns:1fr; } .facts { grid-template-columns:1fr; gap:0; } .facts dd { margin-bottom:.45rem; } .approve-summary { grid-template-columns:1fr; } .fixture-scroll-hint { display:block; } }
 .edit { margin: 12px 0; }
 .edit label { display: block; margin: 6px 0; }
+@media (max-width:520px) { .plan-transfer { gap:.3rem; padding:.55rem; } .plan-player { align-items:flex-start; gap:.35rem; } .plan-player .player-avatar { width:2.2rem; height:2.2rem; } .plan-player-copy { font-size:.84rem; } .plan-player-copy > span { font-size:.75rem; } .plan-captains, .plan-stats { grid-template-columns:1fr; } .fixture-scroll-hint { display:block; } }
+.fixture-club { display:inline-flex; flex:0 0 auto; align-items:center; justify-content:center; gap:.3rem; white-space:nowrap; }
+.fx .fixture-club { display:inline-flex; }
+.fixture-club img { display:block; flex:0 0 22px; width:22px; height:22px; object-fit:contain; }
+.fixture-club span { line-height:1.25; }
+.fixture-badge-fallback { display:inline-grid; place-items:center; width:34px; height:34px; flex:0 0 34px; border:2px solid var(--fixture-club-accent); border-radius:50%; background:var(--surface); color:var(--foreground); font-size:.62rem; font-weight:750; letter-spacing:-.03em; }
+.fx .fixture-badge-fallback { display:inline-grid; }
+.fixture-scroll-hint[hidden] { display:none; }

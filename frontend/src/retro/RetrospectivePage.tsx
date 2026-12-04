@@ -4,6 +4,11 @@ import "./retro.css";
 
 type Review = { gameweek: number; actual_points: number; projected_points: number | null; projection_delta: number | null; bench_points: number; captain: { chosen: number | null; best: number | null; points_lost: number | null }; hit: { cost: number; gain: number | null }; chip: { name: string; points: number | null; team_points: number; vs_projection: number | null } | null; decision_comparison?: { captain: { changed: boolean } | null; transfers: { changed: boolean } }; swipe_summary?: Record<string, number>; players?: { player_id: number; name: string; position: number | null; projected_points: number; actual_points: number; delta: number }[]; narrative: { went_well: string[]; went_wrong: string[]; improve: string[]; source: string } };
 type Lesson = { id: string; scope: string; target: number; factor: number; evidence_gws: number; expires_gw: number; enabled: boolean; note: string };
+const positionNames: Record<number, string> = { 1: "GK", 2: "DEF", 3: "MID", 4: "FWD" };
+
+function lessonTargetName(lesson: Lesson) {
+  return lesson.scope === "position" ? positionNames[lesson.target] ?? `Position ${lesson.target}` : `${lesson.scope} ${lesson.target}`;
+}
 
 export function RetrospectivePage() {
   const [reviews, setReviews] = useState<Review[]>([]);
@@ -58,7 +63,7 @@ export function RetrospectivePage() {
     </div>
     <section className="lessons-section" aria-labelledby="lessons-title"><div className="section-heading"><div><p className="eyebrow">LEARNING</p><h2 id="lessons-title">Lessons</h2></div></div>
       {lessons.length === 0 ? <p className="retro-empty panel">No Lessons have enough evidence yet.</p> : <div className="lesson-list">{lessons.map((x) => <article className="lesson-card panel" key={x.id}>
-        <div className="lesson-copy"><h3>{x.scope} {x.target} <span>{(x.factor * 100).toFixed(0)}% adjustment</span></h3><p>{x.note}</p><ul><li>{x.evidence_gws} Gameweeks of evidence</li><li>Expires after Gameweek {x.expires_gw}</li></ul></div>
+        <div className="lesson-copy"><h3>{lessonTargetName(x)} <span>{(x.factor * 100).toFixed(0)}% adjustment</span></h3><p>{x.note}</p><ul><li>{x.evidence_gws} Gameweeks of evidence</li><li>Expires after Gameweek {x.expires_gw}</li></ul></div>
         <label className="lesson-toggle"><span>{x.enabled ? "On" : "Off"}</span><input type="checkbox" role="switch" aria-label="Apply Lesson" checked={x.enabled} onChange={() => void toggle(x)} /><span className="switch-track" aria-hidden="true"><span /></span></label>
       </article>)}</div>}
     </section>

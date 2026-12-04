@@ -41,10 +41,10 @@ export function RunHistory() {
           <thead><tr><th scope="col">Gameweek</th><th scope="col">Started</th><th scope="col">Status</th><th scope="col">Outcome</th><th scope="col">Trace</th></tr></thead>
           <tbody>{runs.map((run) => <tr key={run.run_id}>
             <th scope="row">{run.gameweek ? `Gameweek ${run.gameweek}` : "Gameweek pending"}</th>
-            <td><time dateTime={run.started_at}>{new Date(run.started_at).toLocaleString()}</time></td>
-            <td><span className={`run-status run-status-${run.status}`}><span aria-hidden="true" className="status-dot" />{readableStatus(run.status)}</span></td>
-            <td>{typeof run.outcome?.actual_points === "number" ? <strong>{run.outcome.actual_points} points</strong> : run.plan ? `${run.plan.transfers?.length ?? 0} proposed transfer${run.plan.transfers?.length === 1 ? "" : "s"}` : "Outcome pending"}</td>
-            <td>{run.trace_url ? <a className="trace-link" href={run.trace_url} target="_blank" rel="noreferrer">Open trace<span className="sr-only"> for {run.gameweek ? `Gameweek ${run.gameweek}` : run.run_id}</span><span aria-hidden="true"> ↗</span></a> : <span className="muted-value">—</span>}</td>
+            <td data-label="Started"><time dateTime={run.started_at}>{new Date(run.started_at).toLocaleString()}</time></td>
+            <td data-label="Status"><span className={`run-status run-status-${run.status}`}><span aria-hidden="true" className="status-dot" />{readableStatus(run.status)}</span></td>
+            <td data-label="Outcome">{typeof run.outcome?.actual_points === "number" ? <strong>{run.outcome.actual_points} points</strong> : run.plan ? `${run.plan.transfers?.length ?? 0} proposed transfer${run.plan.transfers?.length === 1 ? "" : "s"}` : "Outcome pending"}</td>
+            <td data-label="Trace">{run.trace_url ? <a className="trace-link" href={run.trace_url} target="_blank" rel="noreferrer">Open trace<span className="sr-only"> for {run.gameweek ? `Gameweek ${run.gameweek}` : run.run_id}</span><span aria-hidden="true"> ↗</span></a> : <span className="muted-value">—</span>}</td>
           </tr>)}</tbody>
         </table>
       </div> : null}

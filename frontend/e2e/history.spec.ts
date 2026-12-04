@@ -15,10 +15,10 @@ test.beforeEach(async ({ page }) => {
     plan: { captain: 9 }, outcome: { actual_points: 60 }, trace_url: "http://localhost:3000/trace/run-a",
   }] }));
   await page.route("**/api/retrospectives", (route) => route.fulfill({ json: { retrospectives: reviews, lessons: [{
-    id: "lesson-a", scope: "position", target: 3, factor: -0.1, evidence_gws: 3, expires_gw: 18, enabled: true, note: "Defenders underperformed across three Gameweeks.",
+    id: "lesson-a", scope: "position", target: 3, factor: -0.1, evidence_gws: 3, expires_gw: 18, enabled: true, note: "Midfielders underperformed across three Gameweeks.",
   }], auto_error: null } }));
   await page.route("**/api/lessons/lesson-a", (route) => route.fulfill({ json: {
-    id: "lesson-a", scope: "position", target: 3, factor: -0.1, evidence_gws: 3, expires_gw: 18, enabled: false, note: "Defenders underperformed across three Gameweeks.",
+    id: "lesson-a", scope: "position", target: 3, factor: -0.1, evidence_gws: 3, expires_gw: 18, enabled: false, note: "Midfielders underperformed across three Gameweeks.",
   } }));
 });
 
@@ -47,6 +47,11 @@ test("captures History at desktop and phone sizes in both themes", async ({ page
       for (const width of [1280, 390] as const) {
         await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
         await page.goto(`/${view}`);
+        if (width === 390) {
+          const dimensions = await page.evaluate(() => ({ scroll: document.scrollingElement?.scrollWidth, html: document.documentElement.scrollWidth, body: document.body.scrollWidth }));
+          const pageWidth = Math.max(dimensions.scroll ?? 0, dimensions.html, dimensions.body);
+          expect(pageWidth).toBeLessThanOrEqual(width);
+        }
         await page.getByRole("combobox", { name: "Theme" }).selectOption(theme);
         await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
         await page.screenshot({ path: `../docs/screenshots/ui/u6/${view}-${theme}-${width}.png`, fullPage: true });

@@ -80,6 +80,10 @@ _Avoid_: Penalty, cost
 A once-per-window special play FPL offers (Wildcard, Free Hit, Bench Boost, Triple Captain, or any the season adds).
 _Avoid_: Booster, power-up
 
+**Chip schedule**:
+The agent's provisional advice on which Gameweek to play each remaining Chip inside its window, recomputed every Run. Advice only: playing a Chip still needs its own confirmation. A closing window is flagged "use it or lose it".
+_Avoid_: Chip plan, chip roadmap
+
 ### Interface
 
 **Settings**:

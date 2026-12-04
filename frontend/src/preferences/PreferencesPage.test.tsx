@@ -73,6 +73,7 @@ test("formation preview lists compact labelled formations and explains newly exc
 
 test("retries failed Settings subsection loads", async () => {
   let failed = false;
+  let settingsCalls = 0;
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     const method = init?.method ?? "GET";
     if (url.endsWith("/api/preferences") && method === "GET" && !failed) { failed = true; return Response.json({ detail: "temporarily unavailable" }, { status: 503 }); }
@@ -93,8 +94,11 @@ test("retries failed Agent and app subsection loads", async () => {
     if (url.endsWith("/api/preferences")) return Response.json({ preferences: initial, presets });
     if (url.endsWith("/api/preferences/options")) return Response.json(options);
     if (url.endsWith("/api/players")) return Response.json({ players: [] });
-    if (url.endsWith("/api/settings") && !failed) { failed = true; return Response.json({ detail: "temporarily unavailable" }, { status: 503 }); }
-    if (url.endsWith("/api/settings")) return Response.json(settings);
+    if (url.endsWith("/api/settings")) {
+      settingsCalls += 1;
+      if (settingsCalls === 2 && !failed) { failed = true; return Response.json({ detail: "temporarily unavailable" }, { status: 503 }); }
+      return Response.json(settings);
+    }
     return Response.json({ detail: "not found" }, { status: 404 });
   }));
   renderSettings("/settings/reminders");

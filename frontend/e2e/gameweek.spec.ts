@@ -3,11 +3,21 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { expectNoSeriousA11yIssues } from "./accessibility";
 
 test("This Gameweek has keyboard steps, accessible contrast, and no phone page overflow", async ({ page }) => {
-  await page.route("**/assets/clubs/*.png", (route) => route.fulfill({ status: 200, contentType: "image/png", body: readFileSync("../backend/tests/fixtures/tiny.png") }));
+  await page.route("**/assets/clubs/test-*.svg", (route) => {
+    const filename = new URL(route.request().url()).pathname.split("/").pop()?.replace("test-", "") ?? "";
+    try {
+      route.fulfill({ status: 200, contentType: "image/svg+xml", body: readFileSync(`e2e/fixtures/clubs/${filename}`, "utf8") });
+    } catch {
+      route.abort();
+    }
+  });
   await page.route("**/api/players", async (route) => {
     const response = await route.fetch();
-    const body = await response.json() as { players: { badge_url: string | null }[] };
-    await route.fulfill({ response, json: { ...body, players: body.players.map((player) => ({ ...player, badge_url: player.badge_url ?? "/assets/clubs/1.png" })) } });
+    const body = await response.json() as { players: { club_code: string; badge_url: string | null }[] };
+    await route.fulfill({ response, json: { ...body, players: body.players.map((player) => ({
+      ...player,
+      badge_url: player.club_code === "C02" ? "" : ["C01", "C03", "C05", "C07"].includes(player.club_code) ? `/assets/clubs/test-${player.club_code}.svg` : null,
+    })) } });
   });
   await page.route("**/api/runs/latest", (route) => route.fulfill({ json: {
     run_id: "earlier-plan", status: "done", started_at: "2026-12-04T12:00:00Z", gameweek: 14,
@@ -38,6 +48,17 @@ test("This Gameweek has keyboard steps, accessible contrast, and no phone page o
       const fixtures = page.getByRole("region", { name: "Fixture difficulty" });
       await expect(fixtures.locator("img").first()).toHaveAttribute("src", /^\/assets\/clubs\//);
       await expect.poll(() => fixtures.locator("img").first().evaluate((image) => (image as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+      await expect(fixtures.locator(".fixture-badge-fallback").first()).toBeVisible();
+      const positions = await fixtures.evaluate((element) => {
+        const headers = Array.from(element.querySelectorAll("thead th"));
+        const firstRow = element.querySelector("tbody tr");
+        return {
+          headerXs: headers.map((header) => header.getBoundingClientRect().left),
+          cellXs: Array.from(firstRow?.children ?? []).map((cell) => cell.getBoundingClientRect().left),
+        };
+      });
+      expect(positions.cellXs).toHaveLength(positions.headerXs.length);
+      positions.headerXs.forEach((x, index) => expect(Math.abs(x - positions.cellXs[index]!)).toBeLessThanOrEqual(1));
       if (width === 390) {
         const sizes = await page.evaluate(() => ({ client: document.documentElement.clientWidth, scroll: document.documentElement.scrollWidth }));
         expect(sizes.scroll).toBeLessThanOrEqual(sizes.client);
@@ -46,6 +67,8 @@ test("This Gameweek has keyboard steps, accessible contrast, and no phone page o
         await page.keyboard.press("ArrowRight");
         expect(await fixtures.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0);
         await fixtures.evaluate((element) => { element.scrollLeft = 0; });
+      } else {
+        await expect(page.locator("#fixture-grid-scroll-hint")).toBeHidden();
       }
       await expectNoSeriousA11yIssues(page);
       mkdirSync("../docs/screenshots/ui/polish-p6", { recursive: true });

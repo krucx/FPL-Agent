@@ -36,12 +36,13 @@ test("fixture section is collapsed by default and shows cached badges for clubs 
   expect(table.textContent).toContain("2");
 });
 
-test("missing cached badge falls back to short names without reserving image layout", async () => {
+test("missing or blank cached badges show the club short name in an accent circle", async () => {
   const user = userEvent.setup();
-  render(<FixturesSection grid={grid} players={[player("ARS", null)]} />);
+  render(<FixturesSection grid={grid} players={[player("ARS", "")]} />);
   await user.click(screen.getByRole("button", { name: /^Fixtures/ }));
   const table = screen.getByRole("table", { name: "Fixture difficulty" });
   expect(within(table).getAllByText("ARS")).toHaveLength(2);
-  expect(table.textContent).toContain("AVL (H)");
+  expect(within(table).getByText("AVL")).toBeTruthy();
+  expect(table.querySelectorAll(".fixture-badge-fallback")).toHaveLength(3);
   expect(table.querySelectorAll("img")).toHaveLength(0);
 });

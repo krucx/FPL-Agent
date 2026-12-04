@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 44" role="img" aria-label="C04 club badge">
+  <path d="M20 2 37 8v13c0 10-6 17-17 21C9 38 3 31 3 21V8z" fill="#CC0000" stroke="#ffffff" stroke-width="2"/>
+  <path d="M20 6 33 10v11c0 7-4 13-13 17-9-4-13-10-13-17V10z" fill="none" stroke="#FFFFFF" stroke-width="1.5"/>
+  <text x="20" y="25" text-anchor="middle" font-family="Arial,sans-serif" font-size="8" font-weight="700" fill="#FFFFFF">C04</text>
+</svg>

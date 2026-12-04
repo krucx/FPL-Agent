@@ -67,6 +67,12 @@ test("compact team cards fit all formations at phone and desktop widths in both 
         })));
         expect(names.length).toBeGreaterThan(0);
         expect(names.filter((name) => name.scrollWidth > name.clientWidth)).toEqual([]);
+        const avatarText = await pitch.locator(".line .player-avatar > span[aria-hidden='true']").evaluateAll((elements) => elements.map((element) => {
+          const avatar = element.parentElement!.getBoundingClientRect();
+          const name = element.closest(".player-title")!.querySelector("strong")!.getBoundingClientRect();
+          return { text: element.textContent, clientWidth: element.clientWidth, scrollWidth: element.scrollWidth, bottom: avatar.bottom, nameTop: name.top };
+        }));
+        expect(avatarText.every((item) => item.text?.length === 1 && item.scrollWidth <= item.clientWidth && item.bottom <= item.nameTop)).toBe(true);
       }
       const fiveAcross = current.locator(".line").nth(1).locator(":scope > li .player-avatar.small");
       const avatarBoxes = await fiveAcross.evaluateAll((elements) => elements.map((element) => {

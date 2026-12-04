@@ -18,7 +18,7 @@ function Card({ p, captain, vice, players, benchOrder, change }: { p: Player; ca
     <li className={`card${flag ? " flagged" : ""}${change?.length ? " changed" : ""}`} data-testid={`player-${p.id}`} style={{ "--club-accent": (clubAccents as Record<string, string>)[p.club] ?? "var(--border)" } as React.CSSProperties}>
       {benchOrder && <span className="bench-order">{benchOrder}</span>}
       <details className="card-details">
-        <summary className="player-title"><Avatar player={visual} size="small" /><strong>{visual.web_name}</strong></summary>
+        <summary className="player-title"><Avatar player={visual} size="small" initialsCount={1} /><strong>{visual.web_name}</strong></summary>
         <span className="card-extra">
           <span>{visual.full_name} · {p.club} · {money(p.price)}</span>
           {flag && <span className="flag" title={p.news}>{flag}{p.news ? ` · ${p.news}` : ""}</span>}

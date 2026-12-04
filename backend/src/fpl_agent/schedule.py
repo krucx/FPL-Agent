@@ -99,11 +99,19 @@ class Scheduler:
             or not 1 <= lead_hours <= 168
         ):
             raise ValueError("scheduler.json main_lead_hours must be between 1 and 168")
+        reminder_minutes = config.get("reminder_minutes", 120)
+        if (
+            isinstance(reminder_minutes, bool)
+            or not isinstance(reminder_minutes, int)
+            or not 30 <= reminder_minutes <= 1440
+        ):
+            raise ValueError("scheduler.json reminder_minutes must be between 30 and 1440")
         if fetch_attempts < 1 or retry_delay_s < 0:
             raise ValueError(
                 "scheduler fetch attempts must be positive and retry delay non-negative"
             )
         self._main_lead = timedelta(hours=lead_hours)
+        self.reminder_minutes = reminder_minutes
         self._fetch_snapshot = fetch_snapshot
         self._start_run = start_run
         self._start_recheck = start_recheck or (lambda _rules: self._start_run())
@@ -224,7 +232,7 @@ class Scheduler:
                 gw["rechecked"] = True
         if (
             now < deadline
-            and now >= deadline - timedelta(hours=2)
+            and now >= deadline - timedelta(minutes=self.reminder_minutes)
             and gw.get("plan_notified")
             and not gw.get("reminded")
         ):

@@ -90,11 +90,38 @@ jobs:
       - uses: actions/checkout@v4
       - run: ./infra/test.sh
 
+  compose:
+    name: compose
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate Compose and build images
+        run: |
+          cp .env.example .env
+          cat > infra/langfuse/.env <<'EOF'
+          DATABASE_URL=postgresql://postgres:compose-test-only@postgres:5432/postgres
+          POSTGRES_PASSWORD=compose-test-only
+          SALT=compose-test-only
+          ENCRYPTION_KEY=compose-test-only
+          NEXTAUTH_SECRET=compose-test-only
+          CLICKHOUSE_PASSWORD=compose-test-only
+          REDIS_AUTH=compose-test-only
+          MINIO_ROOT_PASSWORD=compose-test-only
+          LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY=compose-test-only
+          LANGFUSE_S3_MEDIA_UPLOAD_SECRET_ACCESS_KEY=compose-test-only
+          LANGFUSE_S3_BATCH_EXPORT_SECRET_ACCESS_KEY=compose-test-only
+          EOF
+          docker compose -f compose.yaml config --quiet
+          docker compose -f compose.yaml build backend frontend
+          if docker image inspect fpl-agent-backend --format '{{json .Config.Env}}' | grep -E 'FPL_CREDENTIAL_FILE|LANGFUSE_SECRET_KEY'; then exit 1; fi
+          if docker history --no-trunc fpl-agent-backend | grep -E 'sk-lf-local|pk-lf-local|FPL_CREDENTIAL_FILE'; then exit 1; fi
+
   # The single check to require in branch protection.
   ci:
     name: ci
     if: always()
-    needs: [backend, evals, frontend, infra]
+    needs: [backend, evals, frontend, infra, compose]
     runs-on: ubuntu-latest
     steps:
       - run: |

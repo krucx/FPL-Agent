@@ -22,8 +22,8 @@ def never_read_real_keychain(monkeypatch):
         def set(self, _token):
             raise AssertionError("tests must not persist FPL credentials")
 
-    monkeypatch.setattr(app_module, "KeychainTokenStore", EmptyTokenStore)
-    monkeypatch.setattr(workflow_service, "KeychainTokenStore", EmptyTokenStore)
+    monkeypatch.setattr(app_module, "default_token_store", EmptyTokenStore)
+    monkeypatch.setattr(workflow_service, "default_token_store", EmptyTokenStore)
 
     class FakeImage:
         status_code = 200

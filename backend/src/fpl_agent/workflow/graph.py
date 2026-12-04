@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import operator
+import os
 import sqlite3
 import threading
 import time
@@ -24,7 +25,7 @@ from typing import Annotated, Any, TypedDict
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
-from opentelemetry import trace
+from opentelemetry import metrics, trace
 from opentelemetry.trace import Tracer
 
 from fpl_agent.chips import ChipRules, load_used_chips
@@ -194,6 +195,14 @@ class RecommendationWorkflow:
             span.set_attribute("run.llm_calls", result.llm_calls)
             if result.elapsed_s is not None:
                 span.set_attribute("run.duration_s", result.elapsed_s)
+                if os.getenv("FPL_METRICS_ENABLED") == "1":
+                    meter = metrics.get_meter("fpl_agent.runs")
+                    meter.create_histogram("fpl_run_duration_seconds").record(result.elapsed_s)
+                    meter.create_counter("fpl_run_total").add(1, {"status": result.status})
+                    meter.create_counter("fpl_run_llm_calls_total").add(result.llm_calls)
+                    meter.create_counter("fpl_grounding_failures_total").add(
+                        int((result.metrics or {}).get("grounding_rejections", 0))
+                    )
             self.store.save_run(result)
             return result
 
@@ -728,9 +737,14 @@ def _guarded(
             span.set_attribute("run.id", state.get("run_id", ""))
             if progress:
                 progress(stage, state, "running")
+            stage_started = time.monotonic()
             try:
                 result = fn(state)
                 span.set_attribute("node.status", "ok")
+                if os.getenv("FPL_METRICS_ENABLED") == "1":
+                    metrics.get_meter("fpl_agent.workflow").create_histogram(
+                        "fpl_workflow_stage_duration_seconds"
+                    ).record(time.monotonic() - stage_started, {"stage": stage})
                 if progress:
                     progress(stage, state, "complete")
                 return result
@@ -743,6 +757,13 @@ def _guarded(
             span.set_attribute("node.failure", failure_type)
             if progress:
                 progress(stage, state, "failed")
+            if os.getenv("FPL_METRICS_ENABLED") == "1":
+                metrics.get_meter("fpl_agent.workflow").create_histogram(
+                    "fpl_workflow_stage_duration_seconds"
+                ).record(time.monotonic() - stage_started, {"stage": stage})
+                metrics.get_meter("fpl_agent.workflow").create_counter(
+                    "fpl_workflow_stage_failures_total"
+                ).add(1, {"stage": stage})
             return {"failure": failure_state(stage, message)}
 
     return node

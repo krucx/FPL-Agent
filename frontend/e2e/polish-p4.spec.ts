@@ -108,6 +108,7 @@ test("keeps each position in one row and captures a positive one-transfer compar
       await page.getByRole("combobox", { name: "Theme" }).selectOption(theme);
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       for (const pitch of [current, proposed]) {
+        if (width === 390) await page.getByRole("button", { name: pitch === current ? "Current" : "Proposed", exact: true }).click();
         expect(await pitch.locator(".line").nth(1).locator(":scope > li").count()).toBe(5);
         const pitchBounds = await pitch.locator(".pitch").boundingBox();
         expect(pitchBounds).not.toBeNull();
@@ -123,6 +124,7 @@ test("keeps each position in one row and captures a positive one-transfer compar
           expect(boxes.every((box) => box.left >= pitchBounds!.x && box.right <= pitchBounds!.x + pitchBounds!.width)).toBe(true);
         }
       }
+      if (width === 390) await page.getByRole("button", { name: "Proposed", exact: true }).click();
       if (width === 390) {
         const sizes = await page.evaluate(() => ({ client: document.documentElement.clientWidth, scroll: Math.max(document.body.scrollWidth, document.documentElement.scrollWidth) }));
         expect(sizes.scroll).toBeLessThanOrEqual(sizes.client);
@@ -147,9 +149,9 @@ test("captures drag hints and aligned responsive pitches in both themes", async 
       const current = page.getByRole("region", { name: "Current team" });
       const currentSide = current.locator("xpath=..");
       const proposedSide = proposed.locator("xpath=..");
-      const currentSideBox = await currentSide.boundingBox();
-      const proposedSideBox = await proposedSide.boundingBox();
       if (width >= 768) {
+        const currentSideBox = await currentSide.boundingBox();
+        const proposedSideBox = await proposedSide.boundingBox();
         expect(Math.abs(currentSideBox!.y - proposedSideBox!.y)).toBeLessThan(1);
         expect(currentSideBox!.x).toBeLessThan(proposedSideBox!.x);
         const currentRows = current.locator(".pitch-row");
@@ -163,9 +165,16 @@ test("captures drag hints and aligned responsive pitches in both themes", async 
         const proposedBench = await proposed.locator(".bench").boundingBox();
         expect(Math.abs(currentBench!.y - proposedBench!.y)).toBeLessThan(1);
       } else {
-        expect(proposedSideBox!.y).toBeGreaterThan(currentSideBox!.y);
+        await expect(proposed).toBeVisible();
+        await expect(current).toBeHidden();
+        await page.getByRole("button", { name: "Current", exact: true }).click();
+        await expect(current).toBeVisible();
+        await expect(current.getByText("Out", { exact: true }).first()).toBeVisible();
+        await page.getByRole("button", { name: "Proposed", exact: true }).click();
       }
+      if (width === 390) await page.getByRole("button", { name: "Current", exact: true }).click();
       await expect(page.getByRole("heading", { name: "Current" })).toHaveAttribute("title", /Drag players to swap/);
+      if (width === 390) await page.getByRole("button", { name: "Proposed", exact: true }).click();
       await expect(page.getByRole("heading", { name: "Proposed", exact: true })).toHaveAttribute("title", /Drag players to swap/);
       await expect(page.locator("#pitch-edit-guidance")).toHaveClass(/sr-only/);
       await expect(proposed.locator(".drag-status")).toContainText("Drag or tap a player to swap");
@@ -295,7 +304,7 @@ test("touch pickup then touch target uses the same manual edit action", async ({
   await touchPage.route("**/api/review", (route) => route.fulfill({ json: screenshotReview }));
   let editBody: unknown;
   await touchPage.route("**/api/plans/plan1/edit", async (route) => { editBody = route.request().postDataJSON(); await route.fulfill({ json: { ...screenshotReview.plan, edited_by_owner: true } }); });
-  await touchPage.goto("http://127.0.0.1:8765/");
+  await touchPage.goto(`http://127.0.0.1:${process.env.FPL_E2E_PORT ?? "8765"}/`);
   const proposed = touchPage.getByRole("region", { name: "Proposed team" });
   await proposed.locator('[data-testid="player-107"]').tap();
   await proposed.locator('[data-testid="player-113"]').tap();

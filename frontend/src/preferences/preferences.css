@@ -51,7 +51,7 @@
 .formation-tile.excluded { border-style: dashed; background: var(--background); color: var(--muted); }
 .formation-tile.excluded .pitch-players i { border-color: var(--muted); background: var(--background); }
 .formation-tile:focus-visible { outline: 3px solid var(--primary); outline-offset: 2px; }
-.formation-reason { position: absolute; z-index: 5; left: 50%; bottom: calc(100% + .35rem); transform: translateX(-50%); width: max-content; max-width: min(16rem, calc(100vw - 3rem)); padding: .45rem .6rem; border: 1px solid var(--border); border-radius: .45rem; background: var(--foreground); color: var(--background); box-shadow: 0 .3rem 1rem color-mix(in srgb, var(--foreground) 20%, transparent); font-size: .75rem; text-align: center; visibility: hidden; opacity: 0; pointer-events: none; }
+.formation-reason { position: absolute; z-index: 5; left: 0; bottom: calc(100% + .35rem); width: max-content; max-width: min(16rem, calc(100% - 1.2rem)); padding: .45rem .6rem; border: 1px solid var(--border); border-radius: .45rem; background: var(--foreground); color: var(--background); box-shadow: 0 .3rem 1rem color-mix(in srgb, var(--foreground) 20%, transparent); font-size: .75rem; text-align: center; visibility: hidden; opacity: 0; pointer-events: none; }
 .formation-tile.excluded:hover .formation-reason, .formation-tile.excluded:focus .formation-reason, .formation-tile.excluded:focus-within .formation-reason { visibility: visible; opacity: 1; }
 .formation-summary { margin: 0; color: var(--success); font-weight: 600; }
 .bet-list { list-style: none; padding: 0; margin: 0; display: grid; gap: .5rem; }
@@ -88,6 +88,9 @@
   .bet-controls { margin-left: auto; }
   .until-field { flex: 1 1 auto; }
   .remove-button { margin-left: auto; }
+}
+@media (max-width: 900px) {
+  .position-bounds { grid-template-columns: minmax(0, 1fr); }
 }
 .run-panel { margin:1rem 0; padding:1rem; border:1px solid var(--border); border-radius:var(--radius); background:var(--surface); }
 .run-panel .run-head { display:flex; justify-content:space-between; align-items:center; gap:1rem; }

@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Callable
+from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -16,6 +17,7 @@ from typing import Any
 
 from fpl_agent.applier import ApplyOutcome, PlanApplier
 from fpl_agent.chips import ChipReport, UsedChip, advise, load_used_chips, may_auto_apply
+from fpl_agent.fpl_client import FplResponse
 from fpl_agent.llm.grounding import check_grounding
 from fpl_agent.plan import (
     LocksClashError,
@@ -105,6 +107,7 @@ class ReviewService:
         fallbacks: list[str] | Callable[[], list[str]] | None = None,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
         fetch_snapshot: Callable[[], Snapshot] | None = None,
+        latest_run_id: Callable[[], str | None] = lambda: None,
     ) -> None:
         self._dir = Path(data_dir)
         self._rules = rules
@@ -118,12 +121,26 @@ class ReviewService:
         self._fallbacks = fallbacks if callable(fallbacks) else lambda: static
         self._now = now
         self._fetch_snapshot = fetch_snapshot
+        self._latest_run_id = latest_run_id
         self._records: dict[str, _Record] = {}
         self._approved: set[tuple[str, str | None]] = set()
+        self._state_path = self._dir / "review-state.json"
+        self._cached_review: dict[str, Any] | None = None
+        self._state_run_id: str | None = None
+        self._load_state()
 
     # ---- open -----------------------------------------------------------------------------
 
     def review(self) -> dict[str, Any]:
+        current_run_id = self._latest_run_id()
+        if self._cached_review is not None and current_run_id != self._state_run_id:
+            self.invalidate()
+        self._state_run_id = current_run_id
+        if self._cached_review is not None:
+            cached = deepcopy(self._cached_review)
+            cached["dry_run"] = self._dry_run
+            cached["transfers_write_verified"] = self._transfers_write_verified
+            return cached
         snap = self._latest()
         team, cap, vice, used_chips = self._team_data()
         rules = self._rules()
@@ -151,7 +168,7 @@ class ReviewService:
         roles = {i: "xi" for i in plan.starting_xi} | {i: "bench" for i in plan.bench}
         for candidate in candidates:
             candidate["squad_role"] = roles.get(candidate["id"], "outside")
-        return {
+        result = {
             "gameweek": snap.gameweek,
             "deadline": snap.rules.next_deadline.isoformat() if snap.rules.next_deadline else None,
             "current_team": current_team_view(sq, team, cap, vice),
@@ -162,6 +179,32 @@ class ReviewService:
             "dry_run": self._dry_run,
             "transfers_write_verified": self._transfers_write_verified,
         }
+        self._cached_review = result
+        self._save_state()
+        return deepcopy(result)
+
+    def revalidate(self) -> dict[str, Any]:
+        """Check the persisted Plan against the latest Snapshot without replacing owner edits."""
+        current_run_id = self._latest_run_id()
+        if self._cached_review is not None and current_run_id != self._state_run_id:
+            self.invalidate()
+        if self._cached_review is None:
+            self.review()
+        assert self._cached_review is not None
+        plan_id = self._cached_review["plan"]["id"]
+        rec = self._record(plan_id)
+        latest = self._latest()
+        reasons = self._check_reasons(rec, latest, self._team_data()[0])
+        if latest != rec.snap:
+            reasons.insert(0, "The Snapshot has changed since this Plan was prepared.")
+        return {"stale": bool(reasons), "reasons": reasons}
+
+    def invalidate(self) -> None:
+        """Discard the active review when a new Run supersedes its Plan."""
+        self._records.clear()
+        self._cached_review = None
+        self._state_run_id = self._latest_run_id()
+        self._state_path.unlink(missing_ok=True)
 
     # ---- check, edit, approve -------------------------------------------------------------
 
@@ -657,6 +700,7 @@ class ReviewService:
         checklist = build_checklist(view)
         if result is not None:
             checklist["apply"] = {"success": result.success, "message": result.message}
+        self.invalidate()
         return {
             "approved": True,
             "plan_id": plan_id,
@@ -756,7 +800,44 @@ class ReviewService:
             for pid in sorted((after_squad - before_squad) & rec.rules.bans):
                 source = (rec.ban_sources or {}).get(pid, f"Ban for {sq.players[pid]['web_name']}")
                 view["warnings"].append(f"This edit overrides {source}.")
+        if store:
+            if self._cached_review is not None:
+                self._cached_review["plan"] = view
+            self._save_state()
         return view
+
+    def _load_state(self) -> None:
+        try:
+            doc = json.loads(self._state_path.read_text())
+            rec = _record_from_doc(doc["record"])
+            self._records[_plan_id(rec.plan)] = rec
+            self._cached_review = doc.get("review")
+            self._state_run_id = doc.get("run_id")
+        except (FileNotFoundError, KeyError, TypeError, ValueError):
+            self._cached_review = None
+
+    def _save_state(self) -> None:
+        if not self._records:
+            return
+        plan_id = (
+            self._cached_review["plan"]["id"]
+            if self._cached_review
+            else next(reversed(self._records))
+        )
+        rec = self._records.get(plan_id) or next(reversed(self._records.values()))
+        self._dir.mkdir(parents=True, exist_ok=True)
+        tmp = self._state_path.with_suffix(".tmp")
+        self._state_run_id = self._latest_run_id()
+        tmp.write_text(
+            json.dumps(
+                {
+                    "record": _record_doc(rec),
+                    "review": self._cached_review,
+                    "run_id": self._state_run_id,
+                }
+            )
+        )
+        tmp.replace(self._state_path)
 
     @staticmethod
     def _signature(snap: Snapshot, plan: Plan, team: Team) -> dict[int, tuple[str, int]]:
@@ -826,6 +907,105 @@ def plan_id_from_doc(plan: dict[str, Any]) -> str:
     """Stable identifier used by the review and approval log for the complete Plan content."""
     key = json.dumps(plan, sort_keys=True)
     return hashlib.sha256(key.encode()).hexdigest()[:12]
+
+
+def _record_doc(rec: _Record) -> dict[str, Any]:
+    return {
+        "plan": asdict(rec.plan),
+        "rules": {
+            **asdict(rec.rules),
+            "locks": sorted(rec.rules.locks),
+            "bans": sorted(rec.rules.bans),
+            "accepted": sorted(rec.rules.accepted),
+            "start_preferences": sorted(rec.rules.start_preferences),
+            "formation": {str(k): list(v) for k, v in rec.rules.formation.items()},
+        },
+        "snap": {
+            "gameweek": rec.snap.gameweek,
+            "taken_at": rec.snap.taken_at.isoformat(),
+            "responses": {
+                path: {"fetched_at": response.fetched_at.isoformat(), "body": response.body}
+                for path, response in rec.snap.responses.items()
+            },
+        },
+        "team": {
+            "players": [asdict(p) for p in rec.team.players],
+            "bank": rec.team.bank,
+            "free_transfers": rec.team.free_transfers,
+        },
+        "captain_override": rec.captain_override,
+        "signature": {str(k): list(v) for k, v in rec.signature.items()},
+        "chip": rec.chip,
+        "chip_warnings": list(rec.chip_warnings),
+        "vice_override": rec.vice_override,
+        "original_plan": asdict(rec.original_plan) if rec.original_plan else None,
+        "undo_plan": asdict(rec.undo_plan) if rec.undo_plan else None,
+        "edited": rec.edited,
+        "lock_sources": rec.lock_sources,
+        "ban_sources": rec.ban_sources,
+        "bench_boost_scored": rec.bench_boost_scored,
+        "undo_bench_boost_scored": rec.undo_bench_boost_scored,
+    }
+
+
+def _record_from_doc(doc: dict[str, Any]) -> _Record:
+    def plan_from(raw: dict[str, Any] | None) -> Plan | None:
+        if raw is None:
+            return None
+        return Plan(
+            **{
+                **raw,
+                "transfers": tuple(Transfer(**transfer) for transfer in raw["transfers"]),
+                "starting_xi": tuple(raw["starting_xi"]),
+                "bench": tuple(raw["bench"]),
+                "warnings": tuple(raw["warnings"]),
+                "names": {int(k): v for k, v in raw["names"].items()},
+            }
+        )
+
+    rules_raw = doc["rules"]
+    rules = PlanRules(
+        **{
+            **rules_raw,
+            "locks": frozenset(rules_raw["locks"]),
+            "bans": frozenset(rules_raw["bans"]),
+            "accepted": frozenset(rules_raw["accepted"]),
+            "start_preferences": frozenset(rules_raw["start_preferences"]),
+            "formation": {int(k): tuple(v) for k, v in rules_raw["formation"].items()},
+        }
+    )
+    snap_raw = doc["snap"]
+    snap = Snapshot(
+        snap_raw["gameweek"],
+        datetime.fromisoformat(snap_raw["taken_at"]),
+        {
+            path: FplResponse(path, datetime.fromisoformat(raw["fetched_at"]), raw["body"])
+            for path, raw in snap_raw["responses"].items()
+        },
+    )
+    team_raw = doc["team"]
+    return _Record(
+        plan=plan_from(doc["plan"]),  # type: ignore[arg-type]
+        rules=rules,
+        snap=snap,
+        team=Team(
+            tuple(OwnedPlayer(**p) for p in team_raw["players"]),
+            team_raw["bank"],
+            team_raw["free_transfers"],
+        ),
+        captain_override=doc["captain_override"],
+        signature={int(k): (v[0], int(v[1])) for k, v in doc["signature"].items()},
+        chip=doc["chip"],
+        chip_warnings=tuple(doc["chip_warnings"]),
+        vice_override=doc["vice_override"],
+        original_plan=plan_from(doc["original_plan"]),
+        undo_plan=plan_from(doc["undo_plan"]),
+        edited=doc["edited"],
+        lock_sources=doc["lock_sources"],
+        ban_sources=doc["ban_sources"],
+        bench_boost_scored=doc["bench_boost_scored"],
+        undo_bench_boost_scored=doc["undo_bench_boost_scored"],
+    )
 
 
 def _plan_id(plan: Plan) -> str:

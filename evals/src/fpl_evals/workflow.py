@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
@@ -71,6 +72,14 @@ class WorkflowReplayEngine:
             bench=tuple(result.plan.get("bench", [])),
             owner_override_points=history.owner_override_points,
             preferences=self.preferences.model_dump(mode="json"),
+            snapshot_context=json.dumps(
+                {
+                    "gameweek": snapshot.gameweek,
+                    "bootstrap": snapshot.bootstrap,
+                    "fixtures": snapshot.fixtures,
+                },
+                sort_keys=True,
+            ),
         )
 
 

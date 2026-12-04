@@ -50,6 +50,7 @@ test("compact team cards fit all formations at phone and desktop widths in both 
       await page.getByRole("combobox", { name: "Theme" }).selectOption(theme);
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       for (const pitch of [current, proposed]) {
+        if (width === 390) await page.getByRole("button", { name: pitch === current ? "Current" : "Proposed", exact: true }).click();
         await expect(pitch.locator(".line").nth(1).locator(":scope > li")).toHaveCount(5);
         const bounds = await pitch.locator(".pitch").boundingBox();
         expect(bounds).not.toBeNull();
@@ -77,6 +78,7 @@ test("compact team cards fit all formations at phone and desktop widths in both 
         }));
         expect(avatarText.every((item) => item.text?.length === 1 && item.scrollWidth <= item.clientWidth && item.bottom <= item.nameTop)).toBe(true);
       }
+      if (width === 390) await page.getByRole("button", { name: "Proposed", exact: true }).click();
       const fiveAcross = current.locator(".line").nth(1).locator(":scope > li .player-avatar.small");
       const avatarBoxes = await fiveAcross.evaluateAll((elements) => elements.map((element) => {
         const rect = element.getBoundingClientRect();
@@ -84,6 +86,7 @@ test("compact team cards fit all formations at phone and desktop widths in both 
       }));
       expect(avatarBoxes.every((box, index) => index === 0 || avatarBoxes[index - 1]!.right <= box.left)).toBe(true);
       for (const pitch of [current, proposed]) {
+        if (width === 390) await page.getByRole("button", { name: pitch === current ? "Current" : "Proposed", exact: true }).click();
         const bench = pitch.getByRole("list", { name: "Bench" });
         const benchBounds = await bench.boundingBox();
         expect(benchBounds).not.toBeNull();
@@ -95,6 +98,7 @@ test("compact team cards fit all formations at phone and desktop widths in both 
         const benchText = await bench.locator(".player-title strong, .card-key-info").evaluateAll((elements) => elements.map((element) => ({ text: element.textContent, clientWidth: element.clientWidth, scrollWidth: element.scrollWidth })));
         expect(benchText.filter((line) => line.scrollWidth > line.clientWidth)).toEqual([]);
       }
+      if (width === 390) await page.getByRole("button", { name: "Proposed", exact: true }).click();
       const viewport = await page.evaluate(() => ({ width: document.documentElement.clientWidth, scrollWidth: Math.max(document.body.scrollWidth, document.documentElement.scrollWidth) }));
       expect(viewport.scrollWidth).toBeLessThanOrEqual(viewport.width);
       await expect(page.getByText("Captain changed")).toHaveCount(0);
@@ -106,6 +110,7 @@ test("compact team cards fit all formations at phone and desktop widths in both 
       }
     }
   }
+  await page.getByRole("button", { name: "Current", exact: true }).click();
   await expect(current.locator('[data-testid="player-202"] .card-details')).toHaveAttribute("title", /£6\.0m/);
   await expect(current.locator('[data-testid="player-202"] .card-details')).toHaveAttribute("title", /Long Defender Name/);
   await expect(current.locator('[data-testid="player-202"] .card-extra')).toHaveCount(0);

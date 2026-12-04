@@ -19,6 +19,7 @@ export function ApproveScreen({
   transfersWriteVerified,
   onBack,
   onUpdatedPlan,
+  onApproved,
 }: {
   plan: Plan;
   chip: ChipAdvice | null;
@@ -26,6 +27,7 @@ export function ApproveScreen({
   transfersWriteVerified: boolean;
   onBack: () => void;
   onUpdatedPlan: (plan: Plan) => void;
+  onApproved?: () => void;
 }) {
   const [playChip, setPlayChip] = useState(false);
   const [check, setCheck] = useState<Check>({ state: "checking" });
@@ -58,6 +60,7 @@ export function ApproveScreen({
         body: { play_chip: playChip },
       });
       setChecklist(r.checklist);
+      onApproved?.();
     } catch (e) {
       if (e instanceof ApiError && e.status === 409) {
         const reasons = (e.detail as { reasons?: string[] }).reasons ?? [];

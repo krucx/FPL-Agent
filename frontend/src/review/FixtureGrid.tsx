@@ -2,7 +2,21 @@ import type { FixtureGridData } from "./types";
 
 export function FixtureGrid({ grid }: { grid: FixtureGridData }) {
   return (
-    <div className="fixture-grid-wrap" role="region" aria-label="Fixture difficulty" tabIndex={0}><table className="grid" aria-label="Fixture difficulty">
+    <div
+      className="fixture-grid-wrap"
+      role="region"
+      aria-label="Fixture difficulty"
+      aria-describedby="fixture-grid-scroll-hint"
+      tabIndex={0}
+      onKeyDown={(event) => {
+        if (event.key === "ArrowRight" || event.key === "ArrowLeft") {
+          event.preventDefault();
+          event.currentTarget.scrollLeft += event.key === "ArrowRight" ? 80 : -80;
+        }
+      }}
+    >
+      <p id="fixture-grid-scroll-hint" className="fixture-scroll-hint">Scroll sideways or use ← / → to see all Gameweeks</p>
+      <table className="grid" aria-label="Fixture difficulty">
       <thead>
         <tr>
           <th scope="col">Club</th>
@@ -20,7 +34,7 @@ export function FixtureGrid({ grid }: { grid: FixtureGridData }) {
             {r.cells.map((c) => (
               <td key={c.gameweek} className={`fx ${c.kind}`} data-kind={c.kind}>
                 {c.kind === "blank" ? (
-                <span className="blank-label">Blank</span>
+                  <span className="blank-label">Blank</span>
                 ) : (
                   c.fixtures.map((f, i) => (
                     <span key={i} className={`fixture-difficulty difficulty-${f.difficulty}`}>
@@ -34,6 +48,7 @@ export function FixtureGrid({ grid }: { grid: FixtureGridData }) {
           </tr>
         ))}
       </tbody>
-    </table></div>
+      </table>
+    </div>
   );
 }

@@ -9,15 +9,15 @@ test("run, review, and dry-run approve a grounded Recommendation", async ({ page
   const { run_id: runId } = await startResponse.json();
   await page.waitForResponse(async (response) => response.url().endsWith(`/api/runs/${runId}`) && response.request().method() === "GET" && (await response.json()).status === "done");
   await expect(page.getByText(/^Finished · Gameweek 14/)).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Why this Plan" })).toBeVisible();
-  await expect(page.getByText("Keep the squad as it is and roll the free transfer.")).toBeVisible();
 
   await expect(page.getByRole("heading", { name: "Gameweek 14" })).toBeVisible();
 
   const plan = page.getByRole("region", { name: "Proposed Plan" });
-  await expect(plan.getByText(/P99 in/)).toBeVisible();
+  await expect(plan.getByRole("group", { name: "Current Plan summary" })).toContainText("P99 in");
+  await expect(page.getByText("Keep the squad as it is and roll the free transfer.")).toHaveCount(0);
+  await expect(plan.getByText(/P99 in/).first()).toBeVisible();
   await expect(plan.getByText("No hit")).toBeVisible();
-  await expect(plan.getByText(/keeping the current team/)).toBeVisible();
+  await expect(plan.getByText(/keeping the current team/).first()).toBeVisible();
 
   await page.getByRole("button", { name: "Approve", exact: true }).click();
   await expect(page.getByRole("alert").getByText(/Doubtful: P99/)).toBeVisible();

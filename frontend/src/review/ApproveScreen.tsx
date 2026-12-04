@@ -108,7 +108,7 @@ export function ApproveScreen({
         <li>Chip: {plan.chip ?? "None"}</li>
         <li>
           Projected {plan.projected_points.toFixed(1)} vs {plan.keep_points.toFixed(1)} keeping the
-          current team ({signed(plan.net_gain)} after the hit)
+          current team ({signed(plan.net_gain)} {plan.hit_cost > 0 ? "after the hit" : "net"})
         </li>
       </ul>
       {plan.warnings.length > 0 && (

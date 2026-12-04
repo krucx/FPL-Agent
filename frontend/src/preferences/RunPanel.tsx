@@ -7,11 +7,12 @@ interface Props {
   playerLabel: (id: number) => string;
   positions: Position[];
   onComplete?: () => void;
+  showExplanation?: boolean;
 }
 
 // Start a Run on demand and show where the latest one stands: its explanation, the solver rules
 // the Preferences became, any notices, or the failure with the manual fallback.
-export function RunPanel({ pollMs, playerLabel, positions, onComplete }: Props) {
+export function RunPanel({ pollMs, playerLabel, positions, onComplete, showExplanation = true }: Props) {
   const [run, setRun] = useState<Run | null>(null);
   const [error, setError] = useState<string | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -69,12 +70,12 @@ export function RunPanel({ pollMs, playerLabel, positions, onComplete }: Props) 
         </p>
       )}
       {!run && !error && <p className="hint">No run yet. Save your preferences, then run.</p>}
-      {run && <RunDetails run={run} playerLabel={playerLabel} positions={positions} />}
+      {run && <RunDetails run={run} playerLabel={playerLabel} positions={positions} showExplanation={showExplanation} />}
     </section>
   );
 }
 
-function RunDetails({ run, playerLabel, positions }: { run: Run } & Omit<Props, "pollMs">) {
+function RunDetails({ run, playerLabel, positions, showExplanation }: { run: Run; playerLabel: (id: number) => string; positions: Position[]; showExplanation: boolean }) {
   return (
     <div className={`run ${run.status}`}>
       <p className="meta">
@@ -101,7 +102,7 @@ function RunDetails({ run, playerLabel, positions }: { run: Run } & Omit<Props, 
           ))}
         </ul>
       )}
-      {run.explanation && (
+      {showExplanation && run.explanation && (
         <div className="explanation">
           <h3>{run.explanation.source === "llm" ? "Why this Plan" : "Plan summary"}</h3>
           <p className="summary">{run.explanation.summary}</p>

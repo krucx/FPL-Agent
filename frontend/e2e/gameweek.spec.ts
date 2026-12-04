@@ -3,8 +3,17 @@ import { mkdirSync } from "node:fs";
 import { expectNoSeriousA11yIssues } from "./accessibility";
 
 test("This Gameweek has keyboard steps, accessible contrast, and no phone page overflow", async ({ page }) => {
+  await page.route("**/api/runs/latest", (route) => route.fulfill({ json: {
+    run_id: "earlier-plan", status: "done", started_at: "2026-12-04T12:00:00Z", gameweek: 14,
+    plan: { transfers: [] }, rules: null,
+    explanation: { summary: "Keep the squad as it is and roll the free transfer.", risks: [], source: "llm" },
+    notices: [], lessons_applied: [], failure: null, llm_calls: 1, finished_at: "2026-12-04T12:01:00Z", elapsed_s: 60,
+    approved: false, swipes: [], shortlist: [],
+  } }));
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "Gameweek 14" })).toBeVisible();
+  await expect(page.getByText("Keep the squad as it is and roll the free transfer.")).toHaveCount(0);
+  await expect(page.getByRole("group", { name: "Current Plan summary" }).getByText(/P87 out, P99 in/)).toBeVisible();
   const shortlistLink = page.getByRole("link", { name: "1 Shortlist" });
   await shortlistLink.focus();
   await page.keyboard.press("Enter");
@@ -21,6 +30,12 @@ test("This Gameweek has keyboard steps, accessible contrast, and no phone page o
       if (width === 390) {
         const sizes = await page.evaluate(() => ({ client: document.documentElement.clientWidth, scroll: document.documentElement.scrollWidth }));
         expect(sizes.scroll).toBeLessThanOrEqual(sizes.client);
+        const fixtures = page.getByRole("region", { name: "Fixture difficulty" });
+        await expect(page.getByText("Scroll sideways or use ← / → to see all Gameweeks")).toBeVisible();
+        await fixtures.focus();
+        await page.keyboard.press("ArrowRight");
+        expect(await fixtures.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0);
+        await fixtures.evaluate((element) => { element.scrollLeft = 0; });
       }
       await expectNoSeriousA11yIssues(page);
       mkdirSync("../docs/screenshots/ui/u5", { recursive: true });

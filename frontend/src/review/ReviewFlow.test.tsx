@@ -59,13 +59,37 @@ test("plan diff shows transfers, bank, hit, captains and the comparison", async 
   expect(within(plan).getByText(/Saka out \(£10\.0m\)/)).toBeTruthy();
   expect(within(plan).getByText(/Palmer in \(£10\.5m\)/)).toBeTruthy();
   expect(within(plan).getByText("No hit")).toBeTruthy();
-  expect(within(plan).getByText(/61\.3 vs 57\.8 keeping the current team/)).toBeTruthy();
+  expect(plan.textContent).toContain("61.3 vs 57.8 keeping the current team (+3.5 net)");
+  expect(plan.textContent).not.toContain("after the hit");
+});
+
+test("a hit Plan labels the projected gain as after the hit", async () => {
+  routes["GET /api/review"] = () => ({ json: { ...review, plan: { ...review.plan, hit_cost: 4 } } });
+  render(<ReviewPage />);
+  const plan = await screen.findByRole("region", { name: "Proposed Plan" });
+  expect(plan.textContent).toContain("after the hit");
+});
+
+test("a previous Run explanation is hidden when it may describe a different Plan", async () => {
+  routes["GET /api/runs/latest"] = () => ({ json: {
+    run_id: "earlier-run", status: "done", started_at: "2026-12-04T12:00:00Z", gameweek: 14,
+    plan: { transfers: [] }, rules: null,
+    explanation: { summary: "Keep the squad as it is and roll the free transfer.", risks: [], source: "llm" },
+    notices: [], lessons_applied: [], failure: null, llm_calls: 1, finished_at: "2026-12-04T12:01:00Z", elapsed_s: 60,
+  } });
+  render(<ReviewPage />);
+  await screen.findByRole("region", { name: "Proposed Plan" });
+  expect(screen.queryByText("Keep the squad as it is and roll the free transfer.")).toBeNull();
+  const summary = screen.getByRole("group", { name: "Current Plan summary" });
+  expect(within(summary).getByText(/Saka out, Palmer in/)).toBeTruthy();
+  expect(summary.textContent).toContain("Projected points: 61.3 vs 57.8 keeping the current team (+3.5 net)");
 });
 
 test("approve opens warnings and a validity check, then shows the manual checklist", async () => {
   const user = userEvent.setup();
   render(<ReviewPage />);
   await user.click(await screen.findByRole("button", { name: "Approve" }));
+  expect(screen.getByRole("region", { name: "Approve" }).textContent).not.toContain("after the hit");
   const alert = await screen.findByRole("alert");
   expect(within(alert).getByText(/Doubtful: Palmer/)).toBeTruthy();
   expect(await screen.findByText("Plan is still valid.")).toBeTruthy();

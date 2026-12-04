@@ -11,11 +11,12 @@ interface Props {
   onRunStart?: () => void;
   showExplanation?: boolean;
   runButtonVariant?: "primary" | "secondary";
+  planGameweek?: number | null;
 }
 
 // Start a Run on demand and show where the latest one stands: its explanation, the solver rules
 // the Preferences became, any notices, or the failure with the manual fallback.
-export function RunPanel({ pollMs, playerLabel, positions, onComplete, onRunStart, showExplanation = true, runButtonVariant = "primary" }: Props) {
+export function RunPanel({ pollMs, playerLabel, positions, onComplete, onRunStart, showExplanation = true, runButtonVariant = "primary", planGameweek }: Props) {
   const [run, setRun] = useState<Run | null>(null);
   const [error, setError] = useState<string | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -74,12 +75,22 @@ export function RunPanel({ pollMs, playerLabel, positions, onComplete, onRunStar
         </p>
       )}
       {!run && !error && <p className="hint">No run yet. Save your preferences, then run.</p>}
+      {run?.status === "done" && run.gameweek === planGameweek && (
+        <p className="hint">This Plan was produced by a Run at <time dateTime={run.started_at}>{formatRunTime(run.started_at)}</time>.</p>
+      )}
+      {run?.status === "done" && planGameweek !== undefined && run.gameweek !== planGameweek && (
+        <p className="hint">The latest Run was for Gameweek {run.gameweek ?? "unknown"}. Run again for Gameweek {planGameweek} before approving this Plan.</p>
+      )}
       {run?.failure && <div role="alert" className="failure"><strong>The run failed at the {run.failure.stage} step.</strong><p>{run.failure.message}</p><p>{run.failure.manual_fallback.text} <a href={run.failure.manual_fallback.url} target="_blank" rel="noreferrer">Open FPL transfers</a></p></div>}
       {run && <CollapsibleSection id="run-panel-details" title="Run details" defaultOpen={false}>
         <RunDetails run={run} playerLabel={playerLabel} positions={positions} showExplanation={showExplanation} />
       </CollapsibleSection>}
     </section>
   );
+}
+
+function formatRunTime(value: string): string {
+  return new Date(value).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" });
 }
 
 function RunDetails({ run, playerLabel, positions, showExplanation }: { run: Run; playerLabel: (id: number) => string; positions: Position[]; showExplanation: boolean }) {

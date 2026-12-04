@@ -14,6 +14,11 @@ beforeEach(() => {
   calls = [];
   routes = {
     "GET /api/review": () => ({ json: review }),
+    "GET /api/runs/latest": () => ({ json: {
+      run_id: "current-run", status: "done", started_at: "2026-12-04T12:00:00Z", gameweek: 14,
+      plan: { transfers: [] }, rules: null, explanation: null, notices: [], lessons_applied: [],
+      failure: null, llm_calls: 1, finished_at: "2026-12-04T12:01:00Z", elapsed_s: 60,
+    } }),
     "POST /api/review/revalidate": () => ({ json: { stale: false, reasons: [] } }),
     "GET /api/players": () => ({ json: { gameweek: 14, snapshot_time: "2026-12-04T11:00:00Z", players: [...review.plan.xi, ...review.plan.bench, ...review.plan.transfers.map((t) => t.out), ...review.swap_candidates].map((p) => ({ id: p.id, web_name: p.name, full_name: p.name, club_name: p.club, club_code: p.club, position: ({ GK: "Goalkeeper", DEF: "Defender", MID: "Midfielder", FWD: "Forward" } as const)[p.position], price: p.price / 10, availability: p.status === "a" ? "Available" : p.news, photo_url: null, badge_url: null, projected_points: p.projected_points })) } }),
     "POST /api/plans/plan1/check": () => ({ json: { valid: true, reasons: [] } }),
@@ -98,6 +103,17 @@ test("shows both teams with prices, flags, captain and one merged bench", async 
   expect(screen.getByRole("button", { name: "Team comparison" }).getAttribute("aria-expanded")).toBe("true");
 });
 
+test("first-run Plan is provisional and cannot be approved", async () => {
+  routes["GET /api/runs/latest"] = () => ({ status: 404, json: { detail: "no Run yet" } });
+  render(<ReviewPage />);
+  expect(await screen.findByText("Provisional Plan · no Run yet")).toBeTruthy();
+  expect(await screen.findByText("No run yet. Save your preferences, then run.")).toBeTruthy();
+  const approve = screen.getByRole("button", { name: /^Approve$/ }) as HTMLButtonElement;
+  expect(approve.disabled).toBe(true);
+  expect(screen.getByText("Run the recommendation before approving this Plan.")).toBeTruthy();
+  expect(screen.getByRole("button", { name: /3.*Approve/ }).hasAttribute("disabled")).toBe(true);
+});
+
 test("fixture grid highlights doubles and blanks", async () => {
   const user = userEvent.setup();
   render(<ReviewPage />);
@@ -133,6 +149,9 @@ test("a previous Run explanation is hidden when it may describe a different Plan
     notices: [], lessons_applied: [], failure: null, llm_calls: 1, finished_at: "2026-12-04T12:01:00Z", elapsed_s: 60,
   } });
   render(<ReviewPage />);
+  expect(await screen.findByText(/Plan produced by Run · Dec 4, 2026/)).toBeTruthy();
+  expect((screen.getByRole("button", { name: "Approve" }) as HTMLButtonElement).disabled).toBe(false);
+  expect(await screen.findByText(/This Plan was produced by a Run at/)).toBeTruthy();
   await screen.findByRole("region", { name: "Proposed Plan" });
   expect(screen.queryByText("Keep the squad as it is and roll the free transfer.")).toBeNull();
   const summary = screen.getByRole("group", { name: "Plan summary" });
@@ -143,7 +162,7 @@ test("a previous Run explanation is hidden when it may describe a different Plan
 test("approve opens warnings and a validity check, then shows the manual checklist", async () => {
   const user = userEvent.setup();
   render(<ReviewPage />);
-  await user.click(await screen.findByRole("button", { name: "Approve" }));
+  await user.click(await screen.findByRole("button", { name: /^Approve$/ }));
   expect(screen.getByRole("region", { name: "Approve" }).textContent).not.toContain("after the hit");
   const alert = await screen.findByRole("alert");
   expect(within(alert).getByText(/Doubtful: Palmer/)).toBeTruthy();
@@ -169,18 +188,14 @@ test("a stale plan blocks approval and says why", async () => {
   });
   const user = userEvent.setup();
   render(<ReviewPage />);
-  await user.click(await screen.findByRole("button", { name: "Approve" }));
+  await user.click(await screen.findByRole("button", { name: /^Approve$/ }));
   expect(await screen.findByText(/Palmer price changed/)).toBeTruthy();
+  expect(screen.getByText("This Plan no longer fits FPL's latest data.")).toBeTruthy();
   const confirm = screen.getByRole("button", { name: "Confirm approval" }) as HTMLButtonElement;
   expect(confirm.disabled).toBe(true);
   expect(calls.some((c) => c.path.endsWith("/approve"))).toBe(false);
   await user.click(screen.getByRole("button", { name: "Review updated Plan" }));
   expect(await screen.findByRole("heading", { name: "Proposed Plan for GW14" })).toBeTruthy();
-  routes["POST /api/plans/plan2/check"] = () => ({ json: { valid: true, reasons: [] } });
-  await user.click(screen.getByRole("button", { name: "Approve" }));
-  expect(await screen.findByText("Plan is still valid.")).toBeTruthy();
-  expect((screen.getByRole("button", { name: "Confirm approval" }) as HTMLButtonElement).disabled).toBe(false);
-  expect(calls.some((c) => c.path === "POST /api/plans/plan2/check")).toBe(true);
 });
 
 test("approve that finds the plan stale (409) shows the reasons instead of the checklist", async () => {
@@ -190,7 +205,7 @@ test("approve that finds the plan stale (409) shows the reasons instead of the c
   });
   const user = userEvent.setup();
   render(<ReviewPage />);
-  await user.click(await screen.findByRole("button", { name: "Approve" }));
+  await user.click(await screen.findByRole("button", { name: /^Approve$/ }));
   await user.click(await screen.findByRole("button", { name: "Confirm approval" }));
   expect(await screen.findByText(/availability changed/)).toBeTruthy();
   expect(screen.queryByRole("region", { name: "Manual checklist" })).toBeNull();

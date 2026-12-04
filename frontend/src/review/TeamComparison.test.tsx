@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { expect, test } from "vitest";
 import { review } from "./fixtures";
 import { getTeamChanges, TeamComparison } from "./TeamComparison";
@@ -59,4 +59,22 @@ test("shows current and proposed benches beneath each pitch", () => {
 test("explains when there are no transfers", () => {
   render(<TeamComparison current={review.current_team} proposed={{ ...review.plan, transfers: [], xi: review.current_team.xi, bench: review.current_team.bench, captain: review.current_team.xi[3], vice_captain: review.current_team.xi[2] }} players={[]} />);
   expect(screen.getByText("No transfers proposed; the teams are identical.")).toBeTruthy();
+});
+
+
+test("phone comparison starts on Proposed and switches to Current on demand", () => {
+  window.sessionStorage.clear();
+  render(<TeamComparison current={review.current_team} proposed={review.plan} players={[]} />);
+  expect(screen.getByRole("group", { name: "Team view" }).querySelector('[aria-pressed="true"]')?.textContent).toBe("Proposed");
+  expect(within(screen.getByRole("region", { name: "Proposed team" })).getByText("In")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Current" }));
+  expect(screen.getByRole("group", { name: "Team view" }).querySelector('[aria-pressed="true"]')?.textContent).toBe("Current");
+  expect(within(screen.getByRole("region", { name: "Current team" })).getByText("Out")).toBeTruthy();
+  expect(window.sessionStorage.getItem("fpl-team-view")).toBe("current");
+});
+
+test("restores the phone team view for this session", () => {
+  window.sessionStorage.setItem("fpl-team-view", "current");
+  render(<TeamComparison current={review.current_team} proposed={review.plan} players={[]} />);
+  expect(screen.getByRole("group", { name: "Team view" }).querySelector('[aria-pressed="true"]')?.textContent).toBe("Current");
 });

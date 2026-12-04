@@ -60,6 +60,7 @@ test("compact team cards fit all formations at phone and desktop widths in both 
         }));
         expect(boxes.every((box) => Math.abs(box.top - boxes[0]!.top) < 1)).toBe(true);
         expect(boxes.every((box) => box.left >= bounds!.x && box.right <= bounds!.x + bounds!.width)).toBe(true);
+        expect(boxes.every((box, index) => boxes.every((other, otherIndex) => index === otherIndex || box.right <= other.left || other.right <= box.left))).toBe(true);
         const names = await pitch.locator(".player-title strong").evaluateAll((elements) => elements.map((element) => ({
           text: element.textContent,
           clientWidth: element.clientWidth,
@@ -67,6 +68,8 @@ test("compact team cards fit all formations at phone and desktop widths in both 
         })));
         expect(names.length).toBeGreaterThan(0);
         expect(names.filter((name) => name.scrollWidth > name.clientWidth)).toEqual([]);
+        const pointLines = await pitch.locator(".card-key-info").evaluateAll((elements) => elements.map((element) => ({ text: element.textContent, clientWidth: element.clientWidth, scrollWidth: element.scrollWidth })));
+        expect(pointLines.filter((line) => line.scrollWidth > line.clientWidth)).toEqual([]);
         const avatarText = await pitch.locator(".line .player-avatar > span[aria-hidden='true']").evaluateAll((elements) => elements.map((element) => {
           const avatar = element.parentElement!.getBoundingClientRect();
           const name = element.closest(".player-title")!.querySelector("strong")!.getBoundingClientRect();
@@ -80,20 +83,18 @@ test("compact team cards fit all formations at phone and desktop widths in both 
         return { left: rect.left, right: rect.right };
       }));
       expect(avatarBoxes.every((box, index) => index === 0 || avatarBoxes[index - 1]!.right <= box.left)).toBe(true);
-      const bench = page.locator(".bench-comparison");
-      const benchBounds = await bench.boundingBox();
-      expect(benchBounds).not.toBeNull();
-      const benchBoxes = await bench.locator(".bench-slot").evaluateAll((elements) => elements.map((element) => {
-        const rect = element.getBoundingClientRect();
-        return { left: rect.left, right: rect.right };
-      }));
-      expect(benchBoxes.every((box) => box.left >= benchBounds!.x && box.right <= benchBounds!.x + benchBounds!.width)).toBe(true);
-      const benchPairs = await bench.locator(".bench-player").evaluateAll((elements) => elements.map((element) => {
-        const avatar = element.querySelector(".player-avatar")!.getBoundingClientRect();
-        const name = element.querySelector(".bench-player-name")!.getBoundingClientRect();
-        return { avatarRight: avatar.right, nameLeft: name.left };
-      }));
-      expect(benchPairs.every((pair) => pair.avatarRight <= pair.nameLeft)).toBe(true);
+      for (const pitch of [current, proposed]) {
+        const bench = pitch.getByRole("list", { name: "Bench" });
+        const benchBounds = await bench.boundingBox();
+        expect(benchBounds).not.toBeNull();
+        const benchCards = await bench.locator(":scope > li").evaluateAll((elements) => elements.map((element) => {
+          const rect = element.getBoundingClientRect(); return { left: rect.left, right: rect.right };
+        }));
+        expect(benchCards.every((box) => box.left >= benchBounds!.x && box.right <= benchBounds!.x + benchBounds!.width)).toBe(true);
+        expect(benchCards.every((box, index) => benchCards.every((other, otherIndex) => index === otherIndex || box.right <= other.left || other.right <= box.left))).toBe(true);
+        const benchText = await bench.locator(".player-title strong, .card-key-info").evaluateAll((elements) => elements.map((element) => ({ text: element.textContent, clientWidth: element.clientWidth, scrollWidth: element.scrollWidth })));
+        expect(benchText.filter((line) => line.scrollWidth > line.clientWidth)).toEqual([]);
+      }
       const viewport = await page.evaluate(() => ({ width: document.documentElement.clientWidth, scrollWidth: Math.max(document.body.scrollWidth, document.documentElement.scrollWidth) }));
       expect(viewport.scrollWidth).toBeLessThanOrEqual(viewport.width);
       await expect(page.getByText("Captain changed")).toHaveCount(0);
@@ -105,11 +106,8 @@ test("compact team cards fit all formations at phone and desktop widths in both 
       }
     }
   }
-  const longNameSummary = current.locator('[data-testid="player-202"] summary');
-  await longNameSummary.focus();
-  await page.keyboard.press("Enter");
-  await expect(current.locator('[data-testid="player-202"] details')).toHaveAttribute("open", "");
-  await expect(current.locator('[data-testid="player-202"] .card-extra')).toContainText("£6.0m");
-  await expect(current.locator('[data-testid="player-202"] .card-extra')).toContainText("Long Defender Name");
+  await expect(current.locator('[data-testid="player-202"] .card-details')).toHaveAttribute("title", /£6\.0m/);
+  await expect(current.locator('[data-testid="player-202"] .card-details')).toHaveAttribute("title", /Long Defender Name/);
+  await expect(current.locator('[data-testid="player-202"] .card-extra')).toHaveCount(0);
   await expect(current.locator('[data-testid="player-202"] .card-key-info')).toHaveText("4.2 pts");
 });

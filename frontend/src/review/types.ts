@@ -59,6 +59,9 @@ export interface Plan {
   net_gain: number;
   chip: string | null;
   warnings: string[];
+  edited_by_owner?: boolean;
+  explanation_scope?: "current_plan" | "describes_agent_plan";
+  lineup_limits?: { size: number; positions: Record<string, { minimum: number; maximum: number }> };
 }
 
 export interface Review {

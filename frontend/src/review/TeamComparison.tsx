@@ -1,9 +1,8 @@
 import type { Player as SearchPlayer } from "../players/search";
 import { CollapsibleSection } from "../ui/CollapsibleSection";
-import { Avatar } from "../players/PlayerSearch";
-import { money, availability } from "./format";
 import { Pitch } from "./Pitch";
-import type { CurrentTeam, Plan, Player } from "./types";
+import type { CurrentTeam, Plan } from "./types";
+import type { EditBody } from "./PlanEditActions";
 
 export function getTeamChanges(current: CurrentTeam, proposed: Plan) {
   const changes = new Map<number, string[]>();
@@ -20,32 +19,10 @@ export function getTeamChanges(current: CurrentTeam, proposed: Plan) {
   return changes;
 }
 
-function BenchRow({ label, bench, other, players, changes }: { label: string; bench: Player[]; other: Player[]; players: SearchPlayer[]; changes: Map<number, string[]> }) {
-  return <div className="bench-row" aria-label={`${label} bench`}>
-    <strong>{label}</strong>
-    <ul>{bench.map((player, index) => {
-      const changed = other[index]?.id !== player.id;
-      const indexed = players.find((item) => item.id === player.id) ?? {
-        id: player.id, web_name: player.name, full_name: player.name, club_name: player.club, club_code: player.club,
-        position: player.position === "GK" ? "Goalkeeper" : player.position === "DEF" ? "Defender" : player.position === "MID" ? "Midfielder" : "Forward",
-        price: player.price / 10, availability: player.status === "a" ? "Available" : player.news || "Unavailable", photo_url: null, badge_url: null,
-        projected_points: player.projected_points,
-      } as SearchPlayer;
-      const flag = availability(player);
-      return <li key={player.id} className={changed ? "bench-slot changed" : "bench-slot"}>
-        <span className="bench-player"><Avatar player={indexed} size="small" /><span className="bench-player-name">{index + 1}. {indexed.web_name}</span></span>
-        <span>{player.club} · {money(player.price)} · {player.projected_points.toFixed(1)} pts</span>
-        {flag && <span className="flag">{flag}</span>}
-        {changes.get(player.id)?.filter((change) => change !== "From bench").map((change) => <span className="change-label" key={change}>{change}</span>)}
-        {changed && <span className="change-label">Changed</span>}
-      </li>;
-    })}</ul>
-  </div>;
-}
-
-export function TeamComparison({ current, proposed, players = [] }: { current: CurrentTeam; proposed: Plan; players?: SearchPlayer[] }) {
+export function TeamComparison({ current, proposed, players = [], onEdit, busy = false }: { current: CurrentTeam; proposed: Plan; players?: SearchPlayer[]; onEdit?: (body: EditBody) => void; busy?: boolean }) {
   const changes = getTeamChanges(current, proposed);
   const identical = proposed.transfers.length === 0 && current.xi.map((p) => p.id).join(",") === proposed.xi.map((p) => p.id).join(",") && current.bench.map((p) => p.id).join(",") === proposed.bench.map((p) => p.id).join(",") && current.captain === proposed.captain.id && current.vice_captain === proposed.vice_captain.id;
+  const editHint = "Drag players to swap; drag C/V to change captain. Or tap, click, or use Space/Enter to pick up, then choose a target. Use the arrow keys or Tab to move between targets; Escape cancels.";
   return <CollapsibleSection id="team-comparison" title="Team comparison" defaultOpen>
     {identical && <p className="team-identical" role="status">No transfers proposed; the teams are identical.</p>}
     <ul className="change-legend" aria-label="Team change legend">
@@ -55,13 +32,10 @@ export function TeamComparison({ current, proposed, players = [] }: { current: C
       <li><abbr className="legend-role-label label-captain" title="Captain">C</abbr> Captain</li>
       <li><abbr className="legend-role-label label-vice" title="Vice-captain">V</abbr> Vice-captain</li>
     </ul>
+    <p id="pitch-edit-guidance" className="sr-only">{editHint}</p>
     <div className="team-pitches">
-      <div className="comparison-side"><h3>Current</h3><Pitch label="Current team" xi={current.xi} bench={[]} captain={current.captain} vice={current.vice_captain} players={players} changes={changes} /></div>
-      <div className="comparison-side"><h3>Proposed</h3><Pitch label="Proposed team" xi={proposed.xi} bench={[]} captain={proposed.captain.id} vice={proposed.vice_captain.id} players={players} changes={changes} /></div>
-    </div>
-    <div className="bench-comparison" role="group" aria-label="Bench comparison">
-      <BenchRow label="Current" bench={current.bench} other={proposed.bench} players={players} changes={changes} />
-      <BenchRow label="Proposed" bench={proposed.bench} other={current.bench} players={players} changes={changes} />
+      <div className="comparison-side"><h3 title={editHint} aria-describedby="pitch-edit-guidance">Current</h3><Pitch label="Current team" xi={current.xi} bench={current.bench} captain={current.captain} vice={current.vice_captain} players={players} changes={changes} /></div>
+      <div className="comparison-side"><h3 title={editHint} aria-describedby="pitch-edit-guidance">Proposed</h3><Pitch label="Proposed team" xi={proposed.xi} bench={proposed.bench} captain={proposed.captain.id} vice={proposed.vice_captain.id} players={players} changes={changes} editable={!busy} plan={proposed} onEdit={onEdit} /></div>
     </div>
   </CollapsibleSection>;
 }

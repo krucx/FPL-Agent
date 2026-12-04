@@ -11,6 +11,7 @@ import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
@@ -18,7 +19,7 @@ from fpl_agent.workflow.interpret import LastGood
 from fpl_agent.workflow.lessons import Lesson
 from fpl_agent.workflow.preferences import Preferences
 
-RunStatus = Literal["running", "done", "failed"]
+RunStatus = Literal["running", "paused", "done", "failed"]
 
 
 @dataclass
@@ -35,6 +36,8 @@ class Run:
     explanation: dict[str, Any] | None = None
     notices: list[str] = field(default_factory=list)
     lessons_applied: list[str] = field(default_factory=list)
+    shortlist: list[dict[str, Any]] = field(default_factory=list)
+    swipes: list[dict[str, Any]] = field(default_factory=list)
     failure: dict[str, Any] | None = None
     llm_calls: int = 0
     finished_at: str | None = None
@@ -50,6 +53,17 @@ CREATE TABLE IF NOT EXISTS runs (
   run_id TEXT PRIMARY KEY, started_at TEXT NOT NULL, status TEXT NOT NULL, doc TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS lessons (id TEXT PRIMARY KEY, doc TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS swipes (
+  run_id TEXT NOT NULL,
+  gameweek INTEGER NOT NULL,
+  player_id INTEGER NOT NULL,
+  kind TEXT NOT NULL CHECK(kind IN ('transfer', 'start')),
+  decision TEXT NOT NULL CHECK(decision IN (
+    'accept', 'reject', 'skip', 'superlike', 'start_pref', 'no_pref'
+  )),
+  created_at TEXT NOT NULL,
+  PRIMARY KEY(run_id, player_id)
+);
 """
 
 
@@ -106,6 +120,19 @@ class AgentStore:
             doc = json.dumps(asdict(lesson))
             db.execute("INSERT OR REPLACE INTO lessons VALUES (?, ?)", (lesson.id, doc))
 
+    def save_swipes(
+        self,
+        run_id: str,
+        gameweek: int,
+        cards: list[dict[str, object]],
+        reactions: list[dict[str, object]],
+        *,
+        now: datetime | None = None,
+    ) -> None:
+        from fpl_agent.shortlist.store import save_swipes
+
+        save_swipes(self.path, run_id, gameweek, cards, reactions, now=now)
+
     # ---- Runs ---------------------------------------------------------------------------
 
     def save_run(self, run: Run) -> None:
@@ -130,6 +157,6 @@ class AgentStore:
     def unfinished_runs(self) -> list[str]:
         with self._db() as db:
             rows = db.execute(
-                "SELECT run_id FROM runs WHERE status = 'running' ORDER BY started_at"
+                "SELECT run_id FROM runs WHERE status IN ('running', 'paused') ORDER BY started_at"
             ).fetchall()
         return [r[0] for r in rows]

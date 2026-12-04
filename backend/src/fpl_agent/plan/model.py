@@ -27,6 +27,8 @@ class PlanRules:
     horizon: int = 5
     locks: frozenset[int] = frozenset()
     bans: frozenset[int] = frozenset()
+    accepted: frozenset[int] = frozenset()
+    start_preferences: frozenset[int] = frozenset()
     # position id -> (min, max) in the starting XI, narrowing what FPL allows
     formation: dict[int, tuple[int, int]] = field(default_factory=dict)
     hit_cost: int = 4

@@ -188,6 +188,76 @@ def test_swipes_pause_can_be_continued_at_injected_cutoff(tmp_path: Path) -> Non
     assert svc.continue_overdue_swipes() == []
 
 
+def test_approved_run_rejects_reopened_swipes(tmp_path: Path) -> None:
+    from datetime import UTC, datetime
+
+    from fpl_agent.shortlist import Reaction
+
+    snap = league_snapshot()
+    svc = WorkflowService(
+        tmp_path,
+        fetch_snapshot=lambda: snap,
+        fetch_team=lambda _s: team(),
+        router_factory=router_factory([reply(GOOD_EXPLANATION)]),
+        background=False,
+        review_swipes=True,
+        now=lambda: datetime(2026, 12, 4, 12, tzinfo=UTC),
+    )
+    paused = svc.workflow.run()
+    svc.workflow.submit_swipes(paused.run_id, [])
+    svc.mark_gameweek_approved(14)
+    with pytest.raises(ValueError, match="approved"):
+        svc.save_swipes(paused.run_id, [Reaction(18, "reject")])
+
+
+def test_swipe_router_reopens_without_a_fetch_or_llm_call(tmp_path: Path) -> None:
+    from datetime import UTC, datetime
+
+    snap = league_snapshot()
+
+    def now() -> datetime:
+        return datetime(2026, 12, 4, 12, tzinfo=UTC)
+
+    factory = router_factory([reply(GOOD_EXPLANATION)])
+    svc = WorkflowService(
+        tmp_path,
+        fetch_snapshot=lambda: snap,
+        fetch_team=lambda _s: team(),
+        router_factory=factory,
+        background=False,
+        review_swipes=True,
+        now=now,
+    )
+    app = FastAPI()
+    app.state.workflow = svc
+    app.include_router(workflow_router, prefix="/api")
+    client = TestClient(app)
+    run_id = client.post("/api/runs").json()["run_id"]
+    paused = client.get(f"/api/runs/{run_id}").json()
+    assert paused["status"] == "paused"
+    client.post(f"/api/runs/{run_id}/swipes", json={"reactions": []})
+    calls_before = len(factory.backend.prompts)
+
+    owned_lock = team().players[0].player_id
+    locked = client.put(
+        f"/api/runs/{run_id}/swipes",
+        json={"reactions": [{"player_id": owned_lock, "kind": "lock"}]},
+    ).json()
+    assert owned_lock in locked["rules"]["locks"]
+    assert svc.store.load_preferences().conviction_bets == ()
+
+    reaction = {"reactions": [{"player_id": 18, "kind": "reject"}]}
+    changed = client.put(f"/api/runs/{run_id}/swipes", json=reaction).json()
+    repeated = client.put(f"/api/runs/{run_id}/swipes", json=reaction).json()
+
+    assert changed["plan"] == repeated["plan"]
+    assert owned_lock not in changed["rules"]["locks"]
+    assert changed["explanation"]["source"] == "deterministic"
+    assert len(factory.backend.prompts) == calls_before
+    svc.mark_gameweek_approved(14)
+    assert client.put(f"/api/runs/{run_id}/swipes", json={"reactions": []}).status_code == 409
+
+
 def test_no_runs_yet_is_a_404(client: TestClient) -> None:
     assert client.get("/api/runs/latest").status_code == 404
     assert client.get("/api/runs/nope").status_code == 404

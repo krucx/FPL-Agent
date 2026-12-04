@@ -1,0 +1,72 @@
+import { expect, test } from "@playwright/test";
+import { mkdirSync } from "node:fs";
+import { expectNoSeriousA11yIssues } from "./accessibility";
+
+test("This Gameweek has keyboard steps, accessible contrast, and no phone page overflow", async ({ page }) => {
+  await page.route("**/api/runs/latest", (route) => route.fulfill({ json: {
+    run_id: "earlier-plan", status: "done", started_at: "2026-12-04T12:00:00Z", gameweek: 14,
+    plan: { transfers: [] }, rules: null,
+    explanation: { summary: "Keep the squad as it is and roll the free transfer.", risks: [], source: "llm" },
+    notices: [], lessons_applied: [], failure: null, llm_calls: 1, finished_at: "2026-12-04T12:01:00Z", elapsed_s: 60,
+    approved: false, swipes: [], shortlist: [],
+  } }));
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "Gameweek 14" })).toBeVisible();
+  await expect(page.getByText("Keep the squad as it is and roll the free transfer.")).toHaveCount(0);
+  await expect(page.getByRole("group", { name: "Current Plan summary" }).getByText(/P87 out, P99 in/)).toBeVisible();
+  const shortlistLink = page.getByRole("link", { name: "1 Shortlist" });
+  await shortlistLink.focus();
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/\/swipe$/);
+  await page.goto("/");
+  await expectNoSeriousA11yIssues(page);
+
+  for (const theme of ["light", "dark"] as const) {
+    for (const width of [1280, 390] as const) {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await page.getByRole("combobox", { name: "Theme" }).selectOption(theme);
+      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+      await expect(page.getByRole("heading", { name: "Gameweek 14" })).toBeVisible();
+      if (width === 390) {
+        const sizes = await page.evaluate(() => ({ client: document.documentElement.clientWidth, scroll: document.documentElement.scrollWidth }));
+        expect(sizes.scroll).toBeLessThanOrEqual(sizes.client);
+        const fixtures = page.getByRole("region", { name: "Fixture difficulty" });
+        await expect(page.getByText("Scroll sideways or use ← / → to see all Gameweeks")).toBeVisible();
+        await fixtures.focus();
+        await page.keyboard.press("ArrowRight");
+        expect(await fixtures.evaluate((element) => element.scrollLeft)).toBeGreaterThan(0);
+        await fixtures.evaluate((element) => { element.scrollLeft = 0; });
+      }
+      await expectNoSeriousA11yIssues(page);
+      mkdirSync("../docs/screenshots/ui/u5", { recursive: true });
+      await page.screenshot({ path: `../docs/screenshots/ui/u5/gameweek-${theme}-${width}.png`, fullPage: true });
+    }
+  }
+});
+
+test("Back to Shortlist saves an edited reaction and returns to the Plan", async ({ page }) => {
+  const run = {
+    run_id: "back-shortlist-e2e", status: "done", plan: { id: "ready" }, approved: false,
+    started_at: "2026-12-04T12:00:00Z", gameweek: 14, rules: null, explanation: null,
+    notices: [], lessons_applied: [], failure: null, llm_calls: 0, finished_at: "2026-12-04T12:01:00Z", elapsed_s: 60,
+    swipes: [], shortlist: [{ player_id: 901, name: "Alex Star", team: "ARS", position: 3,
+      price: 7.2, form: 5.1, xgi: 3.2, availability: "Available", reason: "Strong fixtures.",
+      category: "transfer", fixtures: [] }],
+  };
+  let saved: unknown;
+  await page.route("**/api/runs/latest", (route) => route.fulfill({ json: run }));
+  await page.route("**/api/runs/back-shortlist-e2e/swipes", async (route) => {
+    saved = route.request().postDataJSON();
+    await route.fulfill({ json: { ...run, swipes: (saved as { reactions: unknown[] }).reactions } });
+  });
+  const latestRunResponse = page.waitForResponse((response) => response.url().endsWith("/api/runs/latest"));
+  await page.goto("/");
+  expect((await latestRunResponse).status()).toBe(200);
+  await expect(page.getByRole("heading", { name: "Gameweek 14" })).toBeVisible();
+  await page.getByRole("link", { name: "Back to Shortlist" }).click();
+  await expect(page.getByRole("heading", { name: "Shortlist" })).toBeVisible();
+  await page.getByRole("button", { name: /Reject/ }).click();
+  await expect.poll(() => saved).toEqual({ reactions: [{ player_id: 901, kind: "reject" }] });
+  await page.getByRole("link", { name: "Return to Plan" }).click();
+  await expect(page.getByRole("heading", { name: "Gameweek 14" })).toBeVisible();
+});

@@ -295,9 +295,23 @@ class WorkflowService:
         return run.to_dict()
 
     def save_swipes(self, run_id: str, reactions: list[Reaction]) -> dict[str, Any]:
-        run = self.workflow.save_swipes(run_id, reactions)
+        existing = self.store.get_run(run_id)
+        if existing is None:
+            raise ValueError("unknown Run")
+        if existing.approved:
+            raise ValueError("this Plan is approved; Shortlist reactions are locked")
+        if existing.status == "done" and existing.plan:
+            run = self.workflow.reopen_swipes(run_id, reactions)
+        else:
+            run = self.workflow.save_swipes(run_id, reactions)
         self.store.save_run(run)
         return run.to_dict()
+
+    def mark_gameweek_approved(self, gameweek: int) -> None:
+        run = self.store.latest_run()
+        if run and run.gameweek == gameweek:
+            run.approved = True
+            self.store.save_run(run)
 
     def continue_swipe(self, run_id: str) -> dict[str, Any]:
         return self.submit_swipes(run_id, [])

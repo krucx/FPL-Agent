@@ -90,6 +90,15 @@
   .until-field { flex: 1 1 auto; }
   .remove-button { margin-left: auto; }
 }
+.run-panel { margin:1rem 0; padding:1rem; border:1px solid var(--border); border-radius:var(--radius); background:var(--surface); }
+.run-panel .run-head { display:flex; justify-content:space-between; align-items:center; gap:1rem; }
+.run-panel .run-head h2 { margin:0; }
+.run-panel .meta { color:var(--foreground); margin:0; }
+.run-panel .failure { border:1px solid var(--danger); background:color-mix(in srgb,var(--danger) 10%,var(--surface)); border-radius:.5rem; padding:.75rem 1rem; }
+.run-panel .notices { background:var(--accent); border:1px solid var(--border); border-radius:.5rem; padding:.5rem .5rem .5rem 1.75rem; margin:0; }
+.run-panel .summary { white-space:pre-wrap; }
+.run-panel dl { display:grid; grid-template-columns:max-content 1fr; gap:.25rem 1rem; }
+.run-panel dd { margin:0; }
 .agent-setting-switch { display: flex; align-items: center; justify-content: space-between; gap: 1rem; min-width: 0; }
 .agent-setting-switch input { position: absolute; opacity: 0; width: 1px; height: 1px; }
 .agent-setting-switch .switch-track { flex: 0 0 auto; }

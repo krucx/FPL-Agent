@@ -335,6 +335,7 @@ class ReviewService:
         return {
             "approved": True,
             "plan_id": plan_id,
+            "gameweek": rec.snap.gameweek,
             "checklist": checklist,
             "apply": (
                 None if result is None else {"success": result.success, "message": result.message}

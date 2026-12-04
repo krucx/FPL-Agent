@@ -68,9 +68,14 @@ export function PlanDiff({
         <dt>Projected points</dt>
         <dd>
           {pts(plan.projected_points)} vs {pts(plan.keep_points)} keeping the current team (
-          {signed(plan.net_gain)} after the hit)
+          {signed(plan.net_gain)} {plan.hit_cost > 0 ? "after the hit" : "net"})
         </dd>
       </dl>
+      <div className="plan-summary" role="group" aria-label="Current Plan summary">
+        <strong>Current Plan summary</strong>
+        <p>{plan.transfers.length ? plan.transfers.map((t) => `${t.out.name} out, ${t.in.name} in`).join("; ") : "No transfers are proposed."}</p>
+        <p>Projected points: {pts(plan.projected_points)} vs {pts(plan.keep_points)} keeping the current team ({signed(plan.net_gain)} {plan.hit_cost > 0 ? "net after the hit" : "net"}).</p>
+      </div>
       <Pitch
         label="Proposed team"
         xi={plan.xi}

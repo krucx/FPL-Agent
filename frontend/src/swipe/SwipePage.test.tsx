@@ -42,7 +42,7 @@ test("buttons and keyboard save transfer and bench Swipes before Continue", asyn
     { reactions: [{ player_id: 101, kind: "accept" }, { player_id: 102, kind: "start" }] },
   ]);
   await user.click(screen.getByRole("button", { name: "Continue to Plan" }));
-  expect(await screen.findByText("Your Plan is ready.")).toBeTruthy();
+  expect(await screen.findByRole("link", { name: "Return to Plan" })).toBeTruthy();
 });
 
 test("supports undo, backtracking and revisiting a saved reaction", async () => {

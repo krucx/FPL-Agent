@@ -41,7 +41,7 @@ from fpl_agent.snapshot import (
     validate,
 )
 from fpl_agent.telemetry import trace_url
-from fpl_agent.workflow.explain import explain_plan
+from fpl_agent.workflow.explain import deterministic_explanation, explain_plan
 from fpl_agent.workflow.interpret import LastGood, interpret_preferences
 from fpl_agent.workflow.lessons import apply_lessons
 from fpl_agent.workflow.preferences import to_plan_rules
@@ -70,6 +70,7 @@ class State(TypedDict, total=False):
     gameweek: int
     team: dict[str, Any]
     rules: dict[str, Any]
+    base_rules: dict[str, Any]
     rules_override: dict[str, Any]
     projections: dict[str, Any]
     lessons_applied: list[str]
@@ -262,6 +263,45 @@ class RecommendationWorkflow:
             values.get("reactions", []),
         )
         return self._to_run(values, finished=False)
+
+    def reopen_swipes(self, run_id: str, reactions: list[Reaction]) -> Run:
+        cfg: Any = {"configurable": {"thread_id": run_id}}
+        values = dict(self.graph.get_state(cfg).values)
+        if not values.get("plan") or not values.get("snapshot_path"):
+            raise ValueError("this Run has no finished Plan to reopen")
+        snap = self._snap(values)
+        problems = validate(snap, now=self._now())
+        if problems:
+            raise ValueError("the stored Snapshot is no longer valid: " + "; ".join(problems))
+        base: dict[str, Any] = values.get("base_rules") or values["rules"]
+        reaction_rules, _prefs = apply_reactions(
+            snap, _team_from(values["team"]), reactions, self.store.load_preferences()
+        )
+        merged = dict(base)
+        for key in ("accepted", "locks", "bans", "start_preferences"):
+            merged[key] = sorted(set(base.get(key, [])) | set(reaction_rules.get(key, [])))
+        plan = make_plan(
+            snap,
+            _team_from(values["team"]),
+            to_plan_rules(merged),
+            projections=_proj_from(values["projections"]),
+        )
+        current: list[dict[str, object]] = [
+            {"player_id": r.player_id, "kind": r.kind} for r in reactions
+        ]
+        updates = {
+            "rules": merged,
+            "reactions": current,
+            "plan": plan_doc(plan),
+            "explanation": deterministic_explanation(plan),
+            "notices": ["Plan explanation refreshed after Shortlist changes."],
+        }
+        self.graph.update_state(cfg, updates)
+        values = dict(self.graph.get_state(cfg).values)
+        self.store.save_swipes(run_id, values["gameweek"], values.get("shortlist", []), current)
+        run = self._to_run(values, finished=True)
+        self.store.save_run(run)
+        return run
 
     def swipe_cutoff(self, run_id: str) -> datetime | None:
         cfg: Any = {"configurable": {"thread_id": run_id}}
@@ -480,7 +520,7 @@ class RecommendationWorkflow:
         }
 
     def _swipe(self, s: State) -> State:
-        rules, prefs = apply_reactions(
+        rules, _prefs = apply_reactions(
             self._snap(s),
             _team_from(s["team"]),
             [Reaction(**r) for r in s.get("reactions", [])],
@@ -493,8 +533,7 @@ class RecommendationWorkflow:
         merged["start_preferences"] = sorted(
             set(merged.get("start_preferences", [])) | set(rules["start_preferences"])
         )
-        self.store.save_preferences(prefs)
-        return {"rules": merged, "waiting_for_swipes": False}
+        return {"base_rules": dict(s["rules"]), "rules": merged, "waiting_for_swipes": False}
 
     def _explain(self, s: State) -> State:
         plan = plan_from_doc(s["plan"])

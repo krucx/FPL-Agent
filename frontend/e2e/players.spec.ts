@@ -21,7 +21,7 @@ test("PlayerSearch works from the keyboard, passes axe, and captures U2 screens"
   }
 
   await page.goto("/");
-  await expect(page.getByRole("heading", { name: /Gameweek 14 review/ })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Gameweek 14" })).toBeVisible();
   await page.getByText("Edit this Plan").click();
   await expectNoSeriousA11yIssues(page);
 

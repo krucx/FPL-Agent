@@ -250,9 +250,10 @@ class RecommendationWorkflow:
         snap = self._snap(state.values)
         team = _team_from(state.values["team"])
         apply_reactions(snap, team, reactions, self.store.load_preferences())
-        current = {r["player_id"]: r for r in state.values.get("reactions", [])}
-        current.update({r.player_id: {"player_id": r.player_id, "kind": r.kind} for r in reactions})
-        self.graph.update_state(cfg, {"reactions": list(current.values())})
+        # The client sends the complete current review state so Undo and edits can
+        # remove or replace a prior reaction in this checkpoint.
+        current = [{"player_id": r.player_id, "kind": r.kind} for r in reactions]
+        self.graph.update_state(cfg, {"reactions": current})
         values = self.graph.get_state(cfg).values
         self.store.save_swipes(
             run_id,

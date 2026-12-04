@@ -57,7 +57,7 @@ jobs:
   frontend:
     name: frontend
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: frontend
@@ -71,6 +71,15 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm test
+      # End-to-end test: starts the real backend, so it needs uv, its deps and a browser.
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: backend/uv.lock
+      - run: uv sync --frozen
+        working-directory: backend
+      - run: npx playwright install --with-deps chromium
+      - run: npm run e2e
 
   # infra/test.sh lints launchd plists with `plutil`, which only exists on macOS.
   infra:

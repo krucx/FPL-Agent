@@ -7,6 +7,9 @@ dependencies = [
     "fpl-agent",
 ]
 
+[project.scripts]
+fpl-eval = "fpl_evals.cli:main"
+
 [dependency-groups]
 dev = ["pytest>=8", "ruff>=0.6"]
 

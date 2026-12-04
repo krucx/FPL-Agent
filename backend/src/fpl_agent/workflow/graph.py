@@ -116,6 +116,7 @@ class RecommendationWorkflow:
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
         interrupt_before: tuple[str, ...] = (),
         tracer: Tracer | None = None,
+        prompt_version: str | None = None,
     ) -> None:
         self.store, self.snapshots = store, snapshots
         self._fetch_snapshot, self._fetch_team = fetch_snapshot, fetch_team
@@ -123,6 +124,7 @@ class RecommendationWorkflow:
         self._attempts, self._delay, self._sleep = fetch_attempts, retry_delay_s, sleep
         self._budget, self._reserve, self._now = time_budget_s, llm_reserve_s, now
         self._tracer = tracer or trace.get_tracer("fpl_agent.workflow")
+        self._prompt_version = prompt_version
         self._routers: dict[str, Router] = {}
         self._snaps: dict[str, Snapshot] = {}
         self._conn = sqlite3.connect(store.path, check_same_thread=False)
@@ -310,7 +312,13 @@ class RecommendationWorkflow:
         before = _calls(router)
         record_before = len(router.records) if router else 0
         prefs = self.store.load_preferences()
-        result = interpret_preferences(prefs, snap, router, last_good=self.store.load_last_good())
+        result = interpret_preferences(
+            prefs,
+            snap,
+            router,
+            last_good=self.store.load_last_good(),
+            **({"prompt_version": self._prompt_version} if self._prompt_version else {}),
+        )
         if result.output is not None:
             last = LastGood(result.output, prefs.strategy, s["started_at"], snap.gameweek)
             self.store.save_last_good(last)
@@ -358,7 +366,12 @@ class RecommendationWorkflow:
         router = self._router(s)
         before = _calls(router)
         record_before = len(router.records) if router else 0
-        explanation, notice = explain_plan(plan, self._snap(s), router)
+        explanation, notice = explain_plan(
+            plan,
+            self._snap(s),
+            router,
+            **({"prompt_version": self._prompt_version} if self._prompt_version else {}),
+        )
         latency, rejections = _router_metrics(router, record_before)
         return {
             "explanation": explanation,

@@ -55,9 +55,10 @@ class FplHistorySource:
         minutes = {int(item["id"]): int(item["stats"].get("minutes", 0)) for item in live_elements}
         positions = {int(p["id"]): int(p["element_type"]) for p in bootstrap["elements"]}
         candidate_ids = _top_candidates(live_elements, positions, self.candidate_limit)
-        prior_picks = target_picks = None
+        prior_picks = None
         season_history: list[dict[str, Any]] = []
         target_transfers: list[dict[str, Any]] = []
+        transfers_before: list[dict[str, Any]] = []
         owner_points = None
         squad_ids: set[int] = set()
         if team_id is not None:
@@ -65,9 +66,9 @@ class FplHistorySource:
                 raise ValueError("Gameweek 1 has no prior squad in current-season FPL history")
             season_history = self._get(f"/entry/{team_id}/history/").get("current", [])
             transfers = self._get(f"/entry/{team_id}/transfers/")
+            transfers_before = [t for t in transfers if int(t.get("event", 0)) < gameweek]
             target_transfers = [t for t in transfers if int(t.get("event", 0)) == gameweek]
             prior_picks = self._get(f"/entry/{team_id}/event/{gameweek - 1}/picks/")
-            target_picks = self._get(f"/entry/{team_id}/event/{gameweek}/picks/")
             squad_ids = {int(p["element"]) for p in prior_picks.get("picks", [])}
             row = next((e for e in season_history if int(e.get("event", 0)) == gameweek), None)
             if row and row.get("points") is not None:
@@ -101,8 +102,8 @@ class FplHistorySource:
                 "candidate_ids": candidate_ids,
                 "entry_history_current": season_history,
                 "transfers_for_gameweek": target_transfers,
+                "transfers_before_gameweek": transfers_before,
                 "picks_before_gameweek": prior_picks,
-                "picks_for_gameweek": target_picks,
             },
             owner_override_points=owner_points,
         )

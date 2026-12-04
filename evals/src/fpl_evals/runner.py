@@ -37,6 +37,7 @@ class ReplayObservation:
     chip_baseline_points: int | None = None
     owner_override_points: int | None = None
     judge_explanation_score: float | None = None
+    preferences: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -48,6 +49,7 @@ class EvaluationResult:
     call_cap: int
     llm_calls: int
     score: ReplayScore
+    preferences: dict[str, Any] = field(default_factory=dict)
 
     @property
     def passed(self) -> bool:
@@ -87,6 +89,8 @@ def run_evaluation(
         raise ValueError("prompt version and model are required")
     if call_cap < 1:
         raise ValueError("call cap must be positive")
+    if call_cap > DEFAULT_CALL_CAP:
+        raise ValueError(f"call cap cannot exceed {DEFAULT_CALL_CAP}")
     router = router_factory(model=model, call_cap=call_cap)
     if router.config.call_cap > call_cap:
         raise ValueError("router call cap exceeds the requested eval session cap")
@@ -137,4 +141,5 @@ def run_evaluation(
         call_cap,
         calls,
         score,
+        observation.preferences,
     )

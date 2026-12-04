@@ -28,3 +28,18 @@ uses it as a secondary explanation score. The scorer reports realised points, ca
 chip value, Hit efficiency, grounding and schema results, preference adherence, judge score and
 points against the owner's historical outcome. A replay passes only when the output schema is
 valid and there are zero ungrounded claims.
+
+## Run a replay
+
+The installed `fpl-eval` command runs the production Recommendation workflow with the saved
+Preferences and the history-backed dry-run adapter. Set `FPL_TEAM_ID` to the FPL entry id first:
+
+```sh
+FPL_TEAM_ID=6309720 uv run --project evals fpl-eval replay \
+  --gameweek 12 --prompt-version explain-v1 --model claude-sonnet --data-dir data
+```
+
+It writes only FPL responses to `data/eval-cache`; reconstructed Snapshots are held in memory and
+workflow state uses a temporary directory. FPL requests use the client's rate limit and LLM calls
+are capped at 40 per session. Use `--data-dir` before or after `replay` to select the agent data
+directory.

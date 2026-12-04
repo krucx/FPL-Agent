@@ -97,7 +97,8 @@ class WorkflowService:
             snapshots=self.snapshots,
             fetch_snapshot=fetch_snapshot or live_snapshot(tracer=self._tracer),
             fetch_team=fetch_team or team_file(self.data_dir / "team.json"),
-            router_factory=router_factory or default_router_factory(self.data_dir, tracer=self._tracer),
+            router_factory=router_factory
+            or default_router_factory(self.data_dir, tracer=self._tracer),
             tracer=self._tracer,
         )
         self._background = background

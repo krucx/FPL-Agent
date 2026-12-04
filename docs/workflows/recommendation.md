@@ -1,0 +1,28 @@
+# Recommendation
+
+## 1. Information sources
+
+The Run takes a [Snapshot](../GLOSSARY.md#snapshot) from FPL's `/bootstrap-static/` and `/fixtures/` endpoints. It reads the signed-in `my-team` data for the squad, selling prices, bank, and free transfers; if credentials are missing, it uses `data/team.json`. It reads [Preferences](../GLOSSARY.md#preferences), saved [Swipes](../GLOSSARY.md#swipe), and enabled [Lessons](../GLOSSARY.md#lesson) from the backend data directory. The API starts it with `POST /api/runs`; the workflow validates the Snapshot freshness and stores it before planning.
+
+## 2. Strategy
+
+Preferences contain the owner's [Strategy](../GLOSSARY.md#strategy), preset, [Conviction bets](../GLOSSARY.md#conviction-bet), formation, [Hit](../GLOSSARY.md#hit) policy, and [Horizon](../GLOSSARY.md#horizon). The preset provides default rules; Strategy text and other preferences are interpreted into bounded planning rules. A [Lock](../GLOSSARY.md#lock) requires a player in the squad (or prevents selling an owned player); a [Ban](../GLOSSARY.md#ban) requires the player out. The optimiser applies those rules when choosing the [Plan](../GLOSSARY.md#plan). For example, a two-player outgoing transfer is considered against its hit and projected gain over the Horizon, subject to squad legality from the Snapshot.
+
+## 3. Memory and reasoning
+
+The checkpointed graph runs these stages in order. **Deterministic code:** `fetch` validates and stores the Snapshot and team; `project` computes player points; `lessons` applies enabled adjustments; `shortlist` selects candidate targets; `optimise` builds the Plan from rules and projections. **LLM:** `interpret` uses prompt: `interpret@v1` to translate Strategy text to rules, then `shortlist` may use prompt: `shortlist-reasons@v1` for grounded card reasons; `explain` uses prompt: `explain@v1` for the Plan explanation. Grounding checks reject unsupported names and numbers. If the model is unavailable, deterministic planning still produces a Plan with a notice. A Run checkpoint lives in `agent.db`; Snapshots live under `data/snapshots/`.
+
+```mermaid
+flowchart LR
+  A[Fetch and validate] --> B[Interpret Preferences<br/>LLM]
+  B --> C[Project]
+  C --> D[Apply Lessons]
+  D --> E[Build Shortlist<br/>reasons may use LLM]
+  E --> F[Optimise Plan]
+  F --> G[Explain<br/>LLM and grounding]
+```
+
+## 4. Examples
+
+Use [the trimmed Snapshot excerpt](snapshot-excerpt.json); it is copied from the checked-in fixture, not a live team. For a real run, open its History Trace link in Langfuse and inspect `recommendation.run` and child stage spans; setup is in [`infra/README.md`](../../infra/README.md). Grafana's **FPL Runs** dashboard plots `fpl_run_duration_seconds`, `fpl_workflow_stage_duration_seconds`, `fpl_grounding_failures_total`, and `fpl_run_total`; the per-run call count is `fpl_run_llm_calls_total`. Sample workflow payloads are in [`backend/tests/workflow`](../../backend/tests/workflow).
+

@@ -1,0 +1,20 @@
+{
+  "source_fixture": "backend/tests/fixtures/bootstrap-static.json",
+  "event": {
+    "id": 12,
+    "name": "Gameweek 12",
+    "deadline_time": "2026-11-27T18:30:00Z",
+    "finished": true,
+    "is_previous": true
+  },
+  "player": {
+    "id": 1,
+    "web_name": "Raya",
+    "team": 1,
+    "element_type": 1,
+    "now_cost": 62,
+    "status": "a",
+    "total_points": 65
+  },
+  "fixture_source": "backend/tests/fixtures/fixtures.json"
+}

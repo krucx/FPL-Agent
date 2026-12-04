@@ -1,0 +1,29 @@
+# Scheduled re-check
+
+## 1. Information sources
+
+The backend scheduler reads the next [Deadline](../GLOSSARY.md#deadline) from the latest FPL [Snapshot](../GLOSSARY.md#snapshot), the scheduled Run and its Plan, approval state, and fresh player status and price data. The scheduler runs inside the backend service in Compose. Timing comes from the Snapshot deadline; the lead and reminder timing can be configured in the data directory.
+
+## 2. Strategy
+
+The scheduler starts the main Run at the configured lead time (24 hours by default), notifies when its Plan is ready, checks for changed status among planned players and a target price rising above its planned buy price at Deadline minus three hours, then reminds before Deadline if there is no Approval. A re-check only runs when those specific changes are detected. For example, a target whose price rose above the Plan's buy price triggers a new Run; an unrelated player's status change does not.
+
+## 3. Memory and reasoning
+
+**Deterministic code** compares the old and current signatures, starts the re-check using the original rules, records milestone state in `data/schedule.json`, and sends notifications. It may continue an overdue Swipe Run. This workflow makes no LLM decision itself; a re-check starts the normal Recommendation workflow and its prompts. The scheduler does not apply a Plan unless auto-apply has been explicitly enabled.
+
+```mermaid
+flowchart LR
+  A[Read FPL Deadline] --> B[Start main Run]
+  B --> C[Notify when Plan completes]
+  C --> D[Compare planned statuses and target price]
+  D -->|changed| E[Start re-check Run]
+  D -->|unchanged| F[Keep Plan]
+  E --> G[Reminder before Deadline if unapproved]
+  F --> G
+```
+
+## 4. Examples
+
+Timing, stale-player, and re-check behavior are tested in [`backend/tests/test_schedule.py`](../../backend/tests/test_schedule.py). Scheduler state is stored in `data/schedule.json`; the tests use temporary directories and simulated deadlines. Watch `fpl_run_total`, `fpl_run_duration_seconds`, and `fpl_workflow_stage_duration_seconds` in **FPL Runs** and **FPL Agent Health**. Re-check Runs have their own History Trace link in Langfuse.
+

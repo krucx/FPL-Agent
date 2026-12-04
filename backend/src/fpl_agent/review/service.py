@@ -68,12 +68,13 @@ class ReviewService:
         data_dir: Path,
         *,
         rules: Callable[[], PlanRules] = PlanRules,
-        fallbacks: list[str] | None = None,
+        fallbacks: list[str] | Callable[[], list[str]] | None = None,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self._dir = Path(data_dir)
         self._rules = rules
-        self._fallbacks = list(fallbacks or [])
+        static = [] if callable(fallbacks) else list(fallbacks or [])
+        self._fallbacks = fallbacks if callable(fallbacks) else lambda: static
         self._now = now
         self._records: dict[str, _Record] = {}
         self._approved: set[str] = set()
@@ -189,7 +190,7 @@ class ReviewService:
         if store:
             self._records[plan_id] = rec
         prices = {o.player_id: o.selling_price for o in rec.team.players}
-        extra = [f"Fallback used: {f}" for f in self._fallbacks]
+        extra = [f"Fallback used: {f}" for f in self._fallbacks()]
         return plan_view(sq, rec.plan, plan_id, old_prices=prices, extra_warnings=extra)
 
     @staticmethod

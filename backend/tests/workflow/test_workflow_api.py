@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from typing import Any
 
@@ -11,7 +12,7 @@ from fastapi.testclient import TestClient
 from wf_support import GOOD_EXPLANATION, NO_OPINION, league_snapshot, reply, router_factory
 
 from fpl_agent.snapshot import SnapshotStore
-from fpl_agent.workflow import Run
+from fpl_agent.workflow import AgentStore, Preferences, Run
 from fpl_agent.workflow.api import WorkflowService, workflow_router
 from plan_helpers import team
 
@@ -163,3 +164,58 @@ def test_the_review_plan_follows_the_owners_preferences(tmp_path: Path) -> None:
 
     client.post("/api/runs")  # a finished Run's rules take over
     assert svc.current_rules().max_hits == 0
+
+
+def review_warnings(data_dir: Path) -> list[str]:
+    from fpl_agent.api import create_app
+
+    client = TestClient(create_app(data_dir, frontend_dist=None), base_url="http://localhost")
+    return client.get("/api/review").json()["plan"]["warnings"]  # type: ignore[no-any-return]
+
+
+def write_review_data(data_dir: Path) -> None:
+    SnapshotStore(data_dir).save(league_snapshot())
+    t = team()
+    doc = {
+        "bank": t.bank,
+        "free_transfers": t.free_transfers,
+        "players": [{"id": p.player_id, "selling_price": p.selling_price} for p in t.players],
+    }
+    (data_dir / "team.json").write_text(json.dumps(doc))
+
+
+def test_the_approve_screen_warns_when_the_run_fell_back(tmp_path: Path) -> None:
+    write_review_data(tmp_path)
+    store = AgentStore(tmp_path / "agent.db")
+    notice = "Your strategy text could not be interpreted (down); this Plan uses your presets."
+    store.save_run(Run("r1", "done", "2026-12-04T10:00:00", gameweek=14, notices=[notice]))
+
+    assert f"Fallback used: {notice}" in review_warnings(tmp_path)
+
+
+def test_the_approve_screen_warns_when_the_latest_run_failed(tmp_path: Path) -> None:
+    write_review_data(tmp_path)
+    failure = {"stage": "fetch", "message": "FPL down", "manual_fallback": {}}
+    AgentStore(tmp_path / "agent.db").save_run(
+        Run("r1", "failed", "2026-12-04T10:00:00", failure=failure)
+    )
+
+    warnings = review_warnings(tmp_path)
+
+    assert any("latest Run failed at the fetch step" in w for w in warnings)
+
+
+def test_uninterpreted_strategy_text_is_a_fallback_too(tmp_path: Path) -> None:
+    write_review_data(tmp_path)
+    AgentStore(tmp_path / "agent.db").save_preferences(Preferences(strategy="no hits"))
+
+    assert any("not been interpreted" in w for w in review_warnings(tmp_path))
+
+
+def test_a_clean_run_adds_no_fallback_warning(tmp_path: Path) -> None:
+    write_review_data(tmp_path)
+    AgentStore(tmp_path / "agent.db").save_run(
+        Run("r1", "done", "2026-12-04T10:00:00", gameweek=14)
+    )
+
+    assert not any(w.startswith("Fallback used") for w in review_warnings(tmp_path))

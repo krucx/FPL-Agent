@@ -159,6 +159,27 @@ class WorkflowService:
             return PlanRules()
         return to_plan_rules(merge_rules(self.store.load_preferences(), {}, gw))
 
+    def fallbacks_used(self) -> list[str]:
+        """What the review's Plan had to fall back on, for the Approve screen's warnings: the
+        latest Run's notices, or why its rules could not be used."""
+        snap = self.snapshots.latest()
+        if snap is None:
+            return []
+        run = self.store.latest_run()
+        if run is None or run.gameweek not in (None, snap.gameweek):
+            if self.store.load_preferences().strategy.strip():
+                return [
+                    "your strategy text has not been interpreted for this Gameweek yet; this "
+                    "Plan uses your presets and settings only"
+                ]
+            return []
+        if run.status == "failed" and run.failure:
+            return [
+                f"the latest Run failed at the {run.failure['stage']} step "
+                f"({run.failure['message']}); this Plan uses your presets and settings only"
+            ]
+        return list(run.notices) if run.status == "done" else []
+
     # ---- Runs ---------------------------------------------------------------------------
 
     def start_run(self) -> str:

@@ -42,8 +42,11 @@ def create_app(
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=LOCAL_HOSTS)
     workflow = WorkflowService(Path(data_dir))
     # the review's Plan follows the owner's Preferences, as the latest Run interpreted them
+    static = list(fallbacks or [])
     app.state.review = ReviewService(
-        Path(data_dir), rules=workflow.current_rules, fallbacks=fallbacks
+        Path(data_dir),
+        rules=workflow.current_rules,
+        fallbacks=lambda: static + workflow.fallbacks_used(),
     )
     app.include_router(review_router, prefix="/api")
     app.state.workflow = workflow

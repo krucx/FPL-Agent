@@ -40,6 +40,7 @@ decision in `docs/adr/` or `docs/GLOSSARY.md` differs from the spec, the ADR and
 - Domain docs are single-context: read [docs/GLOSSARY.md](docs/GLOSSARY.md) and the relevant
   decisions in [docs/adr](docs/adr) when changing domain behaviour. See
   [docs/agents/domain.md](docs/agents/domain.md).
+- UI/UX overhaul: read [docs/requirement-spec/decisions-ui-v0.1.md](docs/requirement-spec/decisions-ui-v0.1.md) before changing any screen.
 - Planned layout: `backend/` (Python, FastAPI, LangGraph), `frontend/` (React, Vite,
   TypeScript), `evals/`, `infra/`. See the spec, section 7.
 

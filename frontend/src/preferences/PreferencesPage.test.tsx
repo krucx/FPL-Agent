@@ -1,187 +1,71 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { PreferencesPage } from "./PreferencesPage";
-import { RunPanel } from "./RunPanel";
-import type { Preferences, Run } from "./types";
-import type { Player } from "../players/search";
 
-const EMPTY: Preferences = {
-  strategy: "",
-  presets: [],
-  conviction_bets: [],
-  formation: [],
-  hit_policy: { margin: null, max_hits: null },
-  horizon: 5,
-  auto_apply_unapproved: false,
+const initial = {
+  strategy: "", presets: [], conviction_bets: [], formation: [],
+  hit_policy: { margin: null, max_hits: null }, horizon: 5, auto_apply_unapproved: false,
 };
-
-const PRESETS = [
-  { key: "safe", label: "Play it safe", description: "Discount doubtful players.", rules: {} },
-  { key: "bank_transfers", label: "Save free transfers", description: "Bank it.", rules: {} },
-];
-
-const OPTIONS = {
-  gameweek: 14,
-  positions: [
-    { id: 1, name: "Goalkeeper", short: "GKP", min_play: 1, max_play: 1 },
-    { id: 4, name: "Forward", short: "FWD", min_play: 1, max_play: 3 },
-  ],
-  players: [
-    { id: 7, name: "Saka", team: "ARS", position: 3 },
-    { id: 9, name: "Isak", team: "NEW", position: 4 },
-  ],
-};
-const PLAYERS: Player[] = [
-  { id: 7, web_name: "Saka", full_name: "Bukayo Saka", club_name: "Arsenal", club_code: "ARS", position: "Midfielder", price: 10, availability: "Available", photo_url: null, badge_url: null },
-  { id: 9, web_name: "Isak", full_name: "Alexander Isak", club_name: "Newcastle United", club_code: "NEW", position: "Forward", price: 8, availability: "Available", photo_url: null, badge_url: null },
-];
-
-type Handler = (init: RequestInit | undefined) => { status?: number; body: unknown };
-let routes: Record<string, Handler>;
-let calls: { key: string; body: unknown }[];
-
-function json(status: number, body: unknown): Response {
-  return new Response(JSON.stringify(body), {
-    status,
-    headers: { "Content-Type": "application/json" },
-  });
-}
+const presets = [{ key: "safe", label: "Play it safe", description: "Discount doubtful players.", rules: {} }];
+const options = { gameweek: 14, positions: [
+  { id: 1, name: "Goalkeeper", short: "GKP", min_play: 1, max_play: 1 },
+  { id: 2, name: "Defender", short: "DEF", min_play: 3, max_play: 5 },
+  { id: 3, name: "Midfielder", short: "MID", min_play: 2, max_play: 5 },
+  { id: 4, name: "Forward", short: "FWD", min_play: 1, max_play: 3 },
+] };
+const calls: Array<{ method: string; body?: unknown }> = [];
+let failSave = false;
 
 beforeEach(() => {
-  calls = [];
-  routes = {
-    "GET /api/preferences": () => ({ body: { preferences: EMPTY, presets: PRESETS } }),
-    "GET /api/preferences/options": () => ({ body: OPTIONS }),
-    "GET /api/players": () => ({ body: { gameweek: 14, snapshot_time: "2026-12-04T12:00:00Z", players: PLAYERS } }),
-    "GET /api/runs/latest": () => ({ status: 404, body: { detail: "no Run yet" } }),
-  };
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (url: string, init?: RequestInit) => {
-      const key = `${init?.method ?? "GET"} ${url}`;
-      calls.push({ key, body: init?.body ? JSON.parse(String(init.body)) : undefined });
-      const handler = routes[key];
-      if (!handler) return json(404, { detail: "not found" });
-      const { status = 200, body } = handler(init);
-      return json(status, body);
-    }),
-  );
+  calls.length = 0;
+  failSave = false;
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    const method = init?.method ?? "GET";
+    calls.push({ method, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+    if (url.endsWith("/api/preferences") && method === "GET") return Response.json({ preferences: initial, presets });
+    if (url.endsWith("/api/preferences/options")) return Response.json(options);
+    if (url.endsWith("/api/players")) return Response.json({ players: [], snapshot_time: null, gameweek: 14 });
+    if (url.endsWith("/api/runs/latest")) return Response.json({ detail: "no run" }, { status: 404 });
+    if (method === "PUT") return failSave ? Response.json({ detail: "server rejected" }, { status: 422 }) : Response.json({ preferences: JSON.parse(String(init?.body)) });
+    return Response.json({ detail: "not found" }, { status: 404 });
+  }));
+});
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+function renderSettings(path = "/settings/strategy") {
+  return render(<MemoryRouter initialEntries={[path]}><Routes><Route path="/settings/*" element={<PreferencesPage />} /></Routes></MemoryRouter>);
+}
+
+test("deep links to Preferences subsections and saves toggles immediately with undo", async () => {
+  renderSettings("/settings/strategy");
+  expect(await screen.findByRole("heading", { name: "Strategy and presets" })).toBeTruthy();
+  expect(screen.getByText("Each change applies from the next Run.")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Play it safe" }));
+  await waitFor(() => expect(calls.some((call) => call.method === "PUT" && (call.body as { presets: string[] }).presets.includes("safe"))).toBe(true));
+  expect(await screen.findByRole("status")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+  await waitFor(() => expect((calls.filter((call) => call.method === "PUT").at(-1)?.body as { presets: string[] }).presets).toEqual([]));
 });
 
-afterEach(() => {
-  cleanup();
-  vi.unstubAllGlobals();
+test("strategy text saves on blur and a rejected save preserves the last saved text", async () => {
+  failSave = true;
+  renderSettings();
+  const strategy = await screen.findByRole("textbox", { name: "Strategy" });
+  fireEvent.change(strategy, { target: { value: "Prefer attacking defenders" } });
+  fireEvent.blur(strategy);
+  expect(await screen.findByRole("alert")).toBeTruthy();
+  expect((strategy as HTMLTextAreaElement).value).toBe("");
 });
 
-test("edits and saves strategy, presets, a Conviction bet, formation and Hit policy", async () => {
-  routes["PUT /api/preferences"] = (init) => ({
-    body: { preferences: JSON.parse(String(init?.body)), presets: PRESETS },
-  });
-  render(<PreferencesPage />);
-
-  const strategy = await screen.findByLabelText("Strategy");
-  fireEvent.change(strategy, { target: { value: "No hits unless a double Gameweek" } });
-  fireEvent.click(screen.getByLabelText(/Play it safe/));
-
-  fireEvent.change(screen.getByLabelText("Player"), { target: { value: "Isak" } });
-  fireEvent.click(await screen.findByRole("option", { name: /Isak/ }));
-  fireEvent.change(screen.getByLabelText("Bet"), { target: { value: "ban" } });
-  fireEvent.change(screen.getByLabelText("Until Gameweek"), { target: { value: "16" } });
-  fireEvent.click(screen.getByRole("button", { name: "Add bet" }));
-  expect(screen.getByText(/Ban Isak \(NEW\) until Gameweek 16/)).toBeTruthy();
-
-  fireEvent.change(screen.getByLabelText("Forward max"), { target: { value: "2" } });
-  fireEvent.change(screen.getByLabelText("Hit margin (points)"), { target: { value: "4" } });
-  fireEvent.click(screen.getByRole("button", { name: "Save preferences" }));
-
-  await screen.findByText("Saved.");
-  const put = calls.find((c) => c.key === "PUT /api/preferences");
-  expect(put?.body).toEqual({
-    ...EMPTY,
-    strategy: "No hits unless a double Gameweek",
-    presets: ["safe"],
-    conviction_bets: [{ player_id: 9, kind: "ban", until_gw: 16 }],
-    formation: [{ position: 4, min: 1, max: 2 }],
-    hit_policy: { margin: 4, max_hits: null },
-  });
-});
-
-test("shows why the server refused the preferences", async () => {
-  routes["PUT /api/preferences"] = () => ({
-    status: 422,
-    body: { detail: "players not in the latest FPL data: [9]" },
-  });
-  render(<PreferencesPage />);
-
-  fireEvent.click(await screen.findByRole("button", { name: "Save preferences" }));
-
-  const alert = await screen.findByRole("alert");
-  expect(alert.textContent).toContain("players not in the latest FPL data");
-});
-
-test("removes a Conviction bet", async () => {
-  routes["GET /api/preferences"] = () => ({
-    body: {
-      preferences: { ...EMPTY, conviction_bets: [{ player_id: 7, kind: "lock", until_gw: null }] },
-      presets: PRESETS,
-    },
-  });
-  render(<PreferencesPage />);
-
-  const row = await screen.findByText(/Lock Saka \(ARS\)/);
-  fireEvent.click(within(row.closest("li")!).getByRole("button", { name: "Remove" }));
-
-  expect(screen.queryByText(/Lock Saka/)).toBeNull();
-});
-
-const DONE: Run = {
-  run_id: "abc",
-  status: "done",
-  started_at: "2026-12-04T12:00:00+00:00",
-  gameweek: 14,
-  plan: null,
-  rules: { risk_aversion: 1, hit_margin: 3, max_hits: 1, free_transfer_value: 1, horizon: 5, formation: {}, locks: [], bans: [] },
-  explanation: { summary: "Roll the free transfer.", risks: ["Isak is doubtful."], source: "llm" },
-  notices: ["Your strategy text could not be interpreted (down); this Plan uses your saved presets."],
-  lessons_applied: [],
-  failure: null,
-  llm_calls: 1,
-  finished_at: "2026-12-04T12:01:00+00:00",
-  elapsed_s: 60,
-};
-
-test("runs on demand and shows the explanation, rules and notices", async () => {
-  routes["POST /api/runs"] = () => ({ status: 202, body: { run_id: "abc" } });
-  routes["GET /api/runs/abc"] = () => ({ body: DONE });
-  render(<RunPanel pollMs={1} playerLabel={(id) => `player ${id}`} positions={[]} />);
-
-  fireEvent.click(await screen.findByRole("button", { name: "Run now" }));
-
-  await screen.findByText("Roll the free transfer.");
-  expect(screen.getByText("Isak is doubtful.")).toBeTruthy();
-  expect(screen.getByText(/could not be interpreted/)).toBeTruthy();
-  expect(screen.getByText(/Risk aversion/)).toBeTruthy();
-});
-
-test("a failed run shows the failure and the manual fallback link", async () => {
-  routes["GET /api/runs/latest"] = () => ({
-    body: {
-      ...DONE,
-      status: "failed",
-      explanation: null,
-      rules: null,
-      notices: [],
-      failure: {
-        stage: "fetch",
-        message: "Could not get current FPL data after 3 tries",
-        manual_fallback: { text: "Nothing was changed on your FPL team.", url: "https://fantasy.premierleague.com/transfers" },
-      },
-    },
-  });
-  render(<RunPanel pollMs={1} playerLabel={(id) => `player ${id}`} positions={[]} />);
-
-  const alert = await screen.findByRole("alert");
-  expect(alert.textContent).toContain("Could not get current FPL data");
-  const link = within(alert).getByRole("link");
-  expect(link.getAttribute("href")).toBe("https://fantasy.premierleague.com/transfers");
+test("formation preview lists compact labelled formations and explains newly excluded tiles", async () => {
+  renderSettings("/settings/formation");
+  expect(await screen.findByRole("heading", { name: "Formation" })).toBeTruthy();
+  const list = await screen.findByRole("list", { name: "Possible formations" });
+  expect(list.querySelectorAll("li")).toHaveLength(8);
+  expect(screen.getByText("3-4-3")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Increase Midfielder min" }));
+  expect(await screen.findByRole("listitem", { name: /excluded/i })).toBeTruthy();
+  expect(screen.getByText(/Midfielder requires at least 3 starters/i)).toBeTruthy();
+  expect(list.querySelector(".pitch-mini")?.getAttribute("aria-hidden")).toBe("true");
 });

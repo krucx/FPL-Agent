@@ -1,3 +1,4 @@
+import { noChips } from "../chips/types";
 import type { Player, Review } from "./types";
 
 export const p = (id: number, name: string, position: Player["position"], extra: Partial<Player> = {}): Player => ({
@@ -35,5 +36,6 @@ export const review: Review = {
     bench, projected_points: 61.3, keep_points: 57.8, net_gain: 3.5, chip: null,
     warnings: ["Doubtful: Palmer (75% chance of playing)"],
   },
+  chips: noChips,
   swap_candidates: [p(20, "Salah", "MID", { price: 130 }), p(21, "Isak", "FWD", { price: 90 })],
 };

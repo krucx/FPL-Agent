@@ -9,11 +9,12 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from fpl_agent.chips import UsedChip, advise, load_used_chips
 from fpl_agent.plan import LocksClashError, OwnedPlayer, Plan, PlanRules, Team, make_plan, project
 from fpl_agent.review.checklist import build_checklist
 from fpl_agent.review.view import Squad, current_team_view, fixture_grid, plan_view, swap_candidates
@@ -32,6 +33,10 @@ class EditError(ValueError):
     """The requested edit cannot hold; the message says why."""
 
 
+class ChipError(ValueError):
+    """The chip confirmation does not match what the Plan recommends."""
+
+
 class StalePlanError(Exception):
     def __init__(self, reasons: list[str]) -> None:
         self.reasons = reasons
@@ -46,6 +51,8 @@ class _Record:
     team: Team
     captain_override: int | None
     signature: dict[int, tuple[str, int | None, int]]  # id -> (status, chance, cost)
+    chip: str | None = None  # the chip recommended with this Plan; played only if confirmed
+    chip_warnings: tuple[str, ...] = ()
 
 
 def load_team(path: Path) -> tuple[Team, int | None, int | None]:
@@ -68,15 +75,18 @@ class ReviewService:
         data_dir: Path,
         *,
         rules: Callable[[], PlanRules] = PlanRules,
+        used_chips: Callable[[], list[UsedChip]] | None = None,
         fallbacks: list[str] | None = None,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
     ) -> None:
         self._dir = Path(data_dir)
         self._rules = rules
+        # The seam for sign-in (#12): the signed-in my-team endpoint can supply used chips.
+        self._used_chips = used_chips or (lambda: load_used_chips(self._dir / "team.json"))
         self._fallbacks = list(fallbacks or [])
         self._now = now
         self._records: dict[str, _Record] = {}
-        self._approved: set[str] = set()
+        self._approved: set[tuple[str, str | None]] = set()
 
     # ---- open -----------------------------------------------------------------------------
 
@@ -86,7 +96,17 @@ class ReviewService:
         rules = self._rules()
         plan = make_plan(snap, team, rules)
         sq = Squad(snap, project(snap, rules.horizon, rules.risk_aversion))
-        record = _Record(plan, rules, snap, team, None, self._signature(snap, plan, team))
+        chips = advise(snap, team, self._used_chips(), proj=sq.proj)
+        record = _Record(
+            plan,
+            rules,
+            snap,
+            team,
+            None,
+            self._signature(snap, plan, team),
+            chips.recommended.name if chips.recommended else None,
+            chips.warnings,
+        )
         view = self._plan_view(sq, record)
         club_ids = [sq.players[i]["team"] for i in [*record.signature]]
         return {
@@ -95,6 +115,7 @@ class ReviewService:
             "current_team": current_team_view(sq, team, cap, vice),
             "fixture_grid": fixture_grid(sq, club_ids),
             "plan": view,
+            "chips": asdict(chips),
             "swap_candidates": swap_candidates(sq),
         }
 
@@ -154,20 +175,31 @@ class ReviewService:
         if override is not None:
             plan = self._with_captain(sq, plan, override, strict=captain is not None)
         new = _Record(
-            plan, rules, rec.snap, rec.team, override, self._signature(rec.snap, plan, rec.team)
+            plan,
+            rules,
+            rec.snap,
+            rec.team,
+            override,
+            self._signature(rec.snap, plan, rec.team),
+            rec.chip,
+            rec.chip_warnings,
         )
         return self._plan_view(sq, new)
 
-    def approve(self, plan_id: str) -> dict[str, Any]:
+    def approve(self, plan_id: str, *, play_chip: bool = False) -> dict[str, Any]:
+        """Record the Approval. A chip is played only with its own confirmation (`play_chip`)."""
         rec = self._record(plan_id)
+        if play_chip and rec.chip is None:
+            raise ChipError("no chip is recommended for this Plan, so there is none to play")
         reasons = self.check(plan_id)
         if reasons:
             raise StalePlanError(reasons)
         sq = Squad(rec.snap, project(rec.snap, rec.rules.horizon, rec.rules.risk_aversion))
         view = self._plan_view(sq, rec, store=False)
-        if plan_id not in self._approved:
+        view["chip"] = rec.chip if play_chip else None
+        if (plan_id, view["chip"]) not in self._approved:
             self._append_approval(plan_id, rec, view)
-            self._approved.add(plan_id)
+            self._approved.add((plan_id, view["chip"]))
         return {"approved": True, "plan_id": plan_id, "checklist": build_checklist(view)}
 
     # ---- helpers --------------------------------------------------------------------------
@@ -189,8 +221,10 @@ class ReviewService:
         if store:
             self._records[plan_id] = rec
         prices = {o.player_id: o.selling_price for o in rec.team.players}
-        extra = [f"Fallback used: {f}" for f in self._fallbacks]
-        return plan_view(sq, rec.plan, plan_id, old_prices=prices, extra_warnings=extra)
+        extra = [*rec.chip_warnings, *(f"Fallback used: {f}" for f in self._fallbacks)]
+        view = plan_view(sq, rec.plan, plan_id, old_prices=prices, extra_warnings=extra)
+        view["chip"] = rec.chip
+        return view
 
     @staticmethod
     def _signature(
@@ -233,6 +267,7 @@ class ReviewService:
             "hit_cost": view["hit_cost"],
             "captain": view["captain"]["id"],
             "vice_captain": view["vice_captain"]["id"],
+            "chip": view["chip"],
         }
         with (self._dir / "approvals.jsonl").open("a") as f:
             f.write(json.dumps(entry) + "\n")

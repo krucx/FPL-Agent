@@ -9,6 +9,7 @@ from pydantic import BaseModel
 
 from fpl_agent.plan import LocksClashError
 from fpl_agent.review.service import (
+    ChipError,
     EditError,
     NoSnapshotError,
     ReviewService,
@@ -22,6 +23,11 @@ review_router = APIRouter()
 class EditRequest(BaseModel):
     swap: dict[str, int] | None = None
     captain: int | None = None
+
+
+class ApproveRequest(BaseModel):
+    # The separate chip confirmation; without it no chip is played.
+    play_chip: bool = False
 
 
 def _svc(request: Request) -> ReviewService:
@@ -66,11 +72,15 @@ def edit_plan(plan_id: str, body: EditRequest, request: Request) -> dict[str, An
 
 
 @review_router.post("/plans/{plan_id}/approve")
-def approve_plan(plan_id: str, request: Request) -> dict[str, Any]:
+def approve_plan(
+    plan_id: str, request: Request, body: ApproveRequest | None = None
+) -> dict[str, Any]:
     try:
-        return _svc(request).approve(plan_id)
+        return _svc(request).approve(plan_id, play_chip=body.play_chip if body else False)
     except UnknownPlanError as e:
         raise HTTPException(404, "unknown plan") from e
+    except ChipError as e:
+        raise HTTPException(422, str(e)) from e
     except StalePlanError as e:
         raise HTTPException(409, {"reasons": e.reasons}) from e
     except NoSnapshotError as e:

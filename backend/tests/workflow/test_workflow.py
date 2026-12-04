@@ -18,6 +18,7 @@ from fpl_agent.workflow import (
     Lesson,
     Preferences,
     RecommendationWorkflow,
+    Run,
 )
 from plan_helpers import team
 
@@ -212,3 +213,14 @@ def test_the_cli_report_shows_the_failure_and_the_manual_fallback(tmp_path: Path
 
     assert "failed at fetch" in text
     assert "https://fantasy.premierleague.com/transfers" in text
+
+
+def test_a_run_cut_off_before_its_first_checkpoint_fails_cleanly(tmp_path: Path) -> None:
+    store = AgentStore(tmp_path / "agent.db")
+    store.save_run(Run("lost", "running", "2026-12-04T12:00:00+00:00"))
+
+    run = make_workflow(tmp_path, [], store=store).resume("lost")
+
+    assert run.status == "failed"
+    assert run.failure is not None and "manual_fallback" in run.failure
+    assert store.unfinished_runs() == []

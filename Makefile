@@ -6,7 +6,7 @@ check: lint test
 install:
 	cd backend && uv sync
 	cd evals && uv sync
-	cd frontend && npm install
+	cd frontend && npm install && npx playwright install chromium
 
 lint:
 	cd backend && uv run ruff check . && uv run ruff format --check . && uv run mypy
@@ -18,6 +18,7 @@ test:
 	cd backend && uv run pytest -q
 	cd evals && uv run pytest -q
 	cd frontend && npm test
+	cd frontend && npm run e2e
 	./infra/test.sh
 
 # Fetch, check and store the Snapshot of the next Gameweek (read-only, no sign-in)

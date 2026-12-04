@@ -13,7 +13,7 @@ dependencies = [
   "opentelemetry-api>=1.27",
   "opentelemetry-sdk>=1.27",
   "scipy>=1.17.1",
-  "uvicorn>=0.55.0",
+  "uvicorn>=0.30",
 ]
 
 [project.scripts]

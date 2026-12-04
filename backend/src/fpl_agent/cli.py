@@ -7,6 +7,8 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
+from fpl_agent.api.serve import add_parser as add_serve_parser
+from fpl_agent.api.serve import run as run_serve
 from fpl_agent.fpl_client import FplApiError, FplClient
 from fpl_agent.health import scan
 from fpl_agent.plan.cli import add_parser as add_plan_parser
@@ -31,6 +33,7 @@ def main(
     sub.add_parser("health", help="scan API reachability, next Deadline and chips")
     add_plan_parser(sub)
     add_run_parser(sub)
+    add_serve_parser(sub)
     # allow --data-dir after the subcommand too
     for s in (snap, sub.choices["health"]):
         s.add_argument("--data-dir", type=Path, default=argparse.SUPPRESS)
@@ -39,6 +42,8 @@ def main(
         return run_plan(args)
     if args.cmd == "run":
         return run_workflow(args)
+    if args.cmd == "serve":
+        return run_serve(args)
 
     client = client or FplClient()
     clock = now or datetime.now(UTC)

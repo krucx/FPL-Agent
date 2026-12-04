@@ -228,3 +228,8 @@ __marimo__/
 # FPL-Agent runtime data (Snapshots, traces) and JS deps
 /data/
 node_modules/
+
+# Playwright
+frontend/e2e/.data/
+frontend/test-results/
+frontend/playwright-report/

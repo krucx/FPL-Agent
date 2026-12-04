@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 from wf_support import GOOD_EXPLANATION, NO_OPINION, league_snapshot, reply, router_factory
 
 from fpl_agent.snapshot import SnapshotStore
+from fpl_agent.workflow import Run
 from fpl_agent.workflow.api import WorkflowService, workflow_router
 from plan_helpers import team
 
@@ -113,3 +114,36 @@ def test_a_failed_run_shows_the_failure_and_manual_fallback(tmp_path: Path) -> N
 
     assert run["status"] == "failed"
     assert run["failure"]["manual_fallback"]["url"].startswith("https://")
+
+
+def test_the_app_serves_the_workflow_routes(tmp_path: Path) -> None:
+    from fpl_agent.api import create_app
+
+    client = TestClient(create_app(tmp_path, frontend_dist=None))
+
+    assert client.get("/api/preferences").status_code == 200
+    assert client.get("/api/runs/latest").status_code == 404
+    assert client.get("/api/preferences/options").json()["players"] == []
+
+
+def test_the_app_finishes_a_run_cut_off_by_a_restart(tmp_path: Path) -> None:
+    svc = WorkflowService(tmp_path, background=False)
+    svc.store.save_run(Run("lost", "running", "2026-12-04T12:00:00+00:00"))
+
+    svc.resume_unfinished()
+
+    assert svc.get_run("lost")["status"] == "failed"  # type: ignore[index]
+
+
+def test_client_routes_such_as_preferences_load_the_page_on_reload(tmp_path: Path) -> None:
+    from fpl_agent.api import create_app
+
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    (dist / "index.html").write_text("<div id=root></div>")
+    client = TestClient(create_app(tmp_path / "data", frontend_dist=dist))
+
+    page = client.get("/preferences")
+
+    assert page.status_code == 200 and "root" in page.text
+    assert client.get("/api/nope").status_code == 404

@@ -167,9 +167,25 @@ class WorkflowService:
                 self._active = None
 
     def resume_unfinished(self) -> None:
-        """After a restart, finish any Run that was cut off part-way."""
-        for run_id in self.store.unfinished_runs():
-            self.workflow.resume(run_id)
+        """After a restart, finish any Run that was cut off part-way (one Run at a time)."""
+        pending = self.store.unfinished_runs()
+        with self._lock:
+            if not pending or self._active is not None:
+                return
+            self._active = pending[0]
+
+        def work() -> None:
+            try:
+                for run_id in pending:
+                    self.workflow.resume(run_id)
+            finally:
+                with self._lock:
+                    self._active = None
+
+        if self._background:
+            threading.Thread(target=work, daemon=True).start()
+        else:
+            work()
 
     def get_run(self, run_id: str) -> dict[str, Any] | None:
         run = self.store.get_run(run_id)

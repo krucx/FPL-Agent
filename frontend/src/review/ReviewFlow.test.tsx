@@ -1,0 +1,138 @@
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { ReviewPage } from "./ReviewPage";
+import { review } from "./fixtures";
+
+type Handler = (body: unknown) => { status?: number; json: unknown };
+let routes: Record<string, Handler>;
+let calls: { path: string; body: unknown }[];
+
+beforeEach(() => {
+  calls = [];
+  routes = {
+    "GET /api/review": () => ({ json: review }),
+    "POST /api/plans/plan1/check": () => ({ json: { valid: true, reasons: [] } }),
+    "POST /api/plans/plan1/approve": () => ({
+      json: {
+        approved: true,
+        checklist: {
+          fpl_url: "https://fantasy.premierleague.com/transfers",
+          steps: [{ n: 1, text: "Open the FPL transfers page" }, { n: 2, text: "Transfer out Saka and in Palmer" }],
+        },
+      },
+    }),
+  };
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    const key = `${init?.method ?? "GET"} ${url}`;
+    const body = init?.body ? JSON.parse(init.body as string) : undefined;
+    calls.push({ path: key, body });
+    const h = routes[key];
+    if (!h) return new Response("{}", { status: 404 });
+    const r = h(body);
+    return new Response(JSON.stringify(r.json), { status: r.status ?? 200 });
+  }));
+});
+afterEach(() => vi.unstubAllGlobals());
+
+test("shows the current team with prices, flags, captain and projections", async () => {
+  render(<ReviewPage />);
+  const team = await screen.findByRole("region", { name: "Current team" });
+  expect(within(team).getByText("Haaland")).toBeTruthy();
+  expect(within(team).getAllByText(/£6\.0m/).length).toBeGreaterThan(0);
+  expect(within(team).getByText("Doubtful 75%")).toBeTruthy();
+  expect(within(team).getByTitle("Captain")).toBeTruthy();
+  expect(within(within(team).getByRole("list", { name: "Bench" })).getByText("Flekken")).toBeTruthy();
+});
+
+test("fixture grid highlights doubles and blanks", async () => {
+  render(<ReviewPage />);
+  const grid = await screen.findByRole("table", { name: "Fixture difficulty" });
+  expect(grid.querySelectorAll('[data-kind="double"]').length).toBe(1);
+  expect(grid.querySelectorAll('[data-kind="blank"]').length).toBe(1);
+});
+
+test("plan diff shows transfers, bank, hit, captains and the comparison", async () => {
+  render(<ReviewPage />);
+  const plan = await screen.findByRole("region", { name: "Proposed Plan" });
+  expect(within(plan).getByText(/Saka out \(£10\.0m\)/)).toBeTruthy();
+  expect(within(plan).getByText(/Palmer in \(£10\.5m\)/)).toBeTruthy();
+  expect(within(plan).getByText("No hit")).toBeTruthy();
+  expect(within(plan).getByText(/61\.3 vs 57\.8 keeping the current team/)).toBeTruthy();
+});
+
+test("approve opens warnings and a validity check, then shows the manual checklist", async () => {
+  const user = userEvent.setup();
+  render(<ReviewPage />);
+  await user.click(await screen.findByRole("button", { name: "Approve" }));
+  const alert = await screen.findByRole("alert");
+  expect(within(alert).getByText(/Doubtful: Palmer/)).toBeTruthy();
+  expect(await screen.findByText("Plan is still valid.")).toBeTruthy();
+  expect(calls.some((c) => c.path === "POST /api/plans/plan1/check")).toBe(true);
+
+  await user.click(screen.getByRole("button", { name: "Confirm approval" }));
+  const list = await screen.findByRole("region", { name: "Manual checklist" });
+  expect(within(list).getByText(/Transfer out Saka and in Palmer/)).toBeTruthy();
+  const link = within(list).getByRole("link", { name: /FPL transfers page/ });
+  expect(link.getAttribute("href")).toBe("https://fantasy.premierleague.com/transfers");
+});
+
+test("a stale plan blocks approval and says why", async () => {
+  routes["POST /api/plans/plan1/check"] = () => ({
+    json: { valid: false, reasons: ["Palmer price changed from 10.5m to 10.6m"] },
+  });
+  const user = userEvent.setup();
+  render(<ReviewPage />);
+  await user.click(await screen.findByRole("button", { name: "Approve" }));
+  expect(await screen.findByText(/Palmer price changed/)).toBeTruthy();
+  const confirm = screen.getByRole("button", { name: "Confirm approval" }) as HTMLButtonElement;
+  expect(confirm.disabled).toBe(true);
+  expect(calls.some((c) => c.path.endsWith("/approve"))).toBe(false);
+});
+
+test("approve that finds the plan stale (409) shows the reasons instead of the checklist", async () => {
+  routes["POST /api/plans/plan1/approve"] = () => ({
+    status: 409,
+    json: { detail: { reasons: ["Palmer's availability changed in FPL's data"] } },
+  });
+  const user = userEvent.setup();
+  render(<ReviewPage />);
+  await user.click(await screen.findByRole("button", { name: "Approve" }));
+  await user.click(await screen.findByRole("button", { name: "Confirm approval" }));
+  expect(await screen.findByText(/availability changed/)).toBeTruthy();
+  expect(screen.queryByRole("region", { name: "Manual checklist" })).toBeNull();
+});
+
+test("changing the captain re-optimises through the backend and shows the new plan", async () => {
+  routes["POST /api/plans/plan1/edit"] = () => ({
+    json: { ...review.plan, id: "plan2", captain: review.plan.xi[2], vice_captain: review.plan.xi[3] },
+  });
+  const user = userEvent.setup();
+  render(<ReviewPage />);
+  await screen.findByRole("region", { name: "Proposed Plan" });
+  await user.click(screen.getByText("Edit this Plan"));
+  await user.selectOptions(screen.getByLabelText("Captain"), "9");
+  await waitFor(() => expect(calls.find((c) => c.path.endsWith("/edit"))?.body).toEqual({ captain: 9 }));
+  const facts = await screen.findByText("Captain", { selector: "dt" });
+  expect(facts.nextElementSibling?.textContent).toBe("Palmer");
+});
+
+test("a swap sends out and in ids and an unholdable swap shows the server's message", async () => {
+  routes["POST /api/plans/plan1/edit"] = () => ({ status: 422, json: { detail: "that swap clashes with: Lock X" } });
+  const user = userEvent.setup();
+  render(<ReviewPage />);
+  await screen.findByRole("region", { name: "Proposed Plan" });
+  await user.click(screen.getByText("Edit this Plan"));
+  await user.selectOptions(screen.getByLabelText("Swap out"), "9");
+  await user.selectOptions(screen.getByLabelText("Swap in"), "20");
+  await user.click(screen.getByRole("button", { name: /Re-optimise/ }));
+  expect(await screen.findByText(/clashes with: Lock X/)).toBeTruthy();
+  expect(calls.find((c) => c.path.endsWith("/edit"))?.body).toEqual({ swap: { out: 9, in: 20 } });
+});
+
+test("a missing snapshot shows the reason and can retry", async () => {
+  routes["GET /api/review"] = () => ({ status: 503, json: { detail: "no stored Snapshot" } });
+  render(<ReviewPage />);
+  expect(await screen.findByText(/no stored Snapshot/)).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+});

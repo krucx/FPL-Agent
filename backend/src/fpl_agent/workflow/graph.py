@@ -133,14 +133,30 @@ class RecommendationWorkflow:
 
     def _drive(self, run_id: str, inp: State | None) -> Run:
         cfg: Any = {"configurable": {"thread_id": run_id}}
-        try:
-            self.graph.invoke(inp, cfg)
-        finally:
-            self._routers.pop(run_id, None)
+        if inp is not None or self.graph.get_state(cfg).values:
+            try:
+                self.graph.invoke(inp, cfg)
+            finally:
+                self._routers.pop(run_id, None)
         snapshot = self.graph.get_state(cfg)
-        run = self._to_run(snapshot.values, finished=not snapshot.next)
+        if not snapshot.values:  # cut off before the first checkpoint: nothing to resume
+            run = self._lost(run_id)
+        else:
+            run = self._to_run(snapshot.values, finished=not snapshot.next)
         self.store.save_run(run)
         return run
+
+    def _lost(self, run_id: str) -> Run:
+        known = self.store.get_run(run_id)
+        started = known.started_at if known else self._now().isoformat()
+        failure = {
+            "stage": "start",
+            "message": "The Run stopped before its first step finished; start a new Run.",
+            "manual_fallback": MANUAL_FALLBACK,
+        }
+        return self._to_run(
+            {"run_id": run_id, "started_at": started, "failure": failure}, finished=True
+        )
 
     def _to_run(self, s: dict[str, Any], *, finished: bool) -> Run:
         failure = s.get("failure")

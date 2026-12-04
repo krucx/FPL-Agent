@@ -4,6 +4,7 @@ import { money, pts, signed } from "./format";
 import { Pitch } from "./Pitch";
 import { PlayerSearch } from "../players/PlayerSearch";
 import type { Player as SearchPlayer } from "../players/search";
+import { CollapsibleSection } from "../ui/CollapsibleSection";
 
 export interface EditBody {
   swap?: { out: number; in: number };
@@ -38,9 +39,9 @@ export function PlanDiff({
   const spendable = (plan.bank_after + (selectedOut?.price ?? 0)) / 10;
   const unaffordable = (player: SearchPlayer) => player.price > spendable;
   const overBank = (player: SearchPlayer) => unaffordable(player) ? `£${(player.price - spendable).toFixed(1)}m over your bank` : undefined;
+  const transferSummary = `${plan.transfers.length} transfer${plan.transfers.length === 1 ? "" : "s"}, ${plan.hit_cost === 0 ? "no hit" : `−${plan.hit_cost} point hit`}`;
   return (
-    <section aria-label="Proposed Plan">
-      <h2>Proposed Plan for GW{plan.gameweek}</h2>
+    <CollapsibleSection id="proposed-plan" title={`Proposed Plan for GW${plan.gameweek}`} regionLabel="Proposed Plan" summary={transferSummary}>
       <ul className="transfers">
         {plan.transfers.length === 0 && <li>No transfers; the free transfer is banked.</li>}
         {plan.transfers.map((t) => (
@@ -101,6 +102,6 @@ export function PlanDiff({
           </button>
         </fieldset>
       </details>
-    </section>
+    </CollapsibleSection>
   );
 }

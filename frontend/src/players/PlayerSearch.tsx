@@ -45,8 +45,9 @@ export function PlayerSearch({ label, players, onSelect, selectedId, allow = () 
       if (e.key === "ArrowUp") { e.preventDefault(); setActive((x) => Math.max(0, x < 0 ? results.length - 1 : x - 1)); }
       if (e.key === "Enter" && open && active >= 0 && results[active]) { e.preventDefault(); if (!disabled(results[active]!)) choose(results[active]!); }
     }} />
-    {open && <div className="player-popover"><div className="player-filters">
-      <button className="player-search-close" type="button" onClick={() => { setOpen(false); focusInputAfterClose(); }}>Close</button>
+    {open && <div className="player-popover">
+      <div className="player-popover-header"><strong>Search players</strong><button className="player-search-close" type="button" aria-label="Close search" title="Close search" onClick={() => { setOpen(false); focusInputAfterClose(); }}><svg aria-hidden="true" focusable="false" viewBox="0 0 20 20"><path d="m5 5 10 10M15 5 5 15" /></svg></button></div>
+      <div className="player-filters">
       <label>Position<select aria-label="Filter by position" value={position} onChange={(e) => setPosition(e.target.value)}><option value="">Any</option>{["Goalkeeper", "Defender", "Midfielder", "Forward"].map((value) => <option key={value}>{value}</option>)}</select></label>
       <label>Club<select aria-label="Filter by club" value={club} onChange={(e) => setClub(e.target.value)}><option value="">Any</option>{clubs.map((value) => <option key={value}>{value}</option>)}</select></label>
       <label>Max price<input aria-label="Max price" inputMode="decimal" type="number" min="0" step="0.1" value={maxPrice} onChange={(e) => setMaxPrice(e.target.value)} /></label>
@@ -56,7 +57,7 @@ export function PlayerSearch({ label, players, onSelect, selectedId, allow = () 
       <ul id={listId} role="listbox" aria-label={`${label} results`}>
         {results.length ? results.map((player, index) => <li id={`${listId}-${player.id}`} role="option" aria-disabled={disabled(player)} aria-selected={player.id === selectedId} key={player.id} className={`${active === index ? "active" : ""} ${disabled(player) ? "disabled" : ""}`} onMouseDown={(event) => event.preventDefault()} onMouseEnter={() => setActive(index)} onClick={() => !disabled(player) && choose(player)}><PlayerRow player={player} />{reason?.(player) && <small className="player-reason">{reason(player)}</small>}</li>) : <li className="no-results">No matching players</li>}
       </ul>
-      <span className="visually-hidden" aria-live="polite">{results.length} players available</span>
+      <p className="player-results-count" aria-live="polite">{results.length} {results.length === 1 ? "player" : "players"} available</p>
     </div>}
   </div>;
 }

@@ -14,6 +14,7 @@ test("closes with Escape and restores input focus while retaining search and fil
   fireEvent.focus(input);
   fireEvent.change(input, { target: { value: "Saka" } });
   fireEvent.click(screen.getByRole("checkbox", { name: "Mine" }));
+  expect(screen.getByText("1 player available")).toBeTruthy();
   fireEvent.keyDown(screen.getByRole("checkbox", { name: "Mine" }), { key: "Escape" });
   expect(screen.queryByRole("listbox")).toBeNull();
   expect(document.activeElement).toBe(input);
@@ -27,8 +28,8 @@ test("closes by outside pointer, focus leaving, visible Close, and selection", (
   render(<><PlayerSearch label="Swap out" players={players} onSelect={onSelect} /><button>Outside</button></>);
   const input = screen.getByRole("combobox", { name: "Swap out" });
   fireEvent.focus(input);
-  expect(screen.getByRole("button", { name: "Close" })).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Close" }));
+  expect(screen.getByRole("button", { name: "Close search" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Close search" }));
   expect(screen.queryByRole("listbox")).toBeNull();
   expect(document.activeElement).toBe(input);
   fireEvent.focus(input);

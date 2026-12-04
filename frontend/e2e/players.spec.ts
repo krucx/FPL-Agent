@@ -10,9 +10,17 @@ test("PlayerSearch works from the keyboard, passes axe, and captures U2 screens"
       await page.getByRole("combobox", { name: "Theme" }).selectOption(theme);
       await page.getByRole("button", { name: "Add a player" }).click();
       await search.fill("P99");
-      await expect(page.getByRole("button", { name: "Close" })).toBeVisible();
+      await expect(page.getByRole("button", { name: "Close search" })).toBeVisible();
       await page.screenshot({ path: `../docs/screenshots/ui/polish-p1/bets-${theme}-${width}.png`, fullPage: true });
-      if (width === 390) expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+      if (width === 390) {
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+      }
+      const dropdownBounds = await page.evaluate(() => {
+        const dropdown = document.querySelector<HTMLElement>(".settings-dialog .player-popover")!;
+        const dialog = document.querySelector<HTMLElement>(".settings-dialog")!;
+        return { dropdownBottom: dropdown.getBoundingClientRect().bottom, dialogBottom: dialog.getBoundingClientRect().bottom, viewportBottom: window.innerHeight };
+      });
+      expect(dropdownBounds.dropdownBottom <= dropdownBounds.dialogBottom || dropdownBounds.dropdownBottom <= dropdownBounds.viewportBottom).toBe(true);
       await expectNoSeriousA11yIssues(page);
     }
   }
@@ -47,7 +55,7 @@ test("PlayerSearch works from the keyboard, passes axe, and captures U2 screens"
   await out.fill("P67");
   await expect(page.getByRole("listbox", { name: "Swap out results" })).toBeVisible();
   const swapOut = out;
-  await expect(page.getByRole("button", { name: "Close" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Close search" })).toBeVisible();
   await expectNoSeriousA11yIssues(page);
 
   for (const theme of ["light", "dark"] as const) {
@@ -56,7 +64,7 @@ test("PlayerSearch works from the keyboard, passes axe, and captures U2 screens"
       await page.getByRole("combobox", { name: "Theme" }).selectOption(theme);
       await swapOut.fill("P67 ");
       await swapOut.fill("P67");
-      await expect(page.getByRole("button", { name: "Close" })).toBeVisible();
+      await expect(page.getByRole("button", { name: "Close search" })).toBeVisible();
       await page.screenshot({ path: `../docs/screenshots/ui/polish-p1/plan-${theme}-${width}.png`, fullPage: true });
       if (width === 390) expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
       await expectNoSeriousA11yIssues(page);

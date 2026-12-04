@@ -5,6 +5,7 @@ import { money, signed } from "./format";
 import { ChipConfirm } from "../chips/ChipConfirm";
 import type { ChipAdvice } from "../chips/types";
 import { ChecklistView } from "./ChecklistView";
+import { friendlyChipName } from "./PlanSummary";
 
 type Check =
   | { state: "checking" }
@@ -105,7 +106,7 @@ export function ApproveScreen({
         </li>
         <li>Starting XI: {playerSummary(plan.xi)}</li>
         <li>Bench order: {playerSummary(plan.bench)}</li>
-        <li>Chip: {plan.chip ?? "None"}</li>
+        <li>Chip: {plan.chip ? friendlyChipName(chip?.label ?? plan.chip) : "None"}</li>
         <li>
           Projected {plan.projected_points.toFixed(1)} vs {plan.keep_points.toFixed(1)} keeping the
           current team ({signed(plan.net_gain)} {plan.hit_cost > 0 ? "after the hit" : "net"})

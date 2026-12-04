@@ -127,9 +127,10 @@ class ReviewService:
         snap = self._latest()
         team, cap, vice, used_chips = self._team_data()
         rules = self._rules()
-        plan = make_plan(snap, team, rules)
         sq = Squad(snap, project(snap, rules.horizon, rules.risk_aversion))
         chips = self._chip_advice(snap, team, used_chips, sq.proj)
+        chip = chips.recommended.name if chips.recommended else None
+        plan = make_plan(snap, team, rules, chip=chip)
         lock_sources, ban_sources = self._constraint_sources(snap, rules)
         record = _Record(
             plan,
@@ -138,10 +139,11 @@ class ReviewService:
             team,
             None,
             self._signature(snap, plan, team),
-            chips.recommended.name if chips.recommended else None,
+            chip,
             chips.warnings,
             lock_sources=lock_sources,
             ban_sources=ban_sources,
+            bench_boost_scored=chip == "bboost",
         )
         view = self._plan_view(sq, record)
         club_ids = [sq.players[i]["team"] for i in [*record.signature]]
@@ -180,13 +182,14 @@ class ReviewService:
             return {"valid": True, "reasons": []}
         old_squad = Squad(rec.snap, project(rec.snap, rec.rules.horizon, rec.rules.risk_aversion))
         old_view = self._plan_view(old_squad, rec, store=False)
-        plan = make_plan(latest, team, rec.rules)
         squad = Squad(latest, project(latest, rec.rules.horizon, rec.rules.risk_aversion))
+        chips = self._chip_advice(latest, team, used_chips, squad.proj)
+        chip = chips.recommended.name if chips.recommended else None
+        plan = make_plan(latest, team, rec.rules, chip=chip)
         if rec.captain_override is not None:
             plan = self._with_captain(squad, plan, rec.captain_override, strict=False)
         if rec.vice_override is not None:
             plan = self._with_vice(plan, rec.vice_override, strict=False)
-        chips = self._chip_advice(latest, team, used_chips, squad.proj)
         replacement = _Record(
             plan,
             rec.rules,
@@ -194,9 +197,10 @@ class ReviewService:
             team,
             rec.captain_override,
             self._signature(latest, plan, team),
-            chips.recommended.name if chips.recommended else None,
+            chip,
             chips.warnings,
             rec.vice_override,
+            bench_boost_scored=chip == "bboost",
         )
         new_view = self._plan_view(squad, replacement)
         changed = plan != rec.plan

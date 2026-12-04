@@ -101,10 +101,10 @@ export function ReviewPage() {
       {error && <p role="alert">{error}</p>}
       <TeamComparison current={review.current_team} proposed={plan} players={players} busy={busy} onEdit={edit} />
       <FixturesSection grid={review.fixture_grid} players={players} />
-      <PlanDiff plan={plan} players={players} busy={busy} onEdit={edit} />
+      <PlanDiff plan={plan} players={players} busy={busy} chips={review.chips} onEdit={edit} />
       {undoAvailable && <div className="edit-toast" role="status"><span>Plan updated</span><button type="button" className="button-quiet" disabled={busy} onClick={() => edit({ undo: true })}>Undo</button></div>}
       {review.chips.warnings.length > 0 && <div role="alert" className="warnings"><ul>{review.chips.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul></div>}
-      <CollapsibleSection id="chip-advice" title="Chip advice" defaultOpen={false}>
+      <CollapsibleSection id="chip-advice" title="Chip status" defaultOpen={false}>
         <ChipPanel chips={review.chips} showWarnings={false} />
       </CollapsibleSection>
       {!latestRun?.approved && <a className="button-secondary back-shortlist" href="/swipe">Back to Shortlist</a>}

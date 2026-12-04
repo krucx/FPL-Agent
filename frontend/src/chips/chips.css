@@ -19,6 +19,8 @@
 .chip-sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 .chip-popover { position: absolute; z-index: 5; top: calc(100% + .35rem); left: 0; width: min(18rem, calc(100vw - 2rem)); padding: .7rem .8rem; border: 1px solid var(--border); border-radius: .65rem; background: var(--surface); color: var(--foreground); box-shadow: 0 8px 24px rgb(0 0 0 / .18); }
 .chip-popover p { margin: .3rem 0 0; font-size: .85rem; }
+.chip-schedule { margin-top: .5rem; padding-top: .4rem; border-top: 1px solid var(--border); }
+.chip-schedule span { display: block; margin-top: .25rem; font-size: .78rem; font-weight: 650; }
 .chip-details:not([open]) .chip-popover { display: none; }
 .chip-details:hover .chip-popover, .chip-details:focus-within .chip-popover { display: block; }
 .chip-confirm { border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; margin: 12px 0; background: var(--accent); }

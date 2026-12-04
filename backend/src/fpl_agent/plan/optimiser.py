@@ -21,6 +21,7 @@ from fpl_agent.snapshot import Snapshot
 CANDIDATES_PER_POSITION = 25  # beyond owned and Locked players; keeps a run to a few seconds
 TIE_BREAK = 1e-6  # lowest id wins ties
 BENCH_WEIGHT = 0.01  # a better bench is a tiebreaker, never a reason to transfer
+CHIPS_WITH_NO_HIT = {"wildcard", "freehit"}
 
 
 @dataclass(frozen=True)
@@ -37,6 +38,7 @@ def make_plan(
     rules: PlanRules | None = None,
     *,
     projections: dict[int, Projection] | None = None,
+    chip: str | None = None,
 ) -> Plan:
     """`projections` overrides the ones computed from `rules` (e.g. after Lessons adjust them)."""
     rules = rules or PlanRules()
@@ -50,7 +52,7 @@ def make_plan(
         if projections is not None
         else project(snap, rules.horizon, rules.risk_aversion)
     )
-    ctx = _Context(snap, team, rules, players, proj)
+    ctx = _Context(snap, team, rules, players, proj, chip)
 
     owned = {o.player_id for o in team.players}
     keep = ctx.solve(fixed=frozenset(owned), use_rules=False)
@@ -70,8 +72,10 @@ class _Context:
         rules: PlanRules,
         players: dict[int, dict[str, Any]],
         proj: dict[int, Projection],
+        chip: str | None,
     ) -> None:
         self.snap, self.team, self.rules, self.players, self.proj = snap, team, rules, players, proj
+        self.chip = chip
         self.sell = {o.player_id: o.selling_price for o in team.players}
         self.owned = set(self.sell)
         self.gws = sorted(next(iter(proj.values())).by_gameweek)
@@ -121,20 +125,35 @@ class _Context:
         cost = np.zeros(nvar)
         for k, pid in enumerate(ids):
             pr = self.proj[pid].by_gameweek
-            cost[S(k)] -= BENCH_WEIGHT * sum(pr.values()) / max(G, 1) - TIE_BREAK * pid
+            selection_value = (
+                pr[self.gws[0]]
+                if self.chip == "freehit"
+                else BENCH_WEIGHT * sum(pr.values()) / max(G, 1)
+            )
+            cost[S(k)] -= selection_value - TIE_BREAK * pid
+            if self.chip == "bboost":
+                cost[S(k)] -= pr[self.gws[0]]
             if pid in self.rules.accepted:
                 cost[S(k)] -= 0.25  # small owner preference; feasibility and projections dominate
             for g, gw in enumerate(self.gws):
+                if self.chip == "freehit" and g > 0:
+                    continue
                 cost[X(k, g)] -= pr[gw]
                 if g == 0 and pid in self.rules.start_preferences:
                     cost[X(k, g)] -= 0.5
                 cost[C(k, g)] -= pr[gw]
+                if self.chip == "3xc" and g == 0:
+                    cost[C(k, g)] -= pr[gw]
         free_value = (
             0.0 if self.team.free_transfers >= self.max_free else self.rules.free_transfer_value
         )
         # t - h free transfers used (each forgoes a banked one); h Hits cost points plus the margin
         cost[T] += free_value
-        cost[H] += self.rules.hit_cost + self.rules.hit_margin - free_value
+        cost[H] += (
+            0.0
+            if self.chip in CHIPS_WITH_NO_HIT
+            else self.rules.hit_cost + self.rules.hit_margin - free_value
+        )
 
         rows: list[tuple[dict[int, float], float, float]] = []
 
@@ -169,7 +188,8 @@ class _Context:
         add(budget, -np.inf, self.team.bank + sum(self.sell.values()))
 
         lb, ub = np.zeros(nvar), np.ones(nvar)
-        ub[T], ub[H] = self.season.squad_size, self.rules.max_hits
+        ub[T] = self.season.squad_size
+        ub[H] = self.season.squad_size if self.chip in CHIPS_WITH_NO_HIT else self.rules.max_hits
         if fixed is not None:
             for p in ids:
                 lb[S(idx[p])] = ub[S(idx[p])] = 1.0 if p in fixed else 0.0
@@ -201,9 +221,19 @@ class _Context:
         squad = frozenset(p for p in ids if x[S(idx[p])])
         xi = {gw: frozenset(p for p in ids if x[X(idx[p], g)]) for g, gw in enumerate(self.gws)}
         cap = {gw: next(p for p in ids if x[C(idx[p], g)]) for g, gw in enumerate(self.gws)}
+        if self.chip == "3xc":
+            gw = self.gws[0]
+            cap[gw] = max(xi[gw], key=lambda p: (self.proj[p].by_gameweek[gw], -p))
+        scoring_gws = self.gws[:1] if self.chip == "freehit" else self.gws
         points = sum(
-            self.proj[p].by_gameweek[gw] * (1 + (p == cap[gw])) for gw in self.gws for p in xi[gw]
+            self.proj[p].by_gameweek[gw] * (1 + (p == cap[gw]))
+            for gw in scoring_gws
+            for p in xi[gw]
         )
+        if self.chip == "bboost":
+            points += sum(self.proj[p].by_gameweek[self.gws[0]] for p in squad - xi[self.gws[0]])
+        elif self.chip == "3xc":
+            points += self.proj[cap[self.gws[0]]].by_gameweek[self.gws[0]]
         return _Solution(squad, xi, cap, points)
 
     # ---- clashes --------------------------------------------------------------------------
@@ -254,13 +284,19 @@ class _Context:
                     p_in,
                     self.players[p_in]["web_name"],
                     self.players[p_in]["now_cost"],
-                    self.proj[p_in].total - self.proj[p_out].total,
+                    (
+                        self.proj[p_in].by_gameweek[gw1] - self.proj[p_out].by_gameweek[gw1]
+                        if self.chip == "freehit"
+                        else self.proj[p_in].total - self.proj[p_out].total
+                    ),
                 )
             )
         n = len(transfers)
         free_used = min(n, self.team.free_transfers)
-        hits = n - free_used
-        hit_cost = hits * self.rules.hit_cost
+        hits = 0 if self.chip in {"wildcard", "freehit"} else n - free_used
+        hit_cost = 0 if self.chip in CHIPS_WITH_NO_HIT else hits * self.rules.hit_cost
+        if self.chip in {"wildcard", "freehit"}:
+            free_used = 0
         next_ft = min(self.team.free_transfers - free_used + 1, self.max_free)
         bank_after = (
             self.team.bank
@@ -280,7 +316,7 @@ class _Context:
         }
         return Plan(
             gameweek=gw1,
-            horizon=len(self.gws),
+            horizon=1 if self.chip == "freehit" else len(self.gws),
             transfers=tuple(transfers),
             starting_xi=xi,
             bench=tuple(rest),

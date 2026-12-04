@@ -3,7 +3,7 @@ name: CI
 # Mirrors `make check`. Required status check for branch protection: `ci`.
 on:
   pull_request:
-    branches: [main, integration/ui-overhaul]
+    branches: [main, "integration/**"]
   push:
     branches: [main]
   workflow_call:

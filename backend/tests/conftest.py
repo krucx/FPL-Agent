@@ -10,6 +10,7 @@ import pytest
 @pytest.fixture(autouse=True)
 def never_read_real_keychain(monkeypatch):
     """Application tests always see a missing fake token store, never the user's Keychain."""
+    from fpl_agent import image_cache as image_cache_module
     from fpl_agent.api import app as app_module
     from fpl_agent.applier import MissingCredentials
     from fpl_agent.workflow import service as workflow_service
@@ -23,6 +24,17 @@ def never_read_real_keychain(monkeypatch):
 
     monkeypatch.setattr(app_module, "KeychainTokenStore", EmptyTokenStore)
     monkeypatch.setattr(workflow_service, "KeychainTokenStore", EmptyTokenStore)
+
+    class FakeImage:
+        status_code = 200
+        content = (Path(__file__).parent / "fixtures" / "tiny.png").read_bytes()
+        headers = {"content-type": "image/png"}
+
+        @staticmethod
+        def raise_for_status():
+            return None
+
+    monkeypatch.setattr(image_cache_module.httpx, "get", lambda *_args, **_kwargs: FakeImage())
 
 
 FIXTURES = Path(__file__).parent / "fixtures"

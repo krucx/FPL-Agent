@@ -8,14 +8,15 @@ test("run, review, and dry-run approve a grounded Recommendation", async ({ page
   const startResponse = await started;
   const { run_id: runId } = await startResponse.json();
   await page.waitForResponse(async (response) => response.url().endsWith(`/api/runs/${runId}`) && response.request().method() === "GET" && (await response.json()).status === "done");
+  await page.getByRole("button", { name: "Run details" }).click();
   await expect(page.getByText(/^Finished · Gameweek 14/)).toBeVisible();
 
   await expect(page.getByRole("heading", { name: "Gameweek 14" })).toBeVisible();
 
   const plan = page.getByRole("region", { name: "Proposed Plan" });
-  await expect(plan.getByRole("group", { name: "Current Plan summary" })).toContainText("P99 in");
+  await expect(plan.getByRole("group", { name: "Plan summary" }).getByRole("group", { name: /Transfer: out P87, in P99/ })).toBeVisible();
   await expect(page.getByText("Keep the squad as it is and roll the free transfer.")).toHaveCount(0);
-  await expect(plan.getByText(/P99 in/).first()).toBeVisible();
+  await expect(plan.getByRole("group", { name: /In: P99/ })).toBeVisible();
   await expect(plan.getByText("No hit")).toBeVisible();
   await expect(plan.getByText(/keeping the current team/).first()).toBeVisible();
 

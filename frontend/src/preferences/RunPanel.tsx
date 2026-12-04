@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, api } from "../api";
+import { CollapsibleSection } from "../ui/CollapsibleSection";
 import type { Position, Run, SolverRules } from "./types";
 
 interface Props {
@@ -70,7 +71,10 @@ export function RunPanel({ pollMs, playerLabel, positions, onComplete, showExpla
         </p>
       )}
       {!run && !error && <p className="hint">No run yet. Save your preferences, then run.</p>}
-      {run && <RunDetails run={run} playerLabel={playerLabel} positions={positions} showExplanation={showExplanation} />}
+      {run?.failure && <div role="alert" className="failure"><strong>The run failed at the {run.failure.stage} step.</strong><p>{run.failure.message}</p><p>{run.failure.manual_fallback.text} <a href={run.failure.manual_fallback.url} target="_blank" rel="noreferrer">Open FPL transfers</a></p></div>}
+      {run && <CollapsibleSection id="run-panel-details" title="Run details" defaultOpen={false}>
+        <RunDetails run={run} playerLabel={playerLabel} positions={positions} showExplanation={showExplanation} />
+      </CollapsibleSection>}
     </section>
   );
 }
@@ -83,18 +87,6 @@ function RunDetails({ run, playerLabel, positions, showExplanation }: { run: Run
         {run.gameweek ? ` · Gameweek ${run.gameweek}` : ""}
         {run.elapsed_s !== null ? ` · ${Math.round(run.elapsed_s)}s` : ""} · {run.llm_calls} LLM calls
       </p>
-      {run.failure && (
-        <div role="alert" className="failure">
-          <strong>The run failed at the {run.failure.stage} step.</strong>
-          <p>{run.failure.message}</p>
-          <p>
-            {run.failure.manual_fallback.text}{" "}
-            <a href={run.failure.manual_fallback.url} target="_blank" rel="noreferrer">
-              Open FPL transfers
-            </a>
-          </p>
-        </div>
-      )}
       {run.notices.length > 0 && (
         <ul className="notices">
           {run.notices.map((n) => (
@@ -118,18 +110,17 @@ function RunDetails({ run, playerLabel, positions, showExplanation }: { run: Run
           )}
         </div>
       )}
-      {run.rules && <RulesView rules={run.rules} playerLabel={playerLabel} positions={positions} />}
+      {run.rules && <RulesView id={run.run_id} rules={run.rules} playerLabel={playerLabel} positions={positions} />}
       {run.lessons_applied.length > 0 && <p className="hint">Lessons applied: {run.lessons_applied.join(", ")}</p>}
     </div>
   );
 }
 
-function RulesView({ rules, playerLabel, positions }: { rules: SolverRules } & Omit<Props, "pollMs">) {
+function RulesView({ id, rules, playerLabel, positions }: { id: string; rules: SolverRules } & Omit<Props, "pollMs">) {
   const posName = (id: string) => positions.find((p) => String(p.id) === id)?.name ?? `position ${id}`;
   const formation = Object.entries(rules.formation);
   return (
-    <details className="rules">
-      <summary>Solver rules used</summary>
+    <CollapsibleSection id={`solver-rules-${id}`} title="Solver rules used" defaultOpen={false}>
       <dl>
         <dt>Risk aversion</dt>
         <dd>{rules.risk_aversion}</dd>
@@ -160,6 +151,6 @@ function RulesView({ rules, playerLabel, positions }: { rules: SolverRules } & O
           </>
         )}
       </dl>
-    </details>
+    </CollapsibleSection>
   );
 }

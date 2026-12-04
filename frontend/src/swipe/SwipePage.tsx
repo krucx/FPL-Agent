@@ -12,10 +12,14 @@ type Direction = Swipe["kind"];
 type Point = { x: number; y: number };
 const positions: Record<number, string> = { 1: "Goalkeeper", 2: "Defender", 3: "Midfielder", 4: "Forward" };
 const stamp: Record<Direction, string> = { accept: "Accept", reject: "Reject", skip: "Skip", lock: "Lock", start: "Start", no_preference: "No preference" };
-const playerFor = (card: Card): Player => ({ id: card.player_id, web_name: card.name, full_name: card.name, club_name: card.team, club_code: card.team, position: positions[card.position] ?? "Player", price: card.price, availability: card.availability, photo_url: card.photo_url ?? null, badge_url: card.badge_url ?? null });
+const playerFor = (card: Card, index: Player[]): Player => {
+  const indexed = index.find((player) => player.id === card.player_id);
+  return { id: card.player_id, web_name: card.name, full_name: card.name, club_name: card.team, club_code: card.team, position: positions[card.position] ?? "Player", price: card.price, availability: card.availability, photo_url: card.photo_url ?? indexed?.photo_url ?? null, badge_url: card.badge_url ?? indexed?.badge_url ?? null };
+};
 
 export function SwipePage() {
   const [run, setRun] = useState<Run | null>(null);
+  const [players, setPlayers] = useState<Player[]>([]);
   const [index, setIndex] = useState(0);
   const [swipes, setSwipes] = useState<Swipe[]>([]);
   const [error, setError] = useState("");
@@ -30,6 +34,7 @@ export function SwipePage() {
     const done = new Set(initial.map(x => x.player_id)); setIndex(r.plan && !r.approved ? 0 : r.shortlist.findIndex(x => !done.has(x.player_id)) < 0 ? r.shortlist.length : r.shortlist.findIndex(x => !done.has(x.player_id)));
   }).catch((e: Error) => setError(e.message)), []);
   useEffect(() => { void load(); }, [load]);
+  useEffect(() => { void api<{ players: Player[] }>("/players").then(index => setPlayers(index.players)).catch(() => setPlayers([])); }, []);
   useEffect(() => {
     if (!run || run.status !== "running" || run.plan || run.shortlist?.length) return;
     const timer = window.setInterval(() => { void api<Run>(`/runs/${run.run_id}`).then(setRun).catch((e: Error) => setError(e.message)); }, 1000);
@@ -104,14 +109,15 @@ export function SwipePage() {
   if (!run.shortlist?.length) return <section className="swipe"><h1>Shortlist</h1><p>{run.status === "running" ? "Preparing the Shortlist…" : "Start a Run to prepare the Shortlist."}</p>{run.status !== "running" && <button onClick={() => void api<{ run_id: string }>("/runs", { method: "POST" }).then(r => setRun({ run_id: r.run_id, status: "running", plan: null, shortlist: [] })).catch((e: Error) => setError(e.message))}>Start Run</button>}</section>;
   if (!card) return <section className="swipe"><h1>Review complete</h1>{error && <p role="alert">{error}</p>}<div className="swipe-overview" aria-label="Shortlist overview">{run.shortlist.map((item, i) => { const current = swipes.find(x => x.player_id === item.player_id); return <button key={item.player_id} onClick={() => setIndex(i)}>{i + 1}<span>{current ? stamp[current.kind] : "Not reviewed"}</span></button>; })}</div>{run.plan ? <a href="/">Return to Plan</a> : <button disabled={busy} onClick={() => void decide("continue")}>Continue to Plan</button>}</section>;
   const reaction = swipes.find(x => x.player_id === card.player_id);
+  const visibleStamp = drag.reaction ?? reaction?.kind ?? null;
   const accent = (clubAccents as Record<string, string>)[card.team] ?? "var(--border)";
   return <section className="swipe">
     <header className="swipe-heading"><div><p className="eyebrow">SHORTLIST REVIEW</p><h1>{card.category === "bench" ? "Should he start?" : "Shortlist"}</h1></div><button className="button-secondary" onClick={() => void back()} disabled={busy || index === 0}>Back</button></header>
     <p>Card {index + 1} of {run.shortlist.length} · {positions[card.position]}</p>
     <nav className="swipe-overview" aria-label="Shortlist overview">{run.shortlist.map((item, i) => { const current = swipes.find(x => x.player_id === item.player_id); return <button key={item.player_id} aria-current={i === index ? "step" : undefined} onClick={() => setIndex(i)}>{i + 1}<span>{current ? stamp[current.kind] : "Not reviewed"}</span></button>; })}</nav>
-    <article className={`swipe-card ${drag.reaction ? `reaction-${drag.reaction}` : ""}`} aria-label={`${card.name} ${card.category === "bench" ? "bench player" : "transfer target"}`} style={{ "--club-accent": accent, transform: `translate(${drag.delta.x}px, ${drag.delta.y}px) rotate(${drag.delta.x / 18}deg)` } as React.CSSProperties} onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerUp} onPointerCancel={pointerUp}>
-      {drag.reaction && <span className={`swipe-stamp stamp-${drag.reaction}`} aria-hidden="true">{stamp[drag.reaction]}</span>}
-      <div className="swipe-player"><Avatar player={playerFor(card)} /><div><h2>{card.name}</h2><small>{card.team} · {positions[card.position]}</small></div><strong>£{card.price.toFixed(1)}m</strong></div>
+    <article className={`swipe-card ${visibleStamp ? `reaction-${visibleStamp}` : ""}`} aria-label={`${card.name} ${card.category === "bench" ? "bench player" : "transfer target"}`} style={{ "--club-accent": accent, transform: `translate(${drag.delta.x}px, ${drag.delta.y}px) rotate(${drag.delta.x / 18}deg)` } as React.CSSProperties} onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerUp} onPointerCancel={pointerUp}>
+      {visibleStamp && <span className={`swipe-stamp stamp-${visibleStamp}`} aria-hidden="true">{stamp[visibleStamp]}</span>}
+      <div className="swipe-player"><Avatar player={playerFor(card, players)} /><div><h2>{card.name}</h2><small>{card.team} · {positions[card.position]}</small></div><strong>£{card.price.toFixed(1)}m</strong></div>
       <p>Form {card.form} · xGI {card.xgi.toFixed(2)}</p><p>{card.availability}</p>
       {card.category !== "bench" && <div className="fixture-list"><strong>Next fixtures</strong>{card.fixtures.map((f, i) => <span className={`fixture difficulty-${f.difficulty}`} key={`${f.opponent}-${i}`}><b>{f.opponent}</b><small>{f.home ? "H" : "A"}</small><strong>{f.difficulty}</strong></span>)}{!card.fixtures.length && <span>No fixture</span>}</div>}
       <p>{card.reason}</p>

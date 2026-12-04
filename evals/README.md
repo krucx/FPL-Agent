@@ -1,49 +1,82 @@
-# Recommendation replays
+# Evaluation suite
 
-The eval package loads a completed Gameweek from FPL's current-season API history and passes it
-to a replay engine. The source keeps `history` from each `element-summary` through the Gameweek
-before the replay, reads final points and minutes from `event/{gw}/live`, and deliberately ignores
-`history_past`. Availability is labelled approximate and comes from whether the player actually
-played in the evaluated Gameweek. It does not load or create audit Snapshots.
+## Design note
 
-```python
-from fpl_agent.fpl_client import FplClient
-from fpl_evals import load_gameweek_history, run_evaluation
+The suite answers three questions over completed current-season Gameweeks. CI consumes cached
+JSON bundles only and never constructs an FPL client or LLM Router. The local `replay` workflow
+reconstructs the Recommendation workflow from FPL history; `--judge` adds an LLM judge and is
+never used by CI.
 
-history = load_gameweek_history(FplClient(), gameweek=12, entry_id=6309720)
-result = run_evaluation(
-    history,
-    prompt_version="explain-v1",
-    model="claude-sonnet",
-    replay=my_dry_run_replay_engine,
-    router_factory=my_router_factory,
-    call_cap=40,
-)
-```
+| Question / metric | Computation and baseline | Mode |
+|---|---|---|
+| Schema validity | Required plan fields are present; report valid fraction. Baseline: schema contract. | CI and local |
+| Grounding/source validity | Each cited field/value must exist exactly in the Snapshot and cite its Gameweek; report count of missing, stale, wrong-GW or mismatched claims. Baseline: Snapshot. | CI and local |
+| Preference adherence | Share of applicable locks, bans and hit-policy checks satisfied. Baseline: saved owner preferences. | CI and local |
+| Plan/chip maths | Deterministic realised points; captain adds one extra return, Triple Captain adds two more, Bench Boost adds bench returns, hits subtract their stated cost. | CI and local |
+| Alpha vs owner | Agent realised points minus the owner's actual historical points, per GW. | CI and local |
+| Alpha vs keep team | Agent points minus a no-transfer plan using the owner's prior squad. | CI and local |
+| Alpha vs template | Agent points minus a template-following plan supplied in the bundle/replay. | CI and local |
+| Effects | Report captain, hit, chip, and transfer point contributions separately. Alpha reports each GW, mean and population standard deviation (spread). | CI and local |
+| Prompt rubric | Judge scores faithfulness to Snapshot, clarity, tone, and owner strategy for the selected prompt name/version. | Local only |
 
-The replay engine receives the history bundle and the production `Router`, along with the selected
-prompt version and `dry_run=True`. Its LLM calls must go through that Router; the provided router
-factory receives the chosen model and call cap. If the Router has an `eval_judge` node, the runner
-uses it as a secondary explanation score. The scorer reports realised points, captain result,
-chip value, Hit efficiency, grounding and schema results, preference adherence, judge score and
-points against the owner's historical outcome. A replay passes only when the output schema is
-valid and there are zero ungrounded claims.
+Alpha is retrospective realised points, not causal proof that the agent improved the owner's
+season. Availability in historical replays is approximate (whether a player appeared), and the
+template baseline depends on the supplied template plan. Deterministic result bundles identify
+prompt name/version and model (`none` in CI); local replay results include prompt version, model,
+call count and deterministic scores. Store JSON results alongside a readable summary; do not
+put credentials, prompts, or private tokens in bundles.
 
-## Run a replay
+## Deterministic CI mode
 
-The installed `fpl-eval` command runs the production Recommendation workflow with the saved
-Preferences and the history-backed dry-run adapter. It resolves your FPL entry id from signed-in
-`/api/me/`; run `make fpl-login` first. `FPL_TEAM_ID` is an optional override:
+CI runs `uv run pytest -q` in this project as part of the repository `ci` aggregate. The tests
+exercise the offline evaluator, source checks, and scoring without network or model calls. To
+evaluate a cached bundle locally with exactly the CI metrics:
 
 ```sh
-FPL_TEAM_ID=6309720 uv run --project evals fpl-eval replay \
-  --gameweek 12 --prompt-version explain-v1 --model claude-sonnet --data-dir data
+uv run fpl-eval ci --input path/to/cached-eval.json
 ```
 
-It writes only FPL responses to `data/eval-cache`; reconstructed Snapshots are held in memory and
-workflow state uses a temporary directory. FPL requests use the client's rate limit and LLM calls
-are capped at 40 per session. Use `--data-dir` before or after `replay` to select the agent data
-directory.
+Add `--output data/eval-results/gw.json` to write the structured result and a sibling
+`gw.txt` summary.
+
+The input has a top-level `prompt_name`, `prompt_version`, and `gameweeks` array. Each row has
+`gameweek`, `snapshot` (`gameweek` and a `facts` object), `claims` (objects with `field`,
+`value`, `gameweek`), `plan`, `actual_points`, `availability`, `owner_plan`,
+`keep_team_plan`, and `template_plan`. Point maps use player IDs as JSON keys. The command
+prints machine-readable JSON followed by a one-line summary and exits nonzero for invalid schema
+or source claims. Keep the bundle in the local data folder; it may contain private team history.
+
+## Local history replay and judge
+
+Run `make fpl-login`, then select a finished Gameweek from the current season:
+
+```sh
+FPL_TEAM_ID=6309720 uv run fpl-eval replay --gameweek 12 \
+  --prompt-version explain-v1 --model claude-sonnet --call-cap 40
+```
+
+Add `--judge` only for a local rubric call. The judge is optional and excluded from CI. Use
+`--judge-model` to select a separate model; if omitted, a separately configured `eval_judge`
+router node is used when present, otherwise it follows the generator model:
+
+```sh
+FPL_TEAM_ID=6309720 uv run fpl-eval replay --gameweek 12 \
+  --prompt-version explain-v1 --model claude-sonnet --call-cap 40 --judge \
+  --judge-model judge-model-name --estimated-cost-per-call 0.01
+```
+
+The per-call cost is an owner-supplied estimate in account currency. Before the run, the CLI
+prints the call-cap upper estimate; afterward, it prints the estimate for calls actually used.
+Without a supplied rate, it explicitly reports the cost estimate as unavailable instead of
+guessing a model price.
+
+The replay reads/writes its response cache under `data/eval-cache`, excludes target-GW outcomes
+from the reconstructed pre-deadline projections, and runs in dry-run mode. A call cap applies
+to the session. The current command prints the result JSON; redirect it to a file to retain a
+machine-readable record. Use `--prompt-name` when a selected version does not make the prompt
+name clear. Compare per-GW points deltas and effects before interpreting an overall average; a
+positive mean with a wide spread can hide inconsistent performance. Use `--data-dir` before or
+after `replay` to select the agent data directory.
 
 ## Prompt files
 
@@ -54,11 +87,12 @@ declared placeholders when a file is loaded and reports missing render values an
 as errors. The grounding retry template is stored in the same file. Keep prompt templates free of
 credentials and secrets.
 
-The current inventory is `interpret` (preference interpretation), `explain` (Plan explanation),
-`shortlist-reasons` (Shortlist cards), and `retrospective` (Retrospective narrative). Each v1 file
-matches the former inline prompt. The production workflow defaults to the latest version of each
-prompt; `RecommendationWorkflow` also accepts a `prompt_versions` mapping keyed by prompt name.
-Evals can use the same public lookup without copying version rules:
+The current inventory includes `interpret` (preference interpretation), `explain` (Plan
+explanation), `shortlist-reasons` (Shortlist cards), `retrospective` (Retrospective narrative), and
+`eval-judge` (local eval rubric). Each prompt is versioned independently; the production workflow
+defaults to the latest production version, and `RecommendationWorkflow` accepts a `prompt_versions`
+mapping keyed by prompt name. The eval runner resolves `eval-judge/v1` through the same
+`load_prompt` and `prompt_identity` APIs, and records it as `eval-judge-v1` in the router call.
 
 ```python
 from fpl_agent.llm.prompts import load_prompt, prompt_identity

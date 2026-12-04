@@ -15,6 +15,9 @@ current proposed Plan and do not invoke the optimiser:
 
 The endpoint returns the updated Plan using the existing review representation. It includes
 `edited_by_owner`, `explanation_scope`, `lineup_limits`, and `squad_role` (`xi`, `bench`, or
-`outside`) on review players. Invalid edits return HTTP 422 with a plain `detail` reason and leave
-the stored Plan unchanged. The older `{"swap": {"out": ..., "in": ...}}` payload remains
-available for compatibility and retains its previous optimiser-backed behavior.
+`outside`) on review players, plus `grounding_valid` after a manual edit. `explanation_scope` is
+`describes_agent_plan` for owner-edited Plans; the agent explanation is not regenerated. An edit
+that overrides a saved Conviction bet or Run Swipe includes a warning naming its source and
+player; the saved bet/Swipe remains unchanged. Invalid edits return HTTP 422 with a plain `detail`
+reason and leave the stored Plan unchanged. The older `{"swap": {"out": ..., "in": ...}}`
+payload remains available for compatibility and retains its previous optimiser-backed behavior.

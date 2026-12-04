@@ -81,3 +81,20 @@ test("overview opens a card and editing replaces its saved reaction", async () =
   await user.click(screen.getByRole("button", { name: /Reject/ }));
   expect(bodies.at(-1)).toEqual({ reactions: [{ player_id: 101, kind: "reject" }] });
 });
+
+for (const kind of ["accept", "reject", "skip", "lock"] as const) {
+  test(`shows the saved ${kind} stamp when a card is revisited`, async () => {
+    const savedRun = { ...run, swipes: [{ player_id: 101, kind }] };
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (url === "/api/runs/latest") return new Response(JSON.stringify(savedRun));
+      return new Response("{}", { status: 404 });
+    }));
+    const user = userEvent.setup();
+    render(<SwipePage />);
+    await screen.findByText("Should he start?");
+    await user.click(screen.getByRole("button", { name: new RegExp(`1 ${kind}`, "i") }));
+    const label = kind[0].toUpperCase() + kind.slice(1);
+    expect(screen.getByText(label, { selector: ".swipe-stamp" })).toBeTruthy();
+    expect(screen.getByText(label, { selector: ".current-reaction strong" })).toBeTruthy();
+  });
+}

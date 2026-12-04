@@ -29,7 +29,7 @@ test("This Gameweek has keyboard steps, accessible contrast, and no phone page o
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "Gameweek 14" })).toBeVisible();
   await expect(page.getByText("Keep the squad as it is and roll the free transfer.")).toHaveCount(0);
-  await expect(page.getByRole("group", { name: "Current Plan summary" }).getByText(/P87 out, P99 in/)).toBeVisible();
+  await expect(page.getByRole("group", { name: "Plan summary" }).getByRole("group", { name: /Transfer: out P87, in P99/ })).toBeVisible();
   const shortlistLink = page.getByRole("link", { name: "1 Shortlist" });
   await shortlistLink.focus();
   await page.keyboard.press("Enter");

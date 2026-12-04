@@ -20,6 +20,7 @@
 .filter-chip { border-radius: 999px; padding: .15rem .55rem; background: var(--accent); color: var(--foreground); font-size: .78rem; }
 .player-avatar { --club-accent: var(--border); position: relative; flex: 0 0 auto; display: inline-grid; place-items: center; width: 2.8rem; height: 2.8rem; overflow: visible; border: 2px solid var(--club-accent); border-radius: 50%; background: var(--accent); color: var(--foreground); font-size: .75rem; font-weight: 700; }
 .player-avatar.small { width: 2.25rem; height: 2.25rem; }
+.player-avatar > span[aria-hidden="true"] { white-space: nowrap; }
 .player-avatar > img:not(.player-badge) { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; object-fit: cover; border-radius: 50%; }
 .player-avatar .player-badge { position: absolute; z-index: 2; right: -.35rem; bottom: -.2rem; width: 1rem; height: 1rem; object-fit: contain; }
 .player-row { display: flex; align-items: center; gap: .65rem; width: 100%; }

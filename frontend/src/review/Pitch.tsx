@@ -13,22 +13,23 @@ function Card({ p, captain, vice, players, benchOrder, change }: { p: Player; ca
     price: p.price / 10, availability: p.status === "a" ? "Available" : p.news || "Unavailable", photo_url: null, badge_url: null,
     projected_points: p.projected_points,
   };
+  const labelClass = (label: string) => label === "In" ? "label-in" : label === "Out" ? "label-out" : "";
   return (
     <li className={`card${flag ? " flagged" : ""}${change?.length ? " changed" : ""}`} data-testid={`player-${p.id}`} style={{ "--club-accent": (clubAccents as Record<string, string>)[p.club] ?? "var(--border)" } as React.CSSProperties}>
       {benchOrder && <span className="bench-order">{benchOrder}</span>}
-      <span className="player-title"><Avatar player={visual} size="small" /><strong>{p.name}</strong></span>
-      {captain && <abbr title="Captain">C</abbr>}
-      {vice && <abbr title="Vice-captain">V</abbr>}
-      {change?.map((label) => <span className="change-label" key={label}>{label}</span>)}
-      <span className="muted">
-        {p.club} · {money(p.price)}
-      </span>
-      <span>{pts(p.projected_points)} pts</span>
-      {flag && (
-        <span className="flag" title={p.news}>
-          {flag}
+      <details className="card-details">
+        <summary className="player-title"><Avatar player={visual} size="small" initialsCount={1} /><strong>{visual.web_name}</strong></summary>
+        <span className="card-extra">
+          <span>{visual.full_name} · {p.club} · {money(p.price)}</span>
+          {flag && <span className="flag" title={p.news}>{flag}{p.news ? ` · ${p.news}` : ""}</span>}
         </span>
-      )}
+      </details>
+      <span className="card-key-info">{pts(p.projected_points)} pts</span>
+      <span className="card-labels">
+        {captain && <abbr className="role-label label-captain" title="Captain">C</abbr>}
+        {vice && <abbr className="role-label label-vice" title="Vice-captain">V</abbr>}
+        {change?.map((label) => <span className={`change-label ${labelClass(label)}`} key={label}>{label}</span>)}
+      </span>
     </li>
   );
 }

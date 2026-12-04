@@ -38,6 +38,7 @@ beforeEach(() => {
 afterEach(() => vi.unstubAllGlobals());
 
 test("shows both teams with prices, flags, captain and one merged bench", async () => {
+  const user = userEvent.setup();
   render(<ReviewPage />);
   const backToShortlist = await screen.findByRole("link", { name: "Back to Shortlist" });
   expect(backToShortlist.classList.contains("button-secondary")).toBe(true);
@@ -45,7 +46,8 @@ test("shows both teams with prices, flags, captain and one merged bench", async 
   const team = await screen.findByRole("region", { name: "Current team" });
   expect(within(team).getByText("Haaland")).toBeTruthy();
   expect(within(team).getAllByText(/£6\.0m/).length).toBeGreaterThan(0);
-  expect(within(team).getByText("Doubtful 75%")).toBeTruthy();
+  await user.click(within(team).getByTestId("player-3").querySelector("summary")!);
+  expect(within(team).getByText(/Doubtful 75%/)).toBeTruthy();
   expect(within(team).getByTitle("Captain")).toBeTruthy();
   const comparison = screen.getByRole("group", { name: "Bench comparison" });
   expect(within(comparison).getAllByText(/Flekken/)).toHaveLength(2);

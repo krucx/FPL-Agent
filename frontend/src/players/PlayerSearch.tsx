@@ -3,8 +3,8 @@ import { clubAccents } from "../ui/clubs";
 import { rankPlayers, searchChips, type Player } from "./search";
 import "./players.css";
 
-export function Avatar({ player, size = "normal" }: { player: Player; size?: "normal" | "small" }) {
-  const initials = (player.full_name || player.web_name).split(/[ -]/).map((x) => x[0]).join("").slice(0, 2).toUpperCase();
+export function Avatar({ player, size = "normal", initialsCount = 2 }: { player: Player; size?: "normal" | "small"; initialsCount?: 1 | 2 }) {
+  const initials = (player.full_name || player.web_name).split(/[ -]/).map((x) => x[0]).join("").slice(0, initialsCount).toUpperCase();
   const accent = (clubAccents as Record<string, string>)[player.club_code] ?? "var(--border)";
   return <span className={`player-avatar ${size}`} style={{ "--club-accent": accent } as React.CSSProperties}>
     {player.photo_url && <img src={player.photo_url} alt="" loading="lazy" decoding="async" onError={(event) => { event.currentTarget.hidden = true; }} />}

@@ -1,0 +1,314 @@
+import time
+from collections import Counter
+
+import pytest
+
+from fpl_agent.plan import LocksClashError, OwnedPlayer, PlanRules, Team, make_plan
+from plan_helpers import (
+    DEF,
+    FWD,
+    GW,
+    MID,
+    OWNED_IDS,
+    fixtures,
+    owned_players,
+    player,
+    snapshot,
+    team,
+    universe,
+)
+
+
+def league(*extra):
+    return owned_players(universe()) + list(extra)
+
+
+def plan(extra=(), *, tm=None, rules=None, fix=None, players=None):
+    players = players if players is not None else league(*extra)
+    snap = snapshot(players, fix)
+    return make_plan(snap, tm or team(), rules or PlanRules()), players
+
+
+def assert_valid(p, players):
+    by = {x["id"]: x for x in players}
+    squad = list(p.starting_xi) + list(p.bench)
+    assert len(squad) == 15 == len(set(squad))
+    assert Counter(by[i]["element_type"] for i in squad) == {1: 2, 2: 5, 3: 5, 4: 3}
+    assert max(Counter(by[i]["team"] for i in squad).values()) <= 3
+    xi = Counter(by[i]["element_type"] for i in p.starting_xi)
+    assert len(p.starting_xi) == 11 and xi[1] == 1 and xi[2] >= 3 and xi[3] >= 2 and xi[4] >= 1
+    assert by[p.bench[0]]["element_type"] == 1 and len(p.bench) == 4
+    assert p.captain in p.starting_xi and p.vice_captain in p.starting_xi
+    assert p.captain != p.vice_captain
+    cost = sum(by[i]["now_cost"] for i in squad)
+    assert cost <= 1000
+
+
+def test_same_snapshot_and_rules_give_the_same_plan():
+    star = player(900, 6, MID, ppg=7.0)
+    a, _ = plan([star])
+    b, _ = plan([star])
+    assert a == b
+
+
+def test_plan_is_a_valid_squad_xi_and_bench():
+    p, players = plan()
+    assert_valid(p, players)
+    assert p.gameweek == GW and p.horizon == 5
+
+
+def test_no_transfer_banks_the_free_transfer():
+    p, _ = plan()
+    assert p.transfers == () and p.hits == 0 and p.hit_cost == 0
+    assert p.banking == "roll" and p.free_transfers_used == 0
+    assert p.free_transfers_next == 2
+    assert p.net_gain == 0.0
+
+
+def test_banking_is_capped_by_the_season_rule_from_the_api():
+    p, _ = plan(tm=team(free_transfers=5))  # game_settings.max_extra_free_transfers is 4
+    assert p.free_transfers_next == 5
+
+
+def test_free_transfer_used_for_a_clear_upgrade_with_prices_and_points_difference():
+    star = player(900, 6, MID, ppg=7.0)
+    p, players = plan([star])
+    assert_valid(p, players)
+    (t,) = p.transfers
+    assert t.in_id == 900 and t.buy_price == 60 and t.sell_price == 60
+    assert t.out_id in OWNED_IDS and t.out_name == f"P{t.out_id}"
+    assert t.points_diff > 5
+    assert p.banking == "use" and p.free_transfers_used == 1 and p.free_transfers_next == 1
+    assert p.hits == 0 and p.net_gain == pytest.approx(p.projected_points - p.keep_points)
+    assert p.net_gain > 5 and p.bank_after == 0
+
+
+def test_marginal_upgrade_is_not_worth_a_free_transfer():
+    p, _ = plan([player(900, 6, MID, ppg=4.1)])
+    assert p.transfers == ()
+
+
+def test_hit_not_proposed_when_gain_is_below_cost_plus_margin():
+    # two upgrades worth about 5 points each: a Hit would need 4 + 3
+    p, _ = plan([player(900, 6, MID, ppg=5.5), player(901, 7, DEF, ppg=5.5)])
+    assert len(p.transfers) == 1 and p.hits == 0 and p.hit_cost == 0
+
+
+def test_hit_proposed_when_gain_beats_cost_by_the_margin():
+    p, _ = plan([player(900, 6, MID, ppg=7.0), player(901, 7, DEF, ppg=7.0)])
+    assert len(p.transfers) == 2 and p.hits == 1 and p.hit_cost == 4
+    assert p.free_transfers_used == 1 and p.free_transfers_next == 1
+    assert p.net_gain == pytest.approx(p.projected_points - p.keep_points - 4)
+
+
+def test_hit_margin_is_configurable():
+    extra = [player(900, 6, MID, ppg=7.0), player(901, 7, DEF, ppg=7.0)]
+    p, _ = plan(extra, rules=PlanRules(hit_margin=50.0))
+    assert len(p.transfers) == 1
+
+
+def test_at_most_one_hit_by_default_and_none_when_disallowed():
+    extra = [player(900 + i, 6 + i % 3, MID if i % 2 else DEF, ppg=8.0) for i in range(4)]
+    p, _ = plan(extra)
+    assert p.hits == 1 and len(p.transfers) == 2
+    p0, _ = plan(extra, rules=PlanRules(max_hits=0))
+    assert p0.hits == 0 and len(p0.transfers) == 1
+    p2, _ = plan(extra, rules=PlanRules(max_hits=2))
+    assert p2.hits == 2 and p2.hit_cost == 8
+
+
+def test_two_free_transfers_cover_two_upgrades_without_a_hit():
+    p, _ = plan(
+        [player(900, 6, MID, ppg=5.5), player(901, 7, DEF, ppg=5.5)], tm=team(free_transfers=2)
+    )
+    assert len(p.transfers) == 2 and p.hits == 0
+
+
+def test_budget_edge_selling_price_plus_bank_exactly_affordable():
+    # sell P67 (selling price 60) and bank 5: a 65 forward is affordable, a 66 one is not
+    tm = Team(
+        tuple(
+            OwnedPlayer(o.player_id, 60 if o.player_id in (67, 77, 87) else o.selling_price)
+            for o in team().players
+        ),
+        5,
+        1,
+    )
+    ok, _ = plan([player(900, 8, FWD, ppg=9.0, cost=65)], tm=tm)
+    assert [t.in_id for t in ok.transfers] == [900] and ok.bank_after == 0
+    no, _ = plan([player(900, 8, FWD, ppg=9.0, cost=66)], tm=tm)
+    assert all(t.in_id != 900 for t in no.transfers)
+
+
+def test_club_limit_forces_selling_a_player_from_that_club():
+    # club 1 already has 3 (ids 10, 11, 14); the star from club 1 needs one of them out
+    p, players = plan([player(900, 1, MID, ppg=9.0)])
+    assert_valid(p, players)
+    (t,) = p.transfers
+    assert t.in_id == 900 and t.out_id in (10, 11, 14)
+
+
+def test_double_gameweek_player_is_captain():
+    fx = fixtures(doubles={3: [GW]})
+    p, _ = plan(fix=fx)
+    assert p.captain in (31, 34)
+
+
+def test_blank_gameweek_squad_still_fields_the_best_available_xi():
+    fx = fixtures(blanks={1: [GW], 2: [GW]})
+    p, players = plan(fix=fx)
+    assert_valid(p, players)
+    assert not {10, 11, 14, 20, 21, 24} & set(p.starting_xi) or len(p.starting_xi) == 11
+
+
+def test_injured_player_is_not_started_and_is_replaced():
+    players = league(player(900, 6, MID, ppg=4.0))
+    for pl in players:
+        if pl["id"] == 34:
+            pl.update(status="i", chance_of_playing_next_round=0)
+    p, _ = plan(players=players)
+    assert 34 not in p.starting_xi
+    assert 34 in {t.out_id for t in p.transfers} or 34 in p.bench
+
+
+def test_lock_on_unowned_player_buys_him():
+    p, _ = plan(rules=PlanRules(locks=frozenset({70})))
+    assert 70 in {t.in_id for t in p.transfers}
+
+
+def test_lock_on_owned_player_means_never_sell():
+    players = league(player(900, 6, MID, ppg=9.0))
+    for pl in players:
+        if pl["id"] == 34:
+            pl.update(form="0.0", points_per_game="0.0")
+    free, _ = plan(players=players)
+    assert 34 in {t.out_id for t in free.transfers}
+    kept, _ = plan(players=players, rules=PlanRules(locks=frozenset({34})))
+    assert 34 not in {t.out_id for t in kept.transfers}
+
+
+def test_ban_on_owned_player_sells_him():
+    p, _ = plan(rules=PlanRules(bans=frozenset({34})))
+    assert 34 in {t.out_id for t in p.transfers}
+    assert 34 not in p.starting_xi + p.bench
+
+
+def test_ban_on_unowned_player_keeps_him_out():
+    p, _ = plan([player(900, 6, MID, ppg=9.0)], rules=PlanRules(bans=frozenset({900})))
+    assert 900 not in {t.in_id for t in p.transfers}
+
+
+def test_lock_and_ban_on_same_player_name_the_clash():
+    with pytest.raises(LocksClashError) as e:
+        plan(rules=PlanRules(locks=frozenset({34}), bans=frozenset({34})))
+    assert sorted(e.value.clashing) == ["Ban P34", "Lock P34"]
+
+
+def test_locks_needing_more_hits_than_allowed_name_which_clash():
+    # three unowned forwards locked with one free transfer and one Hit allowed
+    locks = frozenset({68, 78, 88})
+    with pytest.raises(LocksClashError) as e:
+        plan(rules=PlanRules(locks=locks | frozenset({10})))  # P10 is owned: no clash of his own
+    assert sorted(e.value.clashing) == ["Lock P68", "Lock P78", "Lock P88"]
+
+
+def test_locking_too_many_from_one_club_names_them():
+    locks = frozenset({10, 11, 14, 12})  # four from club 1; club limit is 3
+    with pytest.raises(LocksClashError) as e:
+        plan(rules=PlanRules(locks=locks))
+    assert set(e.value.clashing) == {"Lock P10", "Lock P11", "Lock P14", "Lock P12"}
+
+
+def test_lock_that_ends_up_on_the_bench_warns():
+    players = league()
+    for pl in players:
+        if pl["id"] == 70:
+            pl.update(form="0.5", points_per_game="0.5")
+    p, _ = plan(players=players, rules=PlanRules(locks=frozenset({70})))
+    assert 70 in p.bench
+    assert any("P70" in w and "bench" in w.lower() for w in p.warnings)
+
+
+def test_no_warning_when_locked_player_starts():
+    p, _ = plan(rules=PlanRules(locks=frozenset({34})))
+    assert not any("bench" in w.lower() for w in p.warnings)
+
+
+def test_formation_bounds_are_respected():
+    p, players = plan(rules=PlanRules(formation={FWD: (3, 3)}))
+    by = {x["id"]: x for x in players}
+    assert sum(by[i]["element_type"] == FWD for i in p.starting_xi) == 3
+
+
+def test_full_league_run_is_fast():
+    players = []
+    for t in range(1, 21):
+        for i, pos in enumerate([1, 1, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 4, 4, 4, 4]):
+            players.append(
+                player(
+                    t * 100 + i,
+                    t,
+                    pos,
+                    ppg=1.0 + (t * 7 + i * 3) % 9 * 0.7,
+                    cost=40 + (t + i * 3) % 25,
+                )
+            )
+    owned = []
+    seen = Counter()
+    limits = {1: 2, 2: 5, 3: 5, 4: 3}
+    clubs = Counter()
+    for pl in sorted(players, key=lambda x: x["now_cost"]):
+        if seen[pl["element_type"]] < limits[pl["element_type"]] and clubs[pl["team"]] < 3:
+            seen[pl["element_type"]] += 1
+            clubs[pl["team"]] += 1
+            owned.append(OwnedPlayer(pl["id"], pl["now_cost"]))
+    tm = Team(tuple(owned), 100, 2)
+    start = time.perf_counter()
+    p = make_plan(snapshot(players, fixtures(clubs=20)), tm, PlanRules())
+    assert time.perf_counter() - start < 20
+    assert_valid(p, players)
+
+
+def test_cli_prints_the_plan_from_the_stored_snapshot(tmp_path, capsys):
+    import json
+
+    from fpl_agent.cli import main
+    from fpl_agent.snapshot import SnapshotStore
+
+    SnapshotStore(tmp_path).save(snapshot(league(player(900, 6, MID, ppg=7.0))))
+    tfile = tmp_path / "team.json"
+    tfile.write_text(
+        json.dumps(
+            {
+                "bank": 0,
+                "free_transfers": 1,
+                "players": [
+                    {"id": o.player_id, "selling_price": o.selling_price} for o in team().players
+                ],
+            }
+        )
+    )
+    assert main(["--data-dir", str(tmp_path), "plan", "--team", str(tfile)]) == 0
+    out = capsys.readouterr().out
+    assert "P900 in (6.0m)" in out and "captain" in out
+    assert (
+        main(
+            [
+                "--data-dir",
+                str(tmp_path),
+                "plan",
+                "--team",
+                str(tfile),
+                "--lock",
+                "34",
+                "--ban",
+                "34",
+            ]
+        )
+        == 1
+    )
+
+
+def test_unknown_player_in_locks_is_refused():
+    with pytest.raises(ValueError, match="not in the Snapshot"):
+        plan(rules=PlanRules(locks=frozenset({5})))

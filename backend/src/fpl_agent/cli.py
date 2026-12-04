@@ -9,6 +9,8 @@ from pathlib import Path
 
 from fpl_agent.fpl_client import FplApiError, FplClient
 from fpl_agent.health import scan
+from fpl_agent.plan.cli import add_parser as add_plan_parser
+from fpl_agent.plan.cli import run as run_plan
 from fpl_agent.snapshot import SnapshotStore, StaleSnapshotError, build_snapshot, validate
 from fpl_agent.telemetry import setup_tracing
 
@@ -25,10 +27,13 @@ def main(
     snap = sub.add_parser("snapshot", help="fetch, check and store the next-GW Snapshot")
     snap.add_argument("--retain", type=int, default=5, help="Gameweeks of Snapshots to keep")
     sub.add_parser("health", help="scan API reachability, next Deadline and chips")
+    add_plan_parser(sub)
     # allow --data-dir after the subcommand too
     for s in (snap, sub.choices["health"]):
         s.add_argument("--data-dir", type=Path, default=argparse.SUPPRESS)
     args = p.parse_args(argv)
+    if args.cmd == "plan":
+        return run_plan(args)
 
     client = client or FplClient()
     clock = now or datetime.now(UTC)

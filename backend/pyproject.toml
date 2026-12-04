@@ -9,6 +9,7 @@ dependencies = [
   "langchain-core>=1.9.0",
   "opentelemetry-api>=1.27",
   "opentelemetry-sdk>=1.27",
+  "scipy>=1.17.1",
 ]
 
 [project.scripts]
@@ -19,6 +20,7 @@ dev = [
     "pytest>=8",
     "ruff>=0.6",
     "mypy>=1.11",
+    "scipy-stubs>=1.17.1.5",
     "types-jsonschema>=4.26.0.20261006",
 ]
 

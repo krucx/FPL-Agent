@@ -10,6 +10,7 @@ import type { Player as SearchPlayer } from "../players/search";
 import type { PlayersIndex } from "../preferences/types";
 import type { Options } from "../preferences/types";
 import { RunPanel } from "../preferences/RunPanel";
+import { CollapsibleSection } from "../ui/CollapsibleSection";
 import "./review.css";
 
 export function ReviewPage() {
@@ -90,12 +91,17 @@ export function ReviewPage() {
       <RunPanel pollMs={2000} playerLabel={(id) => players.find((p) => p.id === id)?.web_name ?? `player ${id}`} positions={options.positions} onComplete={load} showExplanation={false} />
       {playersSnapshotTime && <p className="muted">Prices as of {new Date(playersSnapshotTime).toLocaleString()}</p>}
       {error && <p role="alert">{error}</p>}
-      <h2>Your current team</h2>
-      <CurrentTeamView team={review.current_team} players={players} />
-      <h2>Fixtures</h2>
-      <FixtureGrid grid={review.fixture_grid} />
+      <CollapsibleSection id="team-comparison" title="Your current team" defaultOpen>
+        <CurrentTeamView team={review.current_team} players={players} />
+      </CollapsibleSection>
+      <CollapsibleSection id="fixtures" title="Fixtures" defaultOpen={false}>
+        <FixtureGrid grid={review.fixture_grid} />
+      </CollapsibleSection>
       <PlanDiff plan={plan} players={players} busy={busy} onEdit={edit} />
-      <details className="chip-advice"><summary>Chip advice</summary><ChipPanel chips={review.chips} /></details>
+      {review.chips.warnings.length > 0 && <div role="alert" className="warnings"><ul>{review.chips.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul></div>}
+      <CollapsibleSection id="chip-advice" title="Chip advice" defaultOpen={false}>
+        <ChipPanel chips={review.chips} showWarnings={false} />
+      </CollapsibleSection>
       {!latestRun?.approved && <a className="button-secondary back-shortlist" href="/swipe">Back to Shortlist</a>}
       <p>
         <button type="button" className="primary" onClick={() => setApproving(true)}>

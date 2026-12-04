@@ -47,7 +47,9 @@ test("shows the current team with prices, flags, captain and projections", async
 });
 
 test("fixture grid highlights doubles and blanks", async () => {
+  const user = userEvent.setup();
   render(<ReviewPage />);
+  await user.click(await screen.findByRole("button", { name: "Fixtures" }));
   const grid = await screen.findByRole("table", { name: "Fixture difficulty" });
   expect(grid.querySelectorAll('[data-kind="double"]').length).toBe(1);
   expect(grid.querySelectorAll('[data-kind="blank"]').length).toBe(1);

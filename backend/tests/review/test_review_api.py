@@ -219,3 +219,18 @@ def test_review_offers_swap_candidates_outside_the_squad(client):
     assert 0 < len(cands) <= 40
     assert {c["position"] for c in cands} == {"GK", "DEF", "MID", "FWD"}
     assert all("price" in c and "horizon_points" in c for c in cands)
+
+
+def test_end_to_end_approval_flow(client, tmp_path):
+    """Open, edit the captain, check, approve: the approved plan is the edited one."""
+    first = open_review(client)["plan"]
+    other = next(p for p in first["xi"] if p["id"] != first["captain"]["id"])
+    edited = client.post(f"/api/plans/{first['id']}/edit", json={"captain": other["id"]}).json()
+    assert client.post(f"/api/plans/{edited['id']}/check").json()["valid"] is True
+    out = client.post(f"/api/plans/{edited['id']}/approve").json()
+    assert any(other["name"] in s["text"] for s in out["checklist"]["steps"])
+    log = json.loads((tmp_path / "approvals.jsonl").read_text().splitlines()[0])
+    assert log["captain"] == other["id"]
+    # approving twice does not record twice
+    client.post(f"/api/plans/{edited['id']}/approve")
+    assert len((tmp_path / "approvals.jsonl").read_text().splitlines()) == 1

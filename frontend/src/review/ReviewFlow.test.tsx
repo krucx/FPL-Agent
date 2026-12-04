@@ -49,8 +49,7 @@ test("shows both teams with prices, flags, captain and one merged bench", async 
   await user.click(within(team).getByTestId("player-3").querySelector("summary")!);
   expect(within(team).getByText(/Doubtful 75%/)).toBeTruthy();
   expect(within(team).getByTitle("Captain")).toBeTruthy();
-  const comparison = screen.getByRole("group", { name: "Bench comparison" });
-  expect(within(comparison).getAllByText(/Flekken/)).toHaveLength(2);
+  expect(within(screen.getByRole("region", { name: "Proposed team" })).getAllByText(/Flekken/)[0]).toBeTruthy();
   expect(screen.getByRole("region", { name: "Proposed team" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "Team comparison" }).getAttribute("aria-expanded")).toBe("true");
 });
@@ -153,44 +152,34 @@ test("approve that finds the plan stale (409) shows the reasons instead of the c
   expect(screen.queryByRole("region", { name: "Manual checklist" })).toBeNull();
 });
 
-test("changing the captain re-optimises through the backend and shows the new plan", async () => {
-  routes["POST /api/plans/plan1/edit"] = () => ({
-    json: { ...review.plan, id: "plan2", captain: review.plan.xi[2], vice_captain: review.plan.xi[3] },
-  });
-  const user = userEvent.setup();
-  render(<ReviewPage />);
+test("card menu changes captain through the exact edit API", async () => {
+  routes["POST /api/plans/plan1/edit"] = () => ({ json: { ...review.plan, edited_by_owner: true, captain: review.plan.xi[2] } });
+  const user = userEvent.setup(); render(<ReviewPage />);
   await screen.findByRole("region", { name: "Proposed Plan" });
-  await user.click(screen.getByText("Edit this Plan"));
-  await user.type(screen.getByLabelText("Captain"), "Palmer");
-  await user.click(await screen.findByRole("option", { name: /Palmer/ }));
+  await user.click(screen.getByRole("button", { name: "Actions for Palmer" }));
+  await user.click(screen.getByRole("menuitem", { name: "Make captain" }));
   await waitFor(() => expect(calls.find((c) => c.path.endsWith("/edit"))?.body).toEqual({ captain: 9 }));
-  expect(await screen.findByRole("group", { name: /Captain: Palmer/ })).toBeTruthy();
+  expect(await screen.findByText("Plan updated")).toBeTruthy();
+  expect(screen.queryByText("Edit this Plan")).toBeNull();
 });
 
-test("vice-captain search is restricted to the starting XI", async () => {
-  routes["POST /api/plans/plan1/edit"] = () => ({ json: review.plan });
-  const user = userEvent.setup();
-  render(<ReviewPage />);
+test("card menu exposes vice-captain on an XI player", async () => {
+  routes["POST /api/plans/plan1/edit"] = () => ({ json: { ...review.plan, edited_by_owner: true } });
+  const user = userEvent.setup(); render(<ReviewPage />);
   await screen.findByRole("region", { name: "Proposed Plan" });
-  await user.click(screen.getByText("Edit this Plan"));
-  await user.type(screen.getByLabelText("Vice-captain"), "Gabriel");
-  await user.click(await screen.findByRole("option", { name: /Gabriel/ }));
+  await user.click(screen.getByRole("button", { name: "Actions for Gabriel" }));
+  await user.click(screen.getByRole("menuitem", { name: "Make vice-captain" }));
   await waitFor(() => expect(calls.find((c) => c.path.endsWith("/edit"))?.body).toEqual({ vice_captain: 2 }));
 });
 
-test("a swap sends out and in ids and an unholdable swap shows the server's message", async () => {
+test("card lineup swap uses manual edit and shows the backend refusal", async () => {
   routes["POST /api/plans/plan1/edit"] = () => ({ status: 422, json: { detail: "that swap clashes with: Lock X" } });
-  const user = userEvent.setup();
-  render(<ReviewPage />);
+  const user = userEvent.setup(); render(<ReviewPage />);
   await screen.findByRole("region", { name: "Proposed Plan" });
-  await user.click(screen.getByText("Edit this Plan"));
-  await user.type(screen.getByLabelText("Swap out"), "Saka");
-  await user.click(await screen.findByRole("option", { name: /Saka/ }));
-  await user.type(screen.getByLabelText("Swap in"), "Salah");
-  await user.click(await screen.findByRole("option", { name: /Salah/ }));
-  await user.click(screen.getByRole("button", { name: /Re-optimise/ }));
+  await user.click(screen.getByRole("button", { name: "Actions for Gabriel" }));
+  await user.click(screen.getByRole("menuitem", { name: "Swap with Bench Def" }));
   expect(await screen.findByText(/clashes with: Lock X/)).toBeTruthy();
-  expect(calls.find((c) => c.path.endsWith("/edit"))?.body).toEqual({ swap: { out: 3, in: 20 } });
+  expect(calls.find((c) => c.path.endsWith("/edit"))?.body).toEqual({ lineup: { out: 2, in: 6 } });
 });
 
 test("a missing snapshot shows the reason and can retry", async () => {
@@ -198,4 +187,32 @@ test("a missing snapshot shows the reason and can retry", async () => {
   render(<ReviewPage />);
   expect(await screen.findByText(/no stored Snapshot/)).toBeTruthy();
   expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+});
+
+test("undo and reset use the manual edit API", async () => {
+  routes["POST /api/plans/plan1/edit"] = () => ({ json: { ...review.plan, edited_by_owner: true } });
+  const user = userEvent.setup(); render(<ReviewPage />);
+  await screen.findByRole("region", { name: "Proposed Plan" });
+  await user.click(screen.getByRole("button", { name: "Actions for Gabriel" }));
+  await user.click(screen.getByRole("menuitem", { name: "Make captain" }));
+  await user.click(await screen.findByRole("button", { name: "Undo" }));
+  await waitFor(() => expect(calls.filter((call) => call.path.endsWith("/edit")).at(-1)?.body).toEqual({ undo: true }));
+});
+
+test("opens shared PlayerSearch from a pitch card menu", async () => {
+  const user = userEvent.setup(); render(<ReviewPage />);
+  await screen.findByRole("region", { name: "Proposed Plan" });
+  await user.click(screen.getByRole("button", { name: "Actions for Palmer" }));
+  await user.click(screen.getByRole("menuitem", { name: "Replace with another player" }));
+  expect(await screen.findByRole("combobox", { name: "Replace Palmer with" })).toBeTruthy();
+});
+
+test("reset restores the agent proposal through the manual edit API", async () => {
+  routes["POST /api/plans/plan1/edit"] = () => ({ json: { ...review.plan, edited_by_owner: true } });
+  const user = userEvent.setup(); render(<ReviewPage />);
+  await screen.findByRole("region", { name: "Proposed Plan" });
+  await user.click(screen.getByRole("button", { name: "Actions for Gabriel" }));
+  await user.click(screen.getByRole("menuitem", { name: "Make captain" }));
+  await user.click(await screen.findByRole("button", { name: "Reset to the agent's Plan" }));
+  await waitFor(() => expect(calls.filter((call) => call.path.endsWith("/edit")).at(-1)?.body).toEqual({ reset: true }));
 });

@@ -80,20 +80,15 @@ test("compact team cards fit all formations at phone and desktop widths in both 
         return { left: rect.left, right: rect.right };
       }));
       expect(avatarBoxes.every((box, index) => index === 0 || avatarBoxes[index - 1]!.right <= box.left)).toBe(true);
-      const bench = page.locator(".bench-comparison");
-      const benchBounds = await bench.boundingBox();
-      expect(benchBounds).not.toBeNull();
-      const benchBoxes = await bench.locator(".bench-slot").evaluateAll((elements) => elements.map((element) => {
-        const rect = element.getBoundingClientRect();
-        return { left: rect.left, right: rect.right };
-      }));
-      expect(benchBoxes.every((box) => box.left >= benchBounds!.x && box.right <= benchBounds!.x + benchBounds!.width)).toBe(true);
-      const benchPairs = await bench.locator(".bench-player").evaluateAll((elements) => elements.map((element) => {
-        const avatar = element.querySelector(".player-avatar")!.getBoundingClientRect();
-        const name = element.querySelector(".bench-player-name")!.getBoundingClientRect();
-        return { avatarRight: avatar.right, nameLeft: name.left };
-      }));
-      expect(benchPairs.every((pair) => pair.avatarRight <= pair.nameLeft)).toBe(true);
+      for (const pitch of [current, proposed]) {
+        const bench = pitch.getByRole("list", { name: "Bench" });
+        const benchBounds = await bench.boundingBox();
+        expect(benchBounds).not.toBeNull();
+        const benchCards = await bench.locator(":scope > li").evaluateAll((elements) => elements.map((element) => {
+          const rect = element.getBoundingClientRect(); return { left: rect.left, right: rect.right };
+        }));
+        expect(benchCards.every((box) => box.left >= benchBounds!.x && box.right <= benchBounds!.x + benchBounds!.width)).toBe(true);
+      }
       const viewport = await page.evaluate(() => ({ width: document.documentElement.clientWidth, scrollWidth: Math.max(document.body.scrollWidth, document.documentElement.scrollWidth) }));
       expect(viewport.scrollWidth).toBeLessThanOrEqual(viewport.width);
       await expect(page.getByText("Captain changed")).toHaveCount(0);

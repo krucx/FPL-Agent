@@ -42,32 +42,4 @@ test("PlayerSearch works from the keyboard, passes axe, and captures U2 screens"
     }
   }
 
-  await page.goto("/");
-  await expect(page.getByRole("heading", { name: "Gameweek 14" })).toBeVisible();
-  await page.getByText("Edit this Plan").click();
-  await expectNoSeriousA11yIssues(page);
-
-  const out = page.getByRole("combobox", { name: "Swap out" });
-  await out.fill("P67");
-  await page.getByRole("button", { name: "Close" }).click();
-  await expect(page.getByRole("listbox", { name: "Swap out results" })).toBeHidden();
-  await out.fill("P67 ");
-  await out.fill("P67");
-  await expect(page.getByRole("listbox", { name: "Swap out results" })).toBeVisible();
-  const swapOut = out;
-  await expect(page.getByRole("button", { name: "Close search" })).toBeVisible();
-  await expectNoSeriousA11yIssues(page);
-
-  for (const theme of ["light", "dark"] as const) {
-    for (const width of [1280, 390] as const) {
-      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
-      await page.getByRole("combobox", { name: "Theme" }).selectOption(theme);
-      await swapOut.fill("P67 ");
-      await swapOut.fill("P67");
-      await expect(page.getByRole("button", { name: "Close search" })).toBeVisible();
-      await page.screenshot({ path: `../docs/screenshots/ui/polish-p1/plan-${theme}-${width}.png`, fullPage: true });
-      if (width === 390) expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
-      await expectNoSeriousA11yIssues(page);
-    }
-  }
 });

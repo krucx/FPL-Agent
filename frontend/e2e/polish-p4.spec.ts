@@ -52,14 +52,14 @@ test("team comparison updates after a swap, works by keyboard, and has accessibl
   await page.route("**/api/review", (route) => route.fulfill({ json: screenshotReview }));
   await page.route("**/api/players", (route) => route.fulfill({ json: searchIndex }));
   await page.route("**/api/plans/plan1/edit", async (route) => {
-    const { swap } = route.request().postDataJSON() as { swap: { out: number; in: number } };
-    const out = fixturePlayers.find((player) => player.id === swap.out)!;
-    const inn = fixturePlayers.find((player) => player.id === swap.in)!;
+    const { lineup } = route.request().postDataJSON() as { lineup: { out: number; in: number } };
+    const out = fixturePlayers.find((player) => player.id === lineup.out)!;
+    const inn = fixturePlayers.find((player) => player.id === lineup.in)!;
     const plan = {
       ...screenshotReview.plan,
       id: "plan2",
-      transfers: [...screenshotReview.plan.transfers, { out, in: inn, points_diff: 2.1 }],
       xi: screenshotReview.plan.xi.map((player) => player.id === out.id ? inn : player),
+      bench: screenshotReview.plan.bench.map((player) => player.id === inn.id ? out : player),
     };
     await route.fulfill({ json: plan });
   });
@@ -79,17 +79,12 @@ test("team comparison updates after a swap, works by keyboard, and has accessibl
   await expect(proposed).toBeVisible();
   const playerOut = "Rice";
   const proposedBeforeSwap = await proposed.locator(".card strong").allTextContents();
-  await page.getByText("Edit this Plan").click();
-  const out = page.getByRole("combobox", { name: "Swap out" });
-  await out.fill(playerOut);
-  await page.getByRole("option", { name: new RegExp(playerOut) }).click();
-  const incoming = page.getByRole("combobox", { name: "Swap in" });
-  await incoming.fill("Bowen");
-  await page.locator('[role="option"]:not([aria-disabled="true"])').first().click();
-  await page.getByRole("button", { name: /Re-optimise with this swap/ }).click();
+  await page.getByRole("button", { name: "Actions for Rice" }).click();
+  await page.getByRole("menuitem", { name: "Swap with Gordon" }).click();
   await expect.poll(() => proposed.locator(".card strong").allTextContents()).not.toEqual(proposedBeforeSwap);
-  await expect(proposed.getByText(playerOut, { exact: true })).toHaveCount(0);
-  await expect(proposed.getByText("Bowen", { exact: true })).toBeVisible();
+  await expect(proposed.locator(".pitch").getByText(playerOut, { exact: true })).toHaveCount(0);
+  await expect(proposed.getByText("Gordon", { exact: true })).toBeVisible();
+  await expect(proposed.getByRole("list", { name: "Bench" }).getByText(playerOut, { exact: true })).toBeVisible();
   await expect(current.getByText(playerOut, { exact: true })).toBeVisible();
   await expectNoSeriousA11yIssues(page);
 
@@ -134,4 +129,56 @@ test("keeps each position in one row and captures a positive one-transfer compar
       await page.screenshot({ path: `../docs/screenshots/ui/polish-p4/team-comparison-${theme}-${width}.png`, fullPage: true });
     }
   }
+});
+
+test("captures the card action menu in both themes and responsive widths", async ({ page }) => {
+  mkdirSync("../docs/screenshots/ui/polish-q3", { recursive: true });
+  await page.route("**/api/review", (route) => route.fulfill({ json: screenshotReview }));
+  await page.route("**/api/players", (route) => route.fulfill({ json: searchIndex }));
+  await page.goto("/");
+  for (const theme of ["light", "dark"] as const) {
+    for (const width of [1280, 390] as const) {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await page.getByRole("combobox", { name: "Theme" }).selectOption(theme);
+      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+      await page.getByRole("button", { name: "Actions for Palmer" }).click();
+      await expect(page.getByRole("menu", { name: "Palmer actions" })).toBeVisible();
+      if (width === 390) {
+        const sizes = await page.evaluate(() => ({ client: document.documentElement.clientWidth, scroll: Math.max(document.body.scrollWidth, document.documentElement.scrollWidth) }));
+        expect(sizes.scroll).toBeLessThanOrEqual(sizes.client);
+      }
+      await expectNoSeriousA11yIssues(page);
+      await page.screenshot({ path: `../docs/screenshots/ui/polish-q3/card-menu-${theme}-${width}.png`, fullPage: true });
+      await page.getByRole("button", { name: "Actions for Palmer" }).click();
+    }
+  }
+});
+
+test("replacement search sends one exact manual transfer", async ({ page }) => {
+  await page.route("**/api/review", (route) => route.fulfill({ json: screenshotReview }));
+  await page.route("**/api/players", (route) => route.fulfill({ json: searchIndex }));
+  let editBody: unknown;
+  await page.route("**/api/plans/plan1/edit", async (route) => { editBody = route.request().postDataJSON(); await route.fulfill({ json: { ...screenshotReview.plan, edited_by_owner: true } }); });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Actions for Palmer" }).click();
+  await page.getByRole("menuitem", { name: "Replace with another player" }).click();
+  const search = page.getByRole("combobox", { name: "Replace Palmer with" });
+  await search.fill("Bowen");
+  await page.getByRole("option", { name: /Bowen/ }).click();
+  await expect.poll(() => editBody).toEqual({ transfer: { out: 115, in: 116 } });
+});
+
+test("opens card actions from right-click and Shift+F10 and closes with Escape", async ({ page }) => {
+  await page.route("**/api/review", (route) => route.fulfill({ json: screenshotReview }));
+  await page.goto("/");
+  const card = page.getByRole("region", { name: "Proposed team" }).locator('[data-testid="player-115"]');
+  await card.click({ button: "right" });
+  await expect(page.getByRole("menu", { name: "Palmer actions" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu", { name: "Palmer actions" })).toHaveCount(0);
+  await card.focus();
+  await page.keyboard.press("Shift+F10");
+  await expect(page.getByRole("menu", { name: "Palmer actions" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu", { name: "Palmer actions" })).toHaveCount(0);
 });

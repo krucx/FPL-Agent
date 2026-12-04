@@ -123,3 +123,30 @@ button.primary, a.primary { border-radius: .6rem; padding: .55rem 1rem; text-dec
 .fixture-badge-fallback { display:inline-grid; place-items:center; width:34px; height:34px; flex:0 0 34px; border:2px solid var(--fixture-club-accent); border-radius:50%; background:var(--surface); color:var(--foreground); font-size:.62rem; font-weight:750; letter-spacing:-.03em; }
 .fx .fixture-badge-fallback { display:inline-grid; }
 .fixture-scroll-hint[hidden] { display:none; }
+.card { position:relative; }
+.card-menu { position:absolute; top:3px; right:3px; z-index:4; }
+.card-menu-trigger { width:1.65rem; height:1.65rem; border:1px solid var(--border); border-radius:.35rem; background:var(--surface); color:var(--foreground); line-height:1; cursor:pointer; }
+.card-menu-panel { position:absolute; top:calc(100% + 4px); right:0; display:grid; min-width:11rem; max-width:min(18rem,80vw); max-height:min(70vh,24rem); overflow:auto; padding:.3rem; border:1px solid var(--border); border-radius:.55rem; background:var(--surface); box-shadow:0 8px 24px #0003; text-align:left; }
+.card-menu-panel [role="menuitem"] { min-height:2.25rem; padding:.45rem .6rem; border:0; border-radius:.3rem; background:transparent; color:var(--foreground); text-align:left; cursor:pointer; }
+.card-menu-panel [role="menuitem"]:hover, .card-menu-panel [role="menuitem"]:focus-visible { background:var(--accent); outline:2px solid var(--primary); outline-offset:-2px; }
+.card-menu-panel [role="menuitem"]:disabled { color:var(--muted); cursor:not-allowed; }
+.card-replace-search { min-width:16rem; padding:.35rem; }
+.card-replace-search .player-search { position:relative; }
+.card-replace-search .player-popover { position:static; width:min(22rem,75vw); max-height:45vh; overflow:auto; box-shadow:none; }
+.edit-toast { position:fixed; z-index:10; inset:auto 1rem 1rem auto; display:flex; align-items:center; gap:.8rem; padding:.55rem .8rem; border:1px solid var(--border); border-radius:.65rem; background:var(--surface); box-shadow:0 5px 20px #0003; }
+.edited-plan { padding:.5rem .7rem; border-inline-start:3px solid var(--primary); background:var(--accent); }
+@media (max-width:520px) { .card-menu-panel { position:fixed; top:auto; right:1rem; bottom:1rem; left:1rem; max-width:none; } .card-replace-search .player-popover { width:100%; } }
+.comparison-side .player-title { min-width:24px; min-height:24px; }
+.comparison-side .player-title strong { min-width:24px; }
+.card-menu-trigger { min-width:26px; min-height:26px; }
+.card-menu-panel [role="menu"] { display:grid; gap:.1rem; }
+.card-menu-panel [role="menuitem"] { display:block; width:100%; white-space:normal; }
+.card-menu-panel:has(.card-replace-search) { position:fixed; inset:auto 1rem 1rem; width:min(24rem,calc(100vw - 2rem)); max-width:none; margin-inline:auto; z-index:20; }
+.card-menu-panel:has(.card-replace-search) .player-popover { position:static; width:100%; max-height:50vh; overflow:auto; box-shadow:none; }
+.comparison-side .pitch { overflow:visible; }
+.comparison-side .pitch { overflow:visible; }
+.pitch-row:has(.card-menu-panel) { z-index:10; }
+.comparison-side .bench { gap:10px; }
+.comparison-side .bench .card { padding-top:2rem; }
+.comparison-side .bench .card { padding-top:3rem; }
+.comparison-side .bench .card-menu { top:1.6rem; }

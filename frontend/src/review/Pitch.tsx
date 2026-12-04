@@ -1,10 +1,24 @@
-import type { CurrentTeam, Player } from "./types";
+import { useEffect, useRef, useState } from "react";
+import type { CurrentTeam, Player, Plan } from "./types";
 import { availability, money, pts } from "./format";
 import { Avatar } from "../players/PlayerSearch";
 import type { Player as SearchPlayer } from "../players/search";
 import { clubAccents } from "../ui/clubs";
+import { PlayerSearch } from "../players/PlayerSearch";
+import { lineupEdit, transferEdit, type EditBody } from "./PlanEditActions";
 
-function Card({ p, captain, vice, players, benchOrder, change }: { p: Player; captain: boolean; vice: boolean; players: SearchPlayer[]; benchOrder?: string; change?: string[] }) {
+function Card({ p, captain, vice, players, benchOrder, change, editable, plan, onEdit }: { p: Player; captain: boolean; vice: boolean; players: SearchPlayer[]; benchOrder?: string; change?: string[]; editable?: boolean; plan?: Plan; onEdit?: (body: EditBody) => void }) {
+  const [open, setOpen] = useState(false);
+  const [searching, setSearching] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const outside = (event: PointerEvent) => { if (!event.composedPath().includes(menuRef.current as EventTarget)) { setOpen(false); setSearching(false); } };
+    const escape = (event: KeyboardEvent) => { if (event.key === "Escape") { setOpen(false); setSearching(false); } };
+    document.addEventListener("pointerdown", outside);
+    document.addEventListener("keydown", escape);
+    return () => { document.removeEventListener("pointerdown", outside); document.removeEventListener("keydown", escape); };
+  }, [open]);
   const flag = availability(p);
   const indexed = players.find((player) => player.id === p.id);
   const visual: SearchPlayer = indexed ?? {
@@ -15,21 +29,30 @@ function Card({ p, captain, vice, players, benchOrder, change }: { p: Player; ca
   };
   const labelClass = (label: string) => label === "In" ? "label-in" : label === "Out" ? "label-out" : "";
   return (
-    <li className={`card${flag ? " flagged" : ""}${change?.length ? " changed" : ""}`} data-testid={`player-${p.id}`} style={{ "--club-accent": (clubAccents as Record<string, string>)[p.club] ?? "var(--border)" } as React.CSSProperties}>
+    <li className={`card${flag ? " flagged" : ""}${change?.length ? " changed" : ""}`} data-testid={`player-${p.id}`} tabIndex={editable ? 0 : undefined} style={{ "--club-accent": (clubAccents as Record<string, string>)[p.club] ?? "var(--border)" } as React.CSSProperties} onContextMenu={editable ? (event) => { event.preventDefault(); setOpen(true); } : undefined} onKeyDown={editable ? (event) => { if (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10")) { event.preventDefault(); setOpen(true); } } : undefined}>
       {benchOrder && <span className="bench-order">{benchOrder}</span>}
-      <details className="card-details">
+      {editable ? <div className="card-details"><span className="player-title"><Avatar player={visual} size="small" initialsCount={1} /><strong>{visual.web_name}</strong></span>{flag && <span className="flag" title={p.news}>{flag}</span>}</div> : <details className="card-details">
         <summary className="player-title"><Avatar player={visual} size="small" initialsCount={1} /><strong>{visual.web_name}</strong></summary>
-        <span className="card-extra">
-          <span>{visual.full_name} · {p.club} · {money(p.price)}</span>
-          {flag && <span className="flag" title={p.news}>{flag}{p.news ? ` · ${p.news}` : ""}</span>}
-        </span>
-      </details>
+        <span className="card-extra"><span>{visual.full_name} · {p.club} · {money(p.price)}</span>{flag && <span className="flag" title={p.news}>{flag}{p.news ? ` · ${p.news}` : ""}</span>}</span>
+      </details>}
       <span className="card-key-info">{pts(p.projected_points)} pts</span>
       <span className="card-labels">
         {captain && <abbr className="role-label label-captain" title="Captain">C</abbr>}
         {vice && <abbr className="role-label label-vice" title="Vice-captain">V</abbr>}
         {change?.map((label) => <span className={`change-label ${labelClass(label)}`} key={label}>{label}</span>)}
       </span>
+      {editable && plan && onEdit && <div className="card-menu" ref={menuRef} onPointerDownCapture={(event) => event.stopPropagation()}>
+        <button type="button" className="card-menu-trigger" aria-label={`Actions for ${p.name}`} aria-haspopup="menu" aria-expanded={open} onClick={() => { setOpen(!open); setSearching(false); }}>•••</button>
+        {open && <div className="card-menu-panel" aria-label={`${p.name} actions`}>
+          <div role="menu" aria-label={`${p.name} actions`} onKeyDown={(event) => { if (event.key === "Escape") { event.preventDefault(); setOpen(false); } }}>
+          {!benchOrder && <><button role="menuitem" type="button" disabled={p.id === plan.captain.id} aria-label={p.id === plan.captain.id ? "Make captain (already captain)" : undefined} title={p.id === plan.captain.id ? "Already captain" : undefined} onClick={() => { onEdit({ captain: p.id }); setOpen(false); }}>Make captain</button><button role="menuitem" type="button" disabled={p.id === plan.vice_captain.id || p.id === plan.captain.id} aria-label={p.id === plan.captain.id ? "Make vice-captain (captain cannot also be vice-captain)" : p.id === plan.vice_captain.id ? "Make vice-captain (already vice-captain)" : undefined} title={p.id === plan.captain.id ? "Captain cannot also be vice-captain" : p.id === plan.vice_captain.id ? "Already vice-captain" : undefined} onClick={() => { onEdit({ vice_captain: p.id }); setOpen(false); }}>Make vice-captain</button></>}
+          {benchOrder ? plan.xi.filter((player) => player.position === p.position).map((player) => <button role="menuitem" type="button" key={player.id} onClick={() => { onEdit(lineupEdit(player, p)); setOpen(false); }}>Start in place of {player.name}</button>) : plan.bench.filter((player) => player.position === p.position).map((player) => <button role="menuitem" type="button" key={player.id} onClick={() => { onEdit(lineupEdit(p, player)); setOpen(false); }}>Swap with {player.name}</button>)}
+          {!benchOrder && plan.bench.some((player) => player.position === p.position) && <button role="menuitem" type="button" onClick={() => { const replacement = plan.bench.find((player) => player.position === p.position)!; onEdit(lineupEdit(p, replacement)); setOpen(false); }}>Move to bench</button>}
+          {!searching && <button role="menuitem" type="button" onClick={(event) => { event.stopPropagation(); setOpen(true); setSearching(true); }}>Replace with another player</button>}
+          </div>
+          {searching && <div className="card-replace-search"><PlayerSearch label={`Replace ${p.name} with`} players={players.filter((player) => player.position === visual.position && (![...plan.xi, ...plan.bench].some((member) => member.id === player.id) || plan.transfers.some((transfer) => transfer.out.id === player.id)))} selectedId={p.id} disabled={(candidate) => candidate.price > (plan.bank_after + p.price) / 10} reason={(candidate) => candidate.price > (plan.bank_after + p.price) / 10 ? `£${(candidate.price - (plan.bank_after + p.price) / 10).toFixed(1)}m over your bank` : undefined} onSelect={(candidate) => { const incoming = plan.xi.concat(plan.bench, plan.transfers.map((transfer) => transfer.out)).find((member) => member.id === candidate.id) ?? { ...p, id: candidate.id, name: candidate.web_name, club: candidate.club_name, price: Math.round(candidate.price * 10), status: "a", chance: null, news: "", projected_points: candidate.projected_points ?? 0, horizon_points: 0 }; if (candidate.id !== p.id) onEdit(transferEdit(p, incoming)); setOpen(false); setSearching(false); }} /></div>}
+        </div>}
+      </div>}
     </li>
   );
 }
@@ -42,6 +65,9 @@ export function Pitch({
   label,
   players = [],
   changes,
+  editable = false,
+  plan,
+  onEdit,
 }: {
   xi: Player[];
   bench: Player[];
@@ -50,6 +76,9 @@ export function Pitch({
   label: string;
   players?: SearchPlayer[];
   changes?: Map<number, string[]>;
+  editable?: boolean;
+  plan?: Plan;
+  onEdit?: (body: EditBody) => void;
 }) {
   const rows = (["GK", "DEF", "MID", "FWD"] as const).map((pos) => xi.filter((p) => p.position === pos));
   return (
@@ -58,12 +87,12 @@ export function Pitch({
         {rows.map((row, i) => <div className="pitch-row" key={i}>
           <span className="position-label">{(["GK", "DEF", "MID", "FWD"] as const)[i]}</span>
           <ul className="line" aria-label={({ GK: "Goalkeeper row", DEF: "Defender row", MID: "Midfielder row", FWD: "Forward row" } as const)[(["GK", "DEF", "MID", "FWD"] as const)[i]]}>
-            {row.map((p) => <Card key={p.id} p={p} captain={p.id === captain} vice={p.id === vice} players={players} change={changes?.get(p.id)} />)}
+            {row.map((p) => <Card key={p.id} p={p} captain={p.id === captain} vice={p.id === vice} players={players} change={changes?.get(p.id)} editable={editable} plan={plan} onEdit={onEdit} />)}
           </ul>
         </div>)}
       </div>
       <ul className="bench" aria-label="Bench">
-        {bench.map((p, i) => <Card key={p.id} p={p} captain={p.id === captain} vice={p.id === vice} players={players} benchOrder={i === 0 ? "Bench GK" : `Bench ${i}`} />)}
+        {bench.map((p, i) => <Card key={p.id} p={p} captain={p.id === captain} vice={p.id === vice} players={players} benchOrder={i === 0 ? "Bench GK" : `Bench ${i}`} editable={editable} plan={plan} onEdit={onEdit} />)}
       </ul>
     </section>
   );

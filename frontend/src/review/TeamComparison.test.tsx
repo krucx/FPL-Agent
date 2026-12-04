@@ -47,13 +47,11 @@ test("labels incoming starters and players promoted from the bench", () => {
   expect(within(screen.getByRole("region", { name: "Proposed team" })).getByText("From bench")).toBeTruthy();
 });
 
-test("marks changed bench slots in the single merged bench strip", () => {
+test("shows current and proposed benches beneath each pitch", () => {
   const proposed = { ...review.plan, bench: [review.plan.bench[1], review.plan.bench[0]] };
   render(<TeamComparison current={review.current_team} proposed={proposed} players={[]} />);
-  const bench = screen.getByRole("group", { name: "Bench comparison" });
-  expect(within(bench).getByText("Current")).toBeTruthy();
-  expect(within(bench).getByText("Proposed")).toBeTruthy();
-  expect(within(bench).getAllByText("Changed")).toHaveLength(4);
+  expect(within(screen.getByRole("region", { name: "Current team" })).getAllByText(/Flekken/)[0]).toBeTruthy();
+  expect(within(screen.getByRole("region", { name: "Proposed team" })).getAllByText(/Bench Def/)[0]).toBeTruthy();
   expect(screen.getAllByRole("region", { name: /team/ })).toHaveLength(2);
 });
 

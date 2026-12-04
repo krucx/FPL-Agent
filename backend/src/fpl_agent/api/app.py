@@ -40,9 +40,13 @@ def create_app(
 ) -> FastAPI:
     app = FastAPI(title="FPL Agent", docs_url=None, redoc_url=None)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=LOCAL_HOSTS)
-    app.state.review = ReviewService(Path(data_dir), fallbacks=fallbacks)
+    workflow = WorkflowService(Path(data_dir))
+    # the review's Plan follows the owner's Preferences, as the latest Run interpreted them
+    app.state.review = ReviewService(
+        Path(data_dir), rules=workflow.current_rules, fallbacks=fallbacks
+    )
     app.include_router(review_router, prefix="/api")
-    app.state.workflow = WorkflowService(Path(data_dir))
+    app.state.workflow = workflow
     app.state.workflow.resume_unfinished()  # a Run cut off by a restart carries on
     app.include_router(workflow_router, prefix="/api")
     if frontend_dist is not None and frontend_dist.is_dir():

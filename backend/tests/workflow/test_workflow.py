@@ -224,3 +224,16 @@ def test_a_run_cut_off_before_its_first_checkpoint_fails_cleanly(tmp_path: Path)
     assert run.status == "failed"
     assert run.failure is not None and "manual_fallback" in run.failure
     assert store.unfinished_runs() == []
+
+
+def test_a_paused_run_on_out_of_date_data_is_not_resumed(tmp_path: Path) -> None:
+    first = make_workflow(tmp_path, [], interrupt_before=("optimise",))
+    paused = first.run()
+    first.close()
+
+    after_deadline = datetime(2026, 12, 6, 12, 0, tzinfo=UTC)
+    run = make_workflow(tmp_path, [], now=lambda: after_deadline).resume(paused.run_id)
+
+    assert run.status == "failed"
+    assert run.failure is not None and run.failure["stage"] == "resume"
+    assert "Deadline" in run.failure["message"]

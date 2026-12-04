@@ -128,7 +128,22 @@ class RecommendationWorkflow:
         return self._drive(run_id, {"run_id": run_id, "started_at": started})
 
     def resume(self, run_id: str) -> Run:
-        """Continue a Run from its last checkpoint (after a pause or a restart)."""
+        """Continue a Run from its last checkpoint (after a pause or a restart), provided the
+        FPL data it was working from is still current."""
+        values = self.graph.get_state({"configurable": {"thread_id": run_id}}).values
+        if values.get("snapshot_path") and not values.get("failure"):
+            problems = validate(self._snap(values), now=self._now())
+            if problems:
+                run = self._failed(
+                    run_id,
+                    values["started_at"],
+                    "resume",
+                    "The paused Run's FPL data is no longer current ("
+                    + "; ".join(problems)
+                    + "); start a new Run.",
+                )
+                self.store.save_run(run)
+                return run
         return self._drive(run_id, None)
 
     def _drive(self, run_id: str, inp: State | None) -> Run:
@@ -136,6 +151,13 @@ class RecommendationWorkflow:
         if inp is not None or self.graph.get_state(cfg).values:
             try:
                 self.graph.invoke(inp, cfg)
+            except Exception as e:  # outside any step (e.g. the checkpointer): still owner-visible
+                known = self.store.get_run(run_id)
+                started = known.started_at if known else self._now().isoformat()
+                message = f"The Run stopped unexpectedly: {type(e).__name__}: {redact(str(e))}"
+                run = self._failed(run_id, started, "run", message)
+                self.store.save_run(run)
+                return run
             finally:
                 self._routers.pop(run_id, None)
         snapshot = self.graph.get_state(cfg)
@@ -149,14 +171,16 @@ class RecommendationWorkflow:
     def _lost(self, run_id: str) -> Run:
         known = self.store.get_run(run_id)
         started = known.started_at if known else self._now().isoformat()
-        failure = {
-            "stage": "start",
-            "message": "The Run stopped before its first step finished; start a new Run.",
-            "manual_fallback": MANUAL_FALLBACK,
-        }
-        return self._to_run(
-            {"run_id": run_id, "started_at": started, "failure": failure}, finished=True
+        return self._failed(
+            run_id,
+            started,
+            "start",
+            "The Run stopped before its first step finished; start a new Run.",
         )
+
+    def _failed(self, run_id: str, started: str, stage: str, message: str) -> Run:
+        state = {"run_id": run_id, "started_at": started, "failure": failure_state(stage, message)}
+        return self._to_run(state, finished=True)
 
     def _to_run(self, s: dict[str, Any], *, finished: bool) -> Run:
         failure = s.get("failure")
@@ -220,14 +244,13 @@ class RecommendationWorkflow:
     def _interpret(self, s: State) -> State:
         snap = self._snap(s)
         router = self._router(s)
-        before = len(router.records) if router else 0
-        result = interpret_preferences(
-            self.store.load_preferences(), snap, router, last_good=self.store.load_last_good()
-        )
+        before = _calls(router)
+        prefs = self.store.load_preferences()
+        result = interpret_preferences(prefs, snap, router, last_good=self.store.load_last_good())
         if result.output is not None:
-            prefs = self.store.load_preferences()
-            self.store.save_last_good(LastGood(result.output, prefs.strategy, s["started_at"]))
-        calls = (len(router.records) - before) if router else 0
+            last = LastGood(result.output, prefs.strategy, s["started_at"], snap.gameweek)
+            self.store.save_last_good(last)
+        calls = _calls(router) - before
         return {"rules": result.rules, "notices": result.notices, "llm_calls": calls}
 
     def _project(self, s: State) -> State:
@@ -260,17 +283,17 @@ class RecommendationWorkflow:
     def _explain(self, s: State) -> State:
         plan = plan_from_doc(s["plan"])
         router = self._router(s)
-        before = len(router.records) if router else 0
+        before = _calls(router)
         explanation, notice = explain_plan(plan, self._snap(s), router)
         return {
             "explanation": explanation,
             "notices": [notice] if notice else [],
-            "llm_calls": (len(router.records) - before) if router else 0,
+            "llm_calls": _calls(router) - before,
         }
 
     # ---- helpers ------------------------------------------------------------------------
 
-    def _snap(self, s: State) -> Snapshot:
+    def _snap(self, s: State | dict[str, Any]) -> Snapshot:
         path = s["snapshot_path"]
         if path not in self._snaps:
             self._snaps[path] = SnapshotStore.load(Path(path))
@@ -285,6 +308,14 @@ class RecommendationWorkflow:
         if run_id not in self._routers:
             self._routers[run_id] = self._router_factory()
         return self._routers[run_id]
+
+
+def _calls(router: Router | None) -> int:
+    return len(router.records) if router else 0
+
+
+def failure_state(stage: str, message: str) -> dict[str, Any]:
+    return {"stage": stage, "message": message, "manual_fallback": MANUAL_FALLBACK}
 
 
 def new_run_id() -> str:
@@ -303,7 +334,7 @@ def _guarded(stage: str, fn: Callable[[State], State]) -> Callable[[State], Stat
             message = str(e)
         except Exception as e:  # every failure becomes an owner-visible state
             message = f"The {stage} step failed: {type(e).__name__}: {redact(str(e))}"
-        return {"failure": {"stage": stage, "message": message, "manual_fallback": MANUAL_FALLBACK}}
+        return {"failure": failure_state(stage, message)}
 
     return node
 

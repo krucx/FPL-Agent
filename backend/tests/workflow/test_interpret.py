@@ -61,7 +61,9 @@ def test_a_lock_on_a_player_not_in_the_snapshot_is_rejected() -> None:
 
 
 def test_failure_uses_last_good_rules_plus_saved_presets_and_tells_the_owner() -> None:
-    last = LastGood({**NO_OPINION, "risk_aversion": 0.7}, "old text", "2026-11-27T10:00:00+00:00")
+    last = LastGood(
+        {**NO_OPINION, "risk_aversion": 0.7}, "old text", "2026-11-27T10:00:00+00:00", GW - 1
+    )
     prefs = Preferences(strategy="new text", presets=("aggressive_hits",))
 
     result, _ = interpret(prefs, [BackendError("down")], last_good=last)
@@ -106,3 +108,11 @@ def test_expired_conviction_bets_are_ignored() -> None:
     rules = to_plan_rules(result.rules)
     assert rules.locks == frozenset() and rules.bans == frozenset({24})
     assert backend.prompts == []  # no strategy text, no LLM call
+
+
+def test_locks_read_from_old_text_do_not_outlive_their_gameweek() -> None:
+    lock = {"player_id": 14, "name": word_name(14)}
+    for gw, expected in ((GW, frozenset({14})), (GW - 1, frozenset())):
+        last = LastGood({**NO_OPINION, "locks": [lock]}, "keep him", "2026-12-01T10:00:00", gw)
+        result, _ = interpret(Preferences(strategy="keep him"), [BackendError("down")], last)
+        assert to_plan_rules(result.rules).locks == expected

@@ -147,3 +147,19 @@ def test_client_routes_such_as_preferences_load_the_page_on_reload(tmp_path: Pat
 
     assert page.status_code == 200 and "root" in page.text
     assert client.get("/api/nope").status_code == 404
+
+
+def test_the_review_plan_follows_the_owners_preferences(tmp_path: Path) -> None:
+    client = client_for(tmp_path)
+    svc: WorkflowService = client.app.state.workflow  # type: ignore[attr-defined]
+    client.put(
+        "/api/preferences",
+        json={"presets": ["safe"], "hit_policy": {"max_hits": 0}, "horizon": 3},
+    )
+
+    rules = svc.current_rules()  # no Run yet: presets and explicit settings
+
+    assert (rules.risk_aversion, rules.max_hits, rules.horizon) == (1.0, 0, 3)
+
+    client.post("/api/runs")  # a finished Run's rules take over
+    assert svc.current_rules().max_hits == 0

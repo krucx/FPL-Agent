@@ -45,7 +45,11 @@ def make_plan(
     unknown = sorted((rules.locks | rules.bans) - players.keys())
     if unknown:
         raise ValueError(f"Locks or Bans name players not in the Snapshot: {unknown}")
-    proj = projections or project(snap, rules.horizon, rules.risk_aversion)
+    proj = (
+        projections
+        if projections is not None
+        else project(snap, rules.horizon, rules.risk_aversion)
+    )
     ctx = _Context(snap, team, rules, players, proj)
 
     owned = {o.player_id for o in team.players}

@@ -33,7 +33,7 @@ SCHEMA: dict[str, Any] = {
     "properties": {
         "risk_aversion": {**_NULLABLE_NUMBER, "minimum": 0, "maximum": 3},
         "hit_margin": {**_NULLABLE_NUMBER, "minimum": 0, "maximum": 20},
-        "max_hits": {"type": ["integer", "null"], "minimum": 0, "maximum": 3},
+        "max_hits": {"type": ["integer", "null"], "minimum": 0, "maximum": 5},
         "free_transfer_value": {**_NULLABLE_NUMBER, "minimum": 0, "maximum": 4},
         "formation": {
             "type": "array",
@@ -81,6 +81,7 @@ class LastGood:
     output: Rules
     strategy: str
     at: str
+    gameweek: int
 
 
 @dataclass
@@ -88,7 +89,6 @@ class Interpretation:
     rules: Rules
     output: Rules | None  # the new LLM output to keep as the last good one, if any
     notices: list[str] = field(default_factory=list)
-    llm_used: bool = False
 
 
 def interpret_preferences(
@@ -114,7 +114,7 @@ def interpret_preferences(
                 validator=lambda data: problems(data, snap),
             )
             output: Rules = res.data
-            return Interpretation(merge_rules(prefs, output, snap.gameweek), output, llm_used=True)
+            return Interpretation(merge_rules(prefs, output, snap.gameweek), output)
         except LlmUnavailable as e:
             reason = str(e)
     return _fallback(prefs, snap, last_good, reason)
@@ -127,11 +127,12 @@ def _fallback(
         output: Rules = {}
         used = "your saved presets and settings only"
     else:
-        known = {p["id"] for p in snap.bootstrap["elements"]}
+        # Locks and Bans read from old text hold for the Gameweek they were read in only
+        same_gw = last_good.gameweek == snap.gameweek
         output = {
             **last_good.output,
-            "locks": [c for c in last_good.output.get("locks", []) if c["player_id"] in known],
-            "bans": [c for c in last_good.output.get("bans", []) if c["player_id"] in known],
+            "locks": last_good.output.get("locks", []) if same_gw else [],
+            "bans": last_good.output.get("bans", []) if same_gw else [],
         }
         used = f"the rules last interpreted on {last_good.at} plus your saved presets"
     notice = f"Your strategy text could not be interpreted ({reason}); this Plan uses {used}."

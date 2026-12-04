@@ -16,7 +16,7 @@ from typing import Any
 from fpl_agent.llm.backends import Backend, ClaudeCodeBackend, CodexBackend
 from fpl_agent.llm.config import config_from_dict
 from fpl_agent.llm.router import Router
-from fpl_agent.plan import Team
+from fpl_agent.plan import PlanRules, Team
 from fpl_agent.plan.cli import load_team
 from fpl_agent.snapshot import Snapshot, SnapshotStore
 from fpl_agent.workflow.explain import NODE as EXPLAIN_NODE
@@ -28,7 +28,7 @@ from fpl_agent.workflow.graph import (
     new_run_id,
 )
 from fpl_agent.workflow.interpret import NODE as INTERPRET_NODE
-from fpl_agent.workflow.preferences import PRESETS, Preferences
+from fpl_agent.workflow.preferences import PRESETS, Preferences, merge_rules, to_plan_rules
 from fpl_agent.workflow.store import AgentStore, Run
 
 DEFAULT_CHAIN = [{"provider": "claude"}, {"provider": "codex"}]
@@ -145,6 +145,19 @@ class WorkflowService:
                 key=lambda p: (str(p["name"]).lower(), p["id"]),
             ),
         }
+
+    def current_rules(self) -> PlanRules:
+        """The solver rules for the latest Snapshot's Gameweek, for the review's Plan: those of
+        the latest finished Run for that Gameweek, else the saved Preferences without the
+        strategy text (presets and explicit settings only)."""
+        snap = self.snapshots.latest()
+        run = self.store.latest_run()
+        gw = snap.gameweek if snap else None
+        if run is not None and run.status == "done" and run.rules and run.gameweek == gw:
+            return to_plan_rules(run.rules)
+        if gw is None:
+            return PlanRules()
+        return to_plan_rules(merge_rules(self.store.load_preferences(), {}, gw))
 
     # ---- Runs ---------------------------------------------------------------------------
 

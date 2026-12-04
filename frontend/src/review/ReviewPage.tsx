@@ -3,7 +3,7 @@ import { api } from "../api";
 import { ChipPanel } from "../chips/ChipPanel";
 import { ApproveScreen } from "./ApproveScreen";
 import { FixturesSection } from "./FixturesSection";
-import { CurrentTeamView } from "./Pitch";
+import { TeamComparison } from "./TeamComparison";
 import { PlanDiff, type EditBody } from "./PlanDiff";
 import type { Plan, Review } from "./types";
 import type { Player as SearchPlayer } from "../players/search";
@@ -91,9 +91,7 @@ export function ReviewPage() {
       <RunPanel pollMs={2000} playerLabel={(id) => players.find((p) => p.id === id)?.web_name ?? `player ${id}`} positions={options.positions} onComplete={load} showExplanation={false} />
       {playersSnapshotTime && <p className="muted">Prices as of {new Date(playersSnapshotTime).toLocaleString()}</p>}
       {error && <p role="alert">{error}</p>}
-      <CollapsibleSection id="team-comparison" title="Your current team" defaultOpen>
-        <CurrentTeamView team={review.current_team} players={players} />
-      </CollapsibleSection>
+      <TeamComparison current={review.current_team} proposed={plan} players={players} />
       <FixturesSection grid={review.fixture_grid} players={players} />
       <PlanDiff plan={plan} players={players} busy={busy} onEdit={edit} />
       {review.chips.warnings.length > 0 && <div role="alert" className="warnings"><ul>{review.chips.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul></div>}

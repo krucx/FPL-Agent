@@ -1,7 +1,6 @@
 import { useState } from "react";
 import type { Player, Plan } from "./types";
 import { signed } from "./format";
-import { Pitch } from "./Pitch";
 import { PlayerSearch } from "../players/PlayerSearch";
 import type { Player as SearchPlayer } from "../players/search";
 import { CollapsibleSection } from "../ui/CollapsibleSection";
@@ -47,14 +46,6 @@ export function PlanDiff({
   return (
     <CollapsibleSection id="proposed-plan" title={`Proposed Plan for GW${plan.gameweek}`} regionLabel="Proposed Plan" summary={transferSummary}>
       <PlanSummary plan={plan} players={players} />
-      <Pitch
-        label="Proposed team"
-        xi={plan.xi}
-        bench={plan.bench}
-        captain={plan.captain.id}
-        vice={plan.vice_captain.id}
-        players={players}
-      />
       <CollapsibleSection id="edit-proposed-plan" title="Edit this Plan" defaultOpen={false}>
         <PlayerSearch label="Captain" players={plan.xi.map(toSearch)} selectedId={plan.captain.id} mineIds={plan.xi.map((p) => p.id)} allow={() => !busy} onSelect={(p) => onEdit({ captain: p.id })} />
         <PlayerSearch label="Vice-captain" players={plan.xi.map(toSearch)} selectedId={plan.vice_captain.id} mineIds={plan.xi.map((p) => p.id)} allow={() => !busy} onSelect={(p) => onEdit({ vice_captain: p.id })} />

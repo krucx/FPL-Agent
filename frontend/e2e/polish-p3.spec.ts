@@ -4,7 +4,7 @@ import { expectNoSeriousA11yIssues } from "./accessibility";
 
 test("shared sections use their defaults, support keyboard input, and persist choices", async ({ page }) => {
   await page.goto("/");
-  const currentTeam = page.getByRole("button", { name: "Your current team" });
+  const currentTeam = page.getByRole("button", { name: "Team comparison" });
   const plan = page.getByRole("button", { name: /Proposed Plan for GW14/ });
   const fixtures = page.getByRole("button", { name: "Fixtures" });
   const chipAdvice = page.getByRole("button", { name: "Chip advice" });

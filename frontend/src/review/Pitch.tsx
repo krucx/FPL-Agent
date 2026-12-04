@@ -4,7 +4,7 @@ import { Avatar } from "../players/PlayerSearch";
 import type { Player as SearchPlayer } from "../players/search";
 import { clubAccents } from "../ui/clubs";
 
-function Card({ p, captain, vice, players, benchOrder }: { p: Player; captain: boolean; vice: boolean; players: SearchPlayer[]; benchOrder?: string }) {
+function Card({ p, captain, vice, players, benchOrder, change }: { p: Player; captain: boolean; vice: boolean; players: SearchPlayer[]; benchOrder?: string; change?: string[] }) {
   const flag = availability(p);
   const indexed = players.find((player) => player.id === p.id);
   const visual: SearchPlayer = indexed ?? {
@@ -14,11 +14,12 @@ function Card({ p, captain, vice, players, benchOrder }: { p: Player; captain: b
     projected_points: p.projected_points,
   };
   return (
-    <li className={`card${flag ? " flagged" : ""}`} data-testid={`player-${p.id}`} style={{ "--club-accent": (clubAccents as Record<string, string>)[p.club] ?? "var(--border)" } as React.CSSProperties}>
+    <li className={`card${flag ? " flagged" : ""}${change?.length ? " changed" : ""}`} data-testid={`player-${p.id}`} style={{ "--club-accent": (clubAccents as Record<string, string>)[p.club] ?? "var(--border)" } as React.CSSProperties}>
       {benchOrder && <span className="bench-order">{benchOrder}</span>}
       <span className="player-title"><Avatar player={visual} size="small" /><strong>{p.name}</strong></span>
       {captain && <abbr title="Captain">C</abbr>}
       {vice && <abbr title="Vice-captain">V</abbr>}
+      {change?.map((label) => <span className="change-label" key={label}>{label}</span>)}
       <span className="muted">
         {p.club} · {money(p.price)}
       </span>
@@ -39,6 +40,7 @@ export function Pitch({
   vice,
   label,
   players = [],
+  changes,
 }: {
   xi: Player[];
   bench: Player[];
@@ -46,6 +48,7 @@ export function Pitch({
   vice: number | null;
   label: string;
   players?: SearchPlayer[];
+  changes?: Map<number, string[]>;
 }) {
   const rows = (["GK", "DEF", "MID", "FWD"] as const).map((pos) => xi.filter((p) => p.position === pos));
   return (
@@ -54,7 +57,7 @@ export function Pitch({
         {rows.map((row, i) => <div className="pitch-row" key={i}>
           <span className="position-label">{(["GK", "DEF", "MID", "FWD"] as const)[i]}</span>
           <ul className="line" aria-label={({ GK: "Goalkeeper row", DEF: "Defender row", MID: "Midfielder row", FWD: "Forward row" } as const)[(["GK", "DEF", "MID", "FWD"] as const)[i]]}>
-            {row.map((p) => <Card key={p.id} p={p} captain={p.id === captain} vice={p.id === vice} players={players} />)}
+            {row.map((p) => <Card key={p.id} p={p} captain={p.id === captain} vice={p.id === vice} players={players} change={changes?.get(p.id)} />)}
           </ul>
         </div>)}
       </div>

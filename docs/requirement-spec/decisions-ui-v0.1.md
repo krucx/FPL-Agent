@@ -27,10 +27,10 @@
 | 16 | Done means | Each ticket's PR shows screenshots of its screens in light and dark at 1280 px and 390 px. Automated accessibility scan (axe in Playwright) with no serious or critical issues; WCAG 2.2 AA contrast in both themes; swipe and search fully usable from the keyboard; existing unit and e2e tests pass. Screenshots are PR attachments, not committed baselines. |
 | 17 | Branching | Everything lands on `integration/ui-overhaul`, one PR per ticket into it. The owner views the finished result once and merges one PR to `main`. Each ticket updates its own tests and e2e specs. |
 
-## Assumptions to confirm (not yet decided by the owner)
+## Further decisions and open assumptions
 
 - Settings in "Agent and app" such as reminder timing, call caps and the LLM backend order are today files (`llm.json`, `apply-settings.json`) or fixed in code, with no API. Ticket U7 adds a settings API for them.
-- **Dry-run and "transfers write verified" are shown read-only in the UI**, with the instruction to change them outside the app. Turning dry-run off allows real FPL writes, so it should not be one click away. The owner can overrule this.
+- **Dry-run is a switch in Settings, behind a confirm dialog** (owner decision, 2026-12-04). Turning it off allows real FPL writes, so the dialog says so plainly and the switch defaults to on. "Transfers write verified" stays read-only: it records whether an owner-approved live transfer has been read back identically (ADR 0003), so it is a fact, not a preference.
 - Reminder timing is editable only within safe bounds, and the main Run at deadline − 24 h and the re-check at deadline − 3 h keep their defaults.
 - Lessons on/off stays where it works today (Retrospective) and is also shown in Settings, switching the same value.
 

@@ -19,6 +19,8 @@ const chips: ChipReport = {
   ],
   recommended: { name: "bboost", label: "Bench Boost", action: "play", gameweek: 14, value: 25.6, window_start: 1, window_stop: 19, reason: "Your bench is projected 25.6 points this Gameweek." },
   warnings: ["Bench Boost expires after Gameweek 19 and is still unused."],
+  schedule: [{ name: "bboost", label: "Bench Boost", gameweek: 14, value: 25.6, reason: "Best available value this Gameweek.", provisional: true, use_it_or_lose_it: false, window_start: 1, window_stop: 19 }],
+  verdict: { action: "hold", reason: "No chip meets its threshold today." },
 };
 const withChip = { ...review, chips, plan: { ...review.plan, chip: "bboost" } };
 
@@ -41,10 +43,14 @@ afterEach(() => vi.unstubAllGlobals());
 test("the Plan shows chip windows, the recommendation, the expiry warning and unsupported chips", async () => {
   const user = userEvent.setup();
   render(<ReviewPage />);
-  await user.click(await screen.findByRole("button", { name: "Chip advice" }));
+  expect(await screen.findByText(/Play Bench Boost/)).toBeTruthy();
+  expect(screen.getByText(/Hold:/)).toBeTruthy();
+  await user.click(await screen.findByRole("button", { name: "Chip status" }));
   const panel = await screen.findByRole("region", { name: "Chips" });
   await user.click(within(panel).getByText("Bench Boost"));
   expect(within(panel).getByText(/projected 25\.6 points/)).toBeTruthy();
+  expect(within(panel).getByText("Scheduled: GW14")).toBeTruthy();
+  expect(within(panel).getByText("Provisional beyond published fixtures")).toBeTruthy();
   expect(within(await screen.findByRole("alert")).getByText(/expires after Gameweek 19 and is still unused/)).toBeTruthy();
   expect(within(panel).getByText("Wildcard")).toBeTruthy();
   expect(within(panel).getByText("Used in GW12")).toBeTruthy();
@@ -54,11 +60,20 @@ test("the Plan shows chip windows, the recommendation, the expiry warning and un
   expect(within(panel).getByText("Manager")).toBeTruthy();
 });
 
+test("a Plan without a selected chip shows the verdict inline", async () => {
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => `${init?.method ?? "GET"} ${url}` === "GET /api/review"
+    ? new Response(JSON.stringify({ ...review, chips }))
+    : new Response("{}", { status: 404 })));
+  render(<ReviewPage />);
+  expect(await screen.findByText("Hold: No chip meets its threshold today.")).toBeTruthy();
+});
+
 test("approving does not play the chip unless it is confirmed separately", async () => {
   const user = userEvent.setup();
   render(<ReviewPage />);
   await user.click(await screen.findByRole("button", { name: "Approve" }));
   await screen.findByText("Plan is still valid.");
+  expect(screen.getByText("Chip: Bench Boost", { exact: false })).toBeTruthy();
   const box = screen.getByRole("checkbox", { name: /play Bench Boost/i }) as HTMLInputElement;
   expect(box.checked).toBe(false);
   await user.click(screen.getByRole("button", { name: "Confirm approval" }));

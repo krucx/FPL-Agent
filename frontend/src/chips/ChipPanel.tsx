@@ -46,6 +46,7 @@ export function ChipPanel({ chips, showWarnings = true }: { chips: ChipReport; s
           );
           const recommended = chips.recommended?.name === slot.name &&
             chips.recommended.window_start === slot.start && chips.recommended.window_stop === slot.stop;
+          const scheduled = chips.schedule?.find((item) => item.name === slot.name && item.window_start === slot.start && item.window_stop === slot.stop);
           const state = statusLabel(slot.status, slot.used_event);
           return (
             <li className="chip-item" key={`${slot.name}-${slot.start}-${index}`} data-status={slot.status}>
@@ -60,10 +61,16 @@ export function ChipPanel({ chips, showWarnings = true }: { chips: ChipReport; s
                   {!slot.supported && <span className="chip-unsupported">Unsupported</span>}
                   {recommended && <span className="chip-recommended-mark"><span aria-hidden="true">★</span><span className="chip-sr-only">Recommended</span></span>}
                 </summary>
-                {(advice || recommended) && (
+                {(advice || recommended || scheduled) && (
                   <div className="chip-popover" role="note">
                     {recommended && <strong>Recommended this Gameweek</strong>}
                     {advice && <p>{advice.reason}</p>}
+                    {scheduled && <div className="chip-schedule">
+                      <strong>Scheduled: GW{scheduled.gameweek}</strong>
+                      <p>{scheduled.reason}</p>
+                      {scheduled.provisional && <span>Provisional beyond published fixtures</span>}
+                      {scheduled.use_it_or_lose_it && <span>Use it or lose it</span>}
+                    </div>}
                   </div>
                 )}
               </details>

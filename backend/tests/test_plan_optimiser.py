@@ -3,7 +3,7 @@ from collections import Counter
 
 import pytest
 
-from fpl_agent.plan import LocksClashError, OwnedPlayer, PlanRules, Team, make_plan
+from fpl_agent.plan import LocksClashError, OwnedPlayer, PlanRules, Team, make_plan, project
 from plan_helpers import (
     DEF,
     FWD,
@@ -23,10 +23,10 @@ def league(*extra):
     return owned_players(universe()) + list(extra)
 
 
-def plan(extra=(), *, tm=None, rules=None, fix=None, players=None):
+def plan(extra=(), *, tm=None, rules=None, fix=None, players=None, chip=None):
     players = players if players is not None else league(*extra)
     snap = snapshot(players, fix)
-    return make_plan(snap, tm or team(), rules or PlanRules()), players
+    return make_plan(snap, tm or team(), rules or PlanRules(), chip=chip), players
 
 
 def assert_valid(p, players):
@@ -116,6 +116,32 @@ def test_hit_proposed_when_gain_beats_cost_by_the_margin():
     assert len(p.transfers) == 2 and p.hits == 1 and p.hit_cost == 4
     assert p.free_transfers_used == 1 and p.free_transfers_next == 1
     assert p.net_gain == pytest.approx(p.projected_points - p.keep_points - 4)
+
+
+@pytest.mark.parametrize("chip", ["wildcard", "freehit", "bboost", "3xc"])
+def test_chip_plan_uses_chip_scoring_and_applies_hit_rules(chip):
+    extras = [player(900, 6, MID, ppg=8.0), player(901, 7, DEF, ppg=8.0)]
+    rules = PlanRules(horizon=1)
+    p, players = plan(extras, rules=rules, chip=chip)
+    snap = snapshot(players)
+    projection = project(snap, horizon=1)
+    gw = p.gameweek
+    expected = sum(projection[i].by_gameweek[gw] for i in p.starting_xi)
+    expected += projection[p.captain].by_gameweek[gw]
+    if chip == "bboost":
+        expected += sum(projection[i].by_gameweek[gw] for i in p.bench)
+    if chip == "3xc":
+        expected += projection[p.captain].by_gameweek[gw]
+        assert p.captain == max(p.starting_xi, key=lambda i: projection[i].by_gameweek[gw])
+    assert p.projected_points == pytest.approx(expected)
+    if chip in {"wildcard", "freehit"}:
+        assert p.hit_cost == 0
+    else:
+        assert p.hit_cost == p.hits * rules.hit_cost
+    if chip in {"wildcard", "freehit"}:
+        assert p.hits == 0
+        assert p.free_transfers_used == 0
+        assert p.free_transfers_next == 2
 
 
 def test_hit_margin_is_configurable():

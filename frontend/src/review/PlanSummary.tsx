@@ -2,6 +2,7 @@ import { Avatar } from "../players/PlayerSearch";
 import type { Player as SearchPlayer } from "../players/search";
 import { money, pts, signed } from "./format";
 import type { Plan, Player } from "./types";
+import type { ChipReport } from "../chips/types";
 
 function profile(player: Player, players: SearchPlayer[]): SearchPlayer {
   return players.find((candidate) => candidate.id === player.id) ?? {
@@ -28,9 +29,20 @@ function PlayerCard({ player, players, label }: { player: Player; players: Searc
   </div>;
 }
 
-export function PlanSummary({ plan, players }: { plan: Plan; players: SearchPlayer[] }) {
+export function PlanSummary({ plan, players, chips }: { plan: Plan; players: SearchPlayer[]; chips?: ChipReport }) {
   const gainText = (value: number) => value < 0 ? `${signed(value)} points, a loss` : `${signed(value)} points`;
+  const advice = plan.chip ? chips?.advice.find((item) => item.name === plan.chip) : null;
+  const verdict = chips?.verdict;
   return <div className="plan-summary-cards" role="group" aria-label="Plan summary">
+    <section className="plan-chip-decision" aria-label="Chip decision">
+      {plan.chip ? <>
+        <h3>Play {advice?.label ?? friendlyChipName(plan.chip)}</h3>
+        <p>{advice?.reason ?? "This team is built for the selected chip."}</p>
+        <p className="muted">The agent&apos;s squad, lineup and captain were built for this chip.</p>
+        {plan.edited_by_owner && <p role="status">Your edits may change the chip&apos;s value. Review the team before confirming.</p>}
+        {verdict && <p className="plan-chip-verdict">{verdict.action.replace(/^\w/, (letter) => letter.toUpperCase())}: {verdict.reason}</p>}
+      </> : <p>{verdict ? `${verdict.action.replace(/^\w/, (letter) => letter.toUpperCase())}: ${verdict.reason}` : "No chip recommended this Gameweek."}</p>}
+    </section>
     <section className="plan-transfers" aria-label="Transfers">
       <h3>Transfers</h3>
       {plan.transfers.length === 0 ? <p className="plan-empty">No transfers this Gameweek. Your free transfer is banked.</p> : <div className="plan-transfer-list">
@@ -52,4 +64,9 @@ export function PlanSummary({ plan, players }: { plan: Plan; players: SearchPlay
       <div className={`plan-stat${plan.net_gain < 0 ? " plan-stat-negative" : ""}`}><dt>Projected points vs keeping the current team</dt><dd className="plan-stat-value">{pts(plan.projected_points)} vs {pts(plan.keep_points)} · {plan.net_gain < 0 ? `${signed(plan.net_gain)} net loss` : `${signed(plan.net_gain)} net`}{plan.hit_cost > 0 ? " after the hit" : ""}</dd></div>
     </dl>
   </div>;
+}
+
+export function friendlyChipName(name: string): string {
+  const labels: Record<string, string> = { wildcard: "Wildcard", freehit: "Free Hit", bboost: "Bench Boost", "3xc": "Triple Captain" };
+  return labels[name] ?? name.replace(/[_-]/g, " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
 }

@@ -11,6 +11,7 @@ from fpl_agent.api.serve import add_parser as add_serve_parser
 from fpl_agent.api.serve import run as run_serve
 from fpl_agent.fpl_client import FplApiError, FplClient
 from fpl_agent.health import scan
+from fpl_agent.image_cache import ImageCache
 from fpl_agent.plan.cli import add_parser as add_plan_parser
 from fpl_agent.plan.cli import run as run_plan
 from fpl_agent.snapshot import SnapshotStore, StaleSnapshotError, build_snapshot, validate
@@ -28,14 +29,18 @@ def main(
     p = argparse.ArgumentParser(prog="fpl-agent")
     p.add_argument("--data-dir", type=Path, default=Path("data"))
     sub = p.add_subparsers(dest="cmd", required=True)
-    snap = sub.add_parser("snapshot", help="fetch, check and store the next-GW Snapshot")
-    snap.add_argument("--retain", type=int, default=5, help="Gameweeks of Snapshots to keep")
+    snapshot_parser = sub.add_parser("snapshot", help="fetch, check and store the next-GW Snapshot")
+    snapshot_parser.add_argument(
+        "--retain", type=int, default=5, help="Gameweeks of Snapshots to keep"
+    )
     sub.add_parser("health", help="scan API reachability, next Deadline and chips")
+    warm = sub.add_parser("warm-images", help="cache missing player photos and club badges")
+    warm.add_argument("--data-dir", type=Path, default=argparse.SUPPRESS)
     add_plan_parser(sub)
     add_run_parser(sub)
     add_serve_parser(sub)
     # allow --data-dir after the subcommand too
-    for s in (snap, sub.choices["health"]):
+    for s in (snapshot_parser, sub.choices["health"]):
         s.add_argument("--data-dir", type=Path, default=argparse.SUPPRESS)
     args = p.parse_args(argv)
     if args.cmd == "plan":
@@ -44,6 +49,16 @@ def main(
         return run_workflow(args)
     if args.cmd == "serve":
         return run_serve(args)
+    if args.cmd == "warm-images":
+        snap = SnapshotStore(args.data_dir).latest()
+        if snap is None:
+            print("error: no stored Snapshot; run `fpl-agent snapshot` first", file=sys.stderr)
+            return 1
+        result = ImageCache(args.data_dir).warm(snap)
+        print(f"cached: {result.cached}")
+        print(f"already present: {result.already_present}")
+        print(f"without upstream image: {result.without_upstream}")
+        return 0
 
     client = client or FplClient()
     clock = now or datetime.now(UTC)

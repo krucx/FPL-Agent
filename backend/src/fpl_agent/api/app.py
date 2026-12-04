@@ -13,7 +13,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-import httpx
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException
@@ -33,6 +32,7 @@ from fpl_agent.applier import (
     used_chips_from_my_team,
 )
 from fpl_agent.chips import UsedChip, load_used_chips
+from fpl_agent.image_cache import ImageCache
 from fpl_agent.notifications import MacOSNotifier
 from fpl_agent.plan import Team
 from fpl_agent.retro import RetrospectiveService
@@ -75,12 +75,36 @@ def create_app(
     review_url: str = REVIEW_URL,
 ) -> FastAPI:
     provider = setup_tracing()
+    image_cache = ImageCache(Path(data_dir))
+    stop_warmup = threading.Event()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        def warm_snapshots() -> None:
+            last_seen: tuple[int, str] | None = None
+            last_attempt = 0.0
+            while not stop_warmup.is_set():
+                try:
+                    snap = _app.state.workflow.snapshots.latest()
+                    signature = (snap.gameweek, snap.taken_at.isoformat()) if snap else None
+                    now = time.monotonic()
+                    if snap is not None and (signature != last_seen or now - last_attempt >= 900):
+                        image_cache.warm(snap)
+                        last_seen = signature
+                        last_attempt = time.monotonic()
+                except Exception as error:
+                    logging.getLogger("fpl_agent.images").warning(
+                        "image warm-up failed (%s)", type(error).__name__
+                    )
+                stop_warmup.wait(2)
+
+        worker = threading.Thread(target=warm_snapshots, daemon=True)
+        worker.start()
         try:
             yield
         finally:
+            stop_warmup.set()
+            worker.join(timeout=1)
             provider.shutdown()
 
     app = FastAPI(title="FPL Agent", docs_url=None, redoc_url=None, lifespan=lifespan)
@@ -157,39 +181,22 @@ def create_app(
     app.state.workflow.resume_unfinished()  # a Run cut off by a restart carries on
     app.state.workflow.continue_overdue_swipes(datetime.now(UTC))
     app.include_router(workflow_router, prefix="/api")
-    image_cache = Path(data_dir) / "images"
-    image_locks: dict[Path, threading.Lock] = {}
-    image_locks_guard = threading.Lock()
 
     @app.get("/assets/{kind}/{image_code}.png")
     def cached_image(kind: str, image_code: str) -> Response:
         if kind not in {"players", "clubs"} or not re.fullmatch(r"[A-Za-z0-9]+", image_code):
             raise HTTPException(404, "image not found")
-        cache_file = image_cache / kind / f"{image_code}.png"
-        with image_locks_guard:
-            lock = image_locks.setdefault(cache_file, threading.Lock())
-        with lock:
-            if not cache_file.exists():
-                if not image_code.isdigit():
-                    raise HTTPException(404, "image not found")
-                if kind == "players":
-                    url = f"https://resources.premierleague.com/premierleague/photos/players/110x140/p{image_code}.png"
-                else:
-                    url = f"https://resources.premierleague.com/premierleague/badges/70/t{image_code}.png"
-                try:
-                    response = httpx.get(url, timeout=8, follow_redirects=True)
-                    response.raise_for_status()
-                except httpx.HTTPError as error:
-                    raise HTTPException(404, "image unavailable") from error
-                if not response.headers.get("content-type", "").startswith("image/"):
-                    raise HTTPException(404, "image unavailable")
-                cache_file.parent.mkdir(parents=True, exist_ok=True)
-                cache_file.write_bytes(response.content)
-            return Response(
-                cache_file.read_bytes(),
-                media_type="image/png",
-                headers={"Cache-Control": "public, max-age=604800"},
-            )
+        content = image_cache.get(kind, image_code)
+        if content is None and not image_cache.fetch(kind, image_code):
+            raise HTTPException(404, "image unavailable")
+        content = content or image_cache.get(kind, image_code)
+        if content is None:
+            raise HTTPException(404, "image unavailable")
+        return Response(
+            content,
+            media_type="image/png",
+            headers={"Cache-Control": "public, max-age=604800"},
+        )
 
     if schedule_enabled:
         assert snapshot_source is not None

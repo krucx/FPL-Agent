@@ -13,6 +13,7 @@ import json
 import operator
 import os
 import sqlite3
+import threading
 import time
 import uuid
 from collections.abc import Callable, Mapping
@@ -27,12 +28,15 @@ from langgraph.graph.state import CompiledStateGraph
 from opentelemetry import metrics, trace
 from opentelemetry.trace import Tracer
 
+from fpl_agent.chips import ChipRules, load_used_chips
+from fpl_agent.chips import advise as advise_chips
 from fpl_agent.fpl_client import FplApiError, FplClient
 from fpl_agent.llm.backends import redact
 from fpl_agent.llm.router import Router
 from fpl_agent.plan import LocksClashError, OwnedPlayer, Plan, Projection, Team, Transfer
 from fpl_agent.plan.optimiser import make_plan
 from fpl_agent.plan.projections import project
+from fpl_agent.progress import RUN_STAGE_BY_NODE, completed_percent, run_progress
 from fpl_agent.shortlist import Reaction, apply_reactions, build_shortlist, reason_cards
 from fpl_agent.snapshot import (
     Snapshot,
@@ -58,7 +62,17 @@ MANUAL_FALLBACK = {
 }
 TIME_BUDGET_S = 300.0  # target: a Run finishes within 5 minutes
 LLM_RESERVE_S = 120.0  # no LLM call starts later than this before the budget ends
-NODES = ("fetch", "interpret", "project", "lessons", "shortlist", "swipe", "optimise", "explain")
+NODES = (
+    "fetch",
+    "interpret",
+    "project",
+    "lessons",
+    "shortlist",
+    "swipe",
+    "optimise",
+    "chips",
+    "explain",
+)
 
 
 class State(TypedDict, total=False):
@@ -85,6 +99,7 @@ class State(TypedDict, total=False):
     llm_latency_s: Annotated[float, operator.add]
     grounding_rejections: Annotated[int, operator.add]
     failure: dict[str, Any] | None
+    chip_report: dict[str, Any]
 
 
 SnapshotSource = Callable[[], Snapshot]
@@ -143,6 +158,8 @@ class RecommendationWorkflow:
         self._review_swipes = review_swipes
         self._routers: dict[str, Router] = {}
         self._snaps: dict[str, Snapshot] = {}
+        self._progress_done: dict[str, set[str]] = {}
+        self._progress_lock = threading.Lock()
         self._conn = sqlite3.connect(store.path, check_same_thread=False)
         self.graph = self._build(list(interrupt_before) + (["swipe"] if review_swipes else []))
 
@@ -156,7 +173,8 @@ class RecommendationWorkflow:
     ) -> Run:
         run_id = run_id or new_run_id()
         started = self._now().isoformat()
-        self.store.save_run(Run(run_id, "running", started))
+        self._progress_done[run_id] = set()
+        self.store.save_run(Run(run_id, "running", started, progress=run_progress("fetch data", 0)))
         inp: State = {
             "run_id": run_id,
             "started_at": started,
@@ -360,6 +378,14 @@ class RecommendationWorkflow:
 
     def _to_run(self, s: dict[str, Any], *, finished: bool) -> Run:
         failure = s.get("failure")
+        previous = self.store.get_run(s["run_id"])
+        progress = (
+            run_progress("grounding check", 100, state="complete")
+            if finished and not failure
+            else previous.progress
+            if previous
+            else run_progress("fetch data", 0)
+        )
         run = Run(
             run_id=s["run_id"],
             status=(
@@ -383,6 +409,8 @@ class RecommendationWorkflow:
             swipes=list(s.get("reactions", [])),
             failure=failure,
             llm_calls=s.get("llm_calls", 0),
+            progress=progress,
+            chip_report=s.get("chip_report"),
         )
         if run.status in ("done", "failed"):
             end = self._now()
@@ -415,14 +443,65 @@ class RecommendationWorkflow:
             "shortlist": self._shortlist,
             "swipe": self._swipe,
             "optimise": self._optimise,
+            "chips": self._chips,
             "explain": self._explain,
         }
         for name, fn in steps.items():
-            g.add_node(name, _guarded(name, fn, self._tracer))  # type: ignore[call-overload]  # stub overloads
+            g.add_node(
+                name,
+                _guarded(name, fn, self._tracer, self._record_progress),
+            )  # type: ignore[call-overload]  # stub overloads
         g.add_edge(START, NODES[0])
         for a, b in zip(NODES, (*NODES[1:], END), strict=True):
             g.add_conditional_edges(a, _next_unless_failed(b), [b, END] if b != END else [END])
         return g.compile(checkpointer=SqliteSaver(self._conn), interrupt_before=interrupt_before)
+
+    def _record_progress(self, node: str, state: State, outcome: str) -> None:
+        run_id = state.get("run_id")
+        stage = RUN_STAGE_BY_NODE.get(node)
+        if not run_id or not stage:
+            return
+        with self._progress_lock:
+            completed = self._progress_done.setdefault(run_id, set())
+            if outcome == "complete":
+                # The projection stage includes interpretation, projection, lessons and
+                # Shortlist preparation, so it completes at its real graph boundary.
+                boundary = {
+                    "fetch": "fetch data",
+                    "shortlist": "project",
+                    "optimise": "optimise",
+                    "chips": "chips",
+                    "explain": "explain",
+                }.get(node)
+                if boundary:
+                    completed.add(boundary)
+                if node == "explain":
+                    completed.add("grounding check")
+            percent = completed_percent(completed)
+            display_stage = (
+                "grounding check" if node == "explain" and outcome == "complete" else stage
+            )
+            progress = run_progress(display_stage, percent, state=outcome)
+            current = self.store.get_run(run_id)
+            if current is not None:
+                prior_percent = int(current.progress.get("percent", 0))
+                progress["percent"] = max(prior_percent, percent)
+                current.progress = progress
+                self.store.save_run(current)
+
+    def _record_grounding_start(self, state: State) -> None:
+        run_id = state.get("run_id")
+        if not run_id:
+            return
+        with self._progress_lock:
+            completed = self._progress_done.setdefault(run_id, set())
+            completed.add("explain")
+            current = self.store.get_run(run_id)
+            if current is not None:
+                current.progress = run_progress(
+                    "grounding check", completed_percent(completed), state="running"
+                )
+                self.store.save_run(current)
 
     def _fetch(self, s: State) -> State:
         last: Exception | None = None
@@ -506,6 +585,18 @@ class RecommendationWorkflow:
             ) from e
         return {"plan": plan_doc(plan)}
 
+    def _chips(self, s: State) -> State:
+        snap = self._snap(s)
+        rules = to_plan_rules(s["rules"])
+        report = advise_chips(
+            snap,
+            _team_from(s["team"]),
+            load_used_chips(self.store.path.parent / "team.json"),
+            ChipRules(horizon=rules.horizon),
+            proj=_proj_from(s["projections"]),
+        )
+        return {"chip_report": json.loads(json.dumps(asdict(report)))}
+
     def _shortlist(self, s: State) -> State:
         router = self._router(s)
         before = _calls(router)
@@ -564,11 +655,8 @@ class RecommendationWorkflow:
             plan,
             self._snap(s),
             router,
-            **(
-                {"prompt_version": self._prompt_version_for("explain")}
-                if self._prompt_version_for("explain")
-                else {}
-            ),
+            prompt_version=self._prompt_version_for("explain"),
+            on_grounding_check=lambda: self._record_grounding_start(s),
         )
         latency, rejections = _router_metrics(router, record_before)
         return {
@@ -638,10 +726,17 @@ class _Failure(Exception):
     """A failure with a message already fit for the owner."""
 
 
-def _guarded(stage: str, fn: Callable[[State], State], tracer: Tracer) -> Callable[[State], State]:
+def _guarded(
+    stage: str,
+    fn: Callable[[State], State],
+    tracer: Tracer,
+    progress: Callable[[str, State, str], None] | None = None,
+) -> Callable[[State], State]:
     def node(state: State) -> State:
         with tracer.start_as_current_span(f"workflow.node.{stage}") as span:
             span.set_attribute("run.id", state.get("run_id", ""))
+            if progress:
+                progress(stage, state, "running")
             stage_started = time.monotonic()
             try:
                 result = fn(state)
@@ -650,6 +745,8 @@ def _guarded(stage: str, fn: Callable[[State], State], tracer: Tracer) -> Callab
                     metrics.get_meter("fpl_agent.workflow").create_histogram(
                         "fpl_workflow_stage_duration_seconds"
                     ).record(time.monotonic() - stage_started, {"stage": stage})
+                if progress:
+                    progress(stage, state, "complete")
                 return result
             except _Failure as e:
                 message, failure_type = str(e), type(e).__name__
@@ -658,6 +755,8 @@ def _guarded(stage: str, fn: Callable[[State], State], tracer: Tracer) -> Callab
                 failure_type = type(e).__name__
             span.set_attribute("node.status", "failed")
             span.set_attribute("node.failure", failure_type)
+            if progress:
+                progress(stage, state, "failed")
             if os.getenv("FPL_METRICS_ENABLED") == "1":
                 metrics.get_meter("fpl_agent.workflow").create_histogram(
                     "fpl_workflow_stage_duration_seconds"

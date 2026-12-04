@@ -62,6 +62,32 @@ def test_run_fetches_public_final_data_and_persists_comparison(make_client, rout
     assert service.run_finalized() == []
 
 
+def test_async_retrospective_reports_weighted_stages(make_client, routes, tmp_path):
+    routes["/api/bootstrap-static/"] = {
+        "events": [{"id": 13, "finished": True, "data_checked": True}],
+        "elements": [],
+        "teams": [],
+    }
+    routes["/api/entry/5/event/13/picks/"] = {"picks": [], "entry_history": {}}
+    routes["/api/entry/5/history/"] = {"current": [{"event": 13, "points": 22}]}
+    routes["/api/entry/5/transfers/"] = []
+    routes["/api/event/13/live/"] = {"elements": []}
+    service = RetrospectiveService(tmp_path, client=make_client(), entry_id=5)
+    job_id = service.start_run(13)
+    job = service.job_status(job_id)
+    assert job is not None
+    # Wait for the background worker to settle without depending on stage timing.
+    for _ in range(100):
+        job = service.job_status(job_id)
+        if job and job["status"] != "running":
+            break
+        import time
+
+        time.sleep(0.01)
+    assert job is not None and job["status"] == "done"
+    assert job["progress"]["percent"] == 100
+
+
 def test_default_swipe_source_reads_the_agent_database(make_client, routes, tmp_path):
     routes["/api/bootstrap-static/"] = {
         "events": [{"id": 13, "finished": True, "data_checked": True}],

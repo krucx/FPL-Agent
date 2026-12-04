@@ -70,3 +70,38 @@ test("formation preview lists compact labelled formations and explains newly exc
   expect(screen.getByText(/Midfielder requires at least 3 starters/i)).toBeTruthy();
   expect(list.querySelector(".pitch-mini")?.getAttribute("aria-hidden")).toBe("true");
 });
+
+test("retries failed Settings subsection loads", async () => {
+  let failed = false;
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    const method = init?.method ?? "GET";
+    if (url.endsWith("/api/preferences") && method === "GET" && !failed) { failed = true; return Response.json({ detail: "temporarily unavailable" }, { status: 503 }); }
+    if (url.endsWith("/api/preferences") && method === "GET") return Response.json({ preferences: initial, presets });
+    if (url.endsWith("/api/preferences/options")) return Response.json(options);
+    if (url.endsWith("/api/players")) return Response.json({ players: [] });
+    return Response.json({ detail: "not found" }, { status: 404 });
+  }));
+  renderSettings();
+  fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+  expect(await screen.findByRole("heading", { name: "Strategy and presets" })).toBeTruthy();
+});
+
+test("retries failed Agent and app subsection loads", async () => {
+  let failed = false;
+  let settingsCalls = 0;
+  const settings = { reminder_minutes: 120, auto_apply_unapproved: false, backend_order: ["claude", "codex"], call_cap: 12, retry_cap: 3, lessons_enabled: true, theme: "system", dry_run: true, confirm_live_writes: false, transfers_write_verified: false, fpl_signed_in: false, last_successful_fetch: null };
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    if (url.endsWith("/api/preferences")) return Response.json({ preferences: initial, presets });
+    if (url.endsWith("/api/preferences/options")) return Response.json(options);
+    if (url.endsWith("/api/players")) return Response.json({ players: [] });
+    if (url.endsWith("/api/settings")) {
+      settingsCalls += 1;
+      if (settingsCalls === 2 && !failed) { failed = true; return Response.json({ detail: "temporarily unavailable" }, { status: 503 }); }
+      return Response.json(settings);
+    }
+    return Response.json({ detail: "not found" }, { status: 404 });
+  }));
+  renderSettings("/settings/reminders");
+  fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+  expect(await screen.findByRole("heading", { name: "Reminders and automation" })).toBeTruthy();
+});

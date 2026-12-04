@@ -3,6 +3,7 @@ import { api } from "../api";
 import { Avatar } from "../players/PlayerSearch";
 import type { Player } from "../players/search";
 import { clubAccents } from "../ui/clubs";
+import { ProgressIndicator, type ProgressInfo } from "../ui/ProgressIndicator";
 import "./swipe.css";
 
 type Card = { player_id: number; name: string; team: string; position: number; price: number; form: number; xgi: number; availability: string; reason: string; category?: "transfer" | "bench"; photo_url?: string | null; badge_url?: string | null; fixtures: { opponent: string; difficulty: number; home: boolean }[] };
@@ -24,6 +25,7 @@ export function SwipePage() {
   const [swipes, setSwipes] = useState<Swipe[]>([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState<ProgressInfo | null>(null);
   const [drag, setDrag] = useState<{ delta: Point; reaction: Direction | null }>({ delta: { x: 0, y: 0 }, reaction: null });
   const [toast, setToast] = useState("");
   const pointer = useRef<Point | null>(null);
@@ -44,16 +46,18 @@ export function SwipePage() {
 
   const persist = async (next: Swipe[]) => {
     if (!run) return;
+    const reoptimising = run.status === "done" && Boolean(run.plan);
+    if (reoptimising) setProgress({ stage: "optimise", context: "Rebuilding the Plan around your Shortlist changes.", percent: 40, state: "running" });
     setBusy(true); setError("");
     try {
       const updated = await api<Run>(`/runs/${run.run_id}/swipes`, { method: "PUT", body: { reactions: next } });
       saved.current = next; setSwipes(next); setRun(updated);
     } catch (e) { setError((e as Error).message); }
-    finally { setBusy(false); }
+    finally { setBusy(false); setProgress(null); }
   };
   async function decide(kind: Direction | "continue") {
     if (!run || busy) return;
-    if (kind === "continue") { setBusy(true); try { setRun(await api<Run>(`/runs/${run.run_id}/continue`, { method: "POST" })); } catch (e) { setError((e as Error).message); } finally { setBusy(false); } return; }
+    if (kind === "continue") { setBusy(true); setProgress({ stage: "optimise", context: "Applying your Shortlist reactions to the Plan.", percent: 40, state: "running" }); try { setRun(await api<Run>(`/runs/${run.run_id}/continue`, { method: "POST" })); } catch (e) { setError((e as Error).message); } finally { setBusy(false); setProgress(null); } return; }
     if (!card) return;
     const actual = card.category === "bench" ? (kind === "accept" ? "start" : kind === "reject" ? "no_preference" : kind) : kind;
     const next = [...swipes.filter(x => x.player_id !== card.player_id), { player_id: card.player_id, kind: actual as Swipe["kind"] }];
@@ -112,6 +116,7 @@ export function SwipePage() {
   const visibleStamp = drag.reaction ?? reaction?.kind ?? null;
   const accent = (clubAccents as Record<string, string>)[card.team] ?? "var(--border)";
   return <section className="swipe">
+    {progress && <ProgressIndicator progress={progress} />}
     <header className="swipe-heading"><div><p className="eyebrow">SHORTLIST REVIEW</p><h1>{card.category === "bench" ? "Should he start?" : "Shortlist"}</h1></div><button className="button-secondary" onClick={() => void back()} disabled={busy || index === 0}>Back</button></header>
     <p>Card {index + 1} of {run.shortlist.length} · {positions[card.position]}</p>
     <nav className="swipe-overview" aria-label="Shortlist overview">{run.shortlist.map((item, i) => { const current = swipes.find(x => x.player_id === item.player_id); return <button key={item.player_id} aria-current={i === index ? "step" : undefined} onClick={() => setIndex(i)}>{i + 1}<span>{current ? stamp[current.kind] : "Not reviewed"}</span></button>; })}</nav>

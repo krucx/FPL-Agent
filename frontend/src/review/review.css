@@ -67,6 +67,9 @@
 .line { min-height: 94px; align-items:center; }
 .bench { margin-top: 8px; justify-content: flex-start; }
 .card { background: var(--surface); color: var(--foreground); border-radius: 8px; border-bottom:3px solid var(--club-accent); padding: 6px 10px; width:min(148px, 24%); min-width:0; display: grid; gap: 2px; font-size: 0.85em; overflow-wrap:anywhere; }
+.card-action { grid-column:1 / -1; display:grid; justify-items:center; gap:2px; width:100%; min-width:0; }
+.card-action[role="button"] { cursor:grab; }
+.card-action[role="button"]:focus-visible { outline:3px solid var(--primary); outline-offset:2px; border-radius:4px; }
 .player-title { display: flex; align-items: center; gap: 5px; min-width:0; }
 .card.flagged { outline: 2px solid var(--danger); }
 .card abbr { background: var(--primary); color: var(--primary-foreground); border-radius: 50%; width: 1.4em; height: 1.4em; display: inline-grid; place-items: center; margin-left: 4px; text-decoration: none; }
@@ -88,6 +91,9 @@
 .tag { font-size: 0.75em; }
 .plan-summary-cards { display:grid; gap:1rem; }
 .plan-summary-cards h3 { margin:.15rem 0 .55rem; font-size:1rem; }
+.plan-chip-decision { padding:.8rem .9rem; border:1px solid var(--border); border-inline-start:4px solid var(--primary); border-radius:.7rem; background:var(--accent); }
+.plan-chip-decision h3 { margin:0 0 .35rem; }
+.plan-chip-decision p { margin:.3rem 0; }
 .plan-transfer-list { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,23rem),1fr)); gap:.75rem; }
 .plan-transfer { min-width:0; padding:.75rem; border:1px solid var(--border); border-radius:.75rem; background:var(--surface); display:grid; grid-template-columns:minmax(0,1fr) auto minmax(0,1fr); align-items:center; gap:.5rem; }
 .plan-player { min-width:0; display:flex; align-items:center; gap:.65rem; }

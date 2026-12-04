@@ -11,7 +11,7 @@ import threading
 import time
 import zlib
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -174,7 +174,13 @@ class ImageCache:
                 )
             return False
 
-    def warm(self, snapshot: Snapshot, *, priority_players: list[int] | None = None) -> WarmResult:
+    def warm(
+        self,
+        snapshot: Snapshot,
+        *,
+        priority_players: list[int] | None = None,
+        progress: Callable[[int, int], None] | None = None,
+    ) -> WarmResult:
         boot = snapshot.bootstrap
         player_prefix = player_photo_prefix(snapshot)
         clubs = {str(team.get("id")): team.get("code") for team in boot.get("teams", [])}
@@ -210,15 +216,29 @@ class ImageCache:
                 asset[1],
             )
         )
+        total = len(assets)
+        completed = present + known_missing
+        if progress:
+            progress(completed, total)
         with ThreadPoolExecutor(max_workers=self._workers) as pool:
-            results = list(
-                pool.map(lambda asset: self.fetch(*asset, player_prefix=player_prefix), eligible)
-            )
+            futures = {
+                pool.submit(self.fetch, *asset, player_prefix=player_prefix): asset
+                for asset in eligible
+            }
+            results: list[tuple[tuple[str, str], bool]] = []
+            for future in as_completed(futures):
+                asset = futures[future]
+                results.append((asset, future.result()))
+                completed += 1
+                if progress:
+                    progress(completed, total)
         newly_missing = sum(
             not cached and self._is_negative(*asset, player_prefix=player_prefix)
-            for asset, cached in zip(eligible, results, strict=True)
+            for asset, cached in results
         )
-        return WarmResult(sum(results), present, known_missing + newly_missing)
+        return WarmResult(
+            sum(cached for _, cached in results), present, known_missing + newly_missing
+        )
 
     def counts(self, snapshot: Snapshot) -> dict[str, int]:
         """Return the current player-photo cache state for the latest Snapshot."""

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api } from "../api";
+import { ApiError, api } from "../api";
 import { ChipPanel } from "../chips/ChipPanel";
 import { ApproveScreen } from "./ApproveScreen";
 import { FixturesSection } from "./FixturesSection";
@@ -8,9 +8,10 @@ import { PlanDiff } from "./PlanDiff";
 import type { EditBody } from "./PlanEditActions";
 import type { Plan, Review } from "./types";
 import type { Player as SearchPlayer } from "../players/search";
-import type { PlayersIndex } from "../preferences/types";
+import type { PlayersIndex, Run } from "../preferences/types";
 import type { Options } from "../preferences/types";
 import { RunPanel } from "../preferences/RunPanel";
+import { ImageWarmupStatus } from "../ui/ImageWarmupStatus";
 import { CollapsibleSection } from "../ui/CollapsibleSection";
 import "./review.css";
 
@@ -31,7 +32,8 @@ export function ReviewPage() {
   const [undoAvailable, setUndoAvailable] = useState(false);
   const [approving, setApproving] = useState(false);
   const [options, setOptions] = useState<Options>(cachedOptions);
-  const [latestRun, setLatestRun] = useState<{ approved?: boolean; status?: string } | null>(null);
+  const [latestRun, setLatestRun] = useState<Run | null>(null);
+  const [latestRunState, setLatestRunState] = useState<"checking" | "missing" | "available" | "unavailable">("checking");
 
   const load = useCallback(() => {
     if (cachedReview) {
@@ -56,7 +58,16 @@ export function ReviewPage() {
     }
     api<PlayersIndex>("/players").then((index) => { cachedPlayers = index.players; cachedPlayersSnapshotTime = index.snapshot_time; setPlayers(index.players); setPlayersSnapshotTime(index.snapshot_time); }).catch(() => setPlayers(cachedPlayers));
     api<Options>("/preferences/options").then((value) => { cachedOptions = value; setOptions(value); }).catch(() => undefined);
-    api<{ approved?: boolean; status?: string }>("/runs/latest").then(setLatestRun).catch(() => setLatestRun(null));
+    setLatestRunState("checking");
+    api<Run>("/runs/latest")
+      .then((run) => {
+        setLatestRun(run);
+        setLatestRunState("available");
+      })
+      .catch((e: Error) => {
+        setLatestRun(null);
+        setLatestRunState(e instanceof ApiError && e.status === 404 ? "missing" : "unavailable");
+      });
   }, []);
   useEffect(load, [load]);
   useEffect(() => {
@@ -93,6 +104,29 @@ export function ReviewPage() {
   }
   if (!review || !plan) return <p role="status">Loading…</p>;
 
+  const runProducedPlan = latestRunState === "available" && latestRun?.status === "done" && latestRun.gameweek === review.gameweek;
+  const runStatus = runProducedPlan
+    ? `Plan produced by Run · ${formatRunTime(latestRun.started_at)}`
+    : latestRunState === "checking"
+      ? "Checking Run status…"
+      : latestRunState === "missing"
+        ? "Provisional Plan · no Run yet"
+        : latestRunState === "unavailable"
+          ? "Provisional Plan · Run status unavailable"
+          : latestRun?.gameweek && latestRun.gameweek !== review.gameweek
+            ? `Provisional Plan · latest Run was for GW${latestRun.gameweek}`
+            : latestRun?.status === "running"
+              ? "Provisional Plan · Run in progress"
+              : latestRun?.status === "failed"
+                ? "Provisional Plan · latest Run failed"
+                : "Provisional Plan · complete a Run first";
+  const approvalDisabled = !runProducedPlan;
+  const approvalReason = latestRunState === "checking"
+    ? "Checking whether a Run produced this Plan."
+    : latestRunState === "unavailable"
+      ? "Run status is unavailable. Refresh before approving this Plan."
+      : "Run the recommendation before approving this Plan.";
+
   if (approving) {
     return (
       <ApproveScreen
@@ -113,30 +147,36 @@ export function ReviewPage() {
     <div className="review">
       <header className="gw-header"><div><p className="eyebrow">THIS GAMEWEEK</p><h1>Gameweek {review.gameweek}</h1>
         {review.deadline && <p className="muted">Deadline {new Date(review.deadline).toLocaleString()}</p>}</div>
-        <span className="run-status">Plan ready</span></header>
+        <span className="run-status">{runStatus}</span></header>
       <nav className="gw-steps" aria-label="Gameweek steps">
         <a href="/swipe">1 <span>Shortlist</span></a>
         <button type="button" className="button-quiet" aria-current="step">2 <span>Plan</span></button>
-        <button type="button" className="button-quiet" onClick={() => setApproving(true)}>3 <span>Approve</span></button>
+        <button type="button" className="button-quiet" onClick={() => setApproving(true)} disabled={approvalDisabled} aria-describedby={approvalDisabled ? "approval-run-reason" : undefined}>3 <span>Approve</span></button>
       </nav>
-      <RunPanel pollMs={2000} playerLabel={(id) => players.find((p) => p.id === id)?.web_name ?? `player ${id}`} positions={options.positions} onRunStart={() => { cachedReview = null; }} onComplete={load} showExplanation={false} runButtonVariant="secondary" />
+      <ImageWarmupStatus />
+      <RunPanel pollMs={2000} playerLabel={(id) => players.find((p) => p.id === id)?.web_name ?? `player ${id}`} positions={options.positions} onRunStart={() => { cachedReview = null; setLatestRunState("checking"); }} onComplete={load} showExplanation={false} runButtonVariant="secondary" planGameweek={review.gameweek} />
       {playersSnapshotTime && <p className="muted">Prices as of {new Date(playersSnapshotTime).toLocaleString()}</p>}
       {error && <p role="alert">{error}</p>}
       {staleReasons.length > 0 && <p className="warnings" role="status">The Snapshot changed while this Plan was open. Review it before approval. {staleReasons.join(" ")}</p>}
       <TeamComparison current={review.current_team} proposed={plan} players={players} busy={busy} onEdit={edit} />
       <FixturesSection grid={review.fixture_grid} players={players} />
-      <PlanDiff plan={plan} players={players} busy={busy} onEdit={edit} />
+      <PlanDiff plan={plan} players={players} busy={busy} chips={review.chips} onEdit={edit} />
       {undoAvailable && <div className="edit-toast" role="status"><span>Plan updated</span><button type="button" className="button-quiet" disabled={busy} onClick={() => edit({ undo: true })}>Undo</button></div>}
       {review.chips.warnings.length > 0 && <div role="alert" className="warnings"><ul>{review.chips.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul></div>}
-      <CollapsibleSection id="chip-advice" title="Chip advice" defaultOpen={false}>
+      <CollapsibleSection id="chip-advice" title="Chip status" defaultOpen={false}>
         <ChipPanel chips={review.chips} showWarnings={false} />
       </CollapsibleSection>
       {!latestRun?.approved && <a className="button-secondary back-shortlist" href="/swipe">Back to Shortlist</a>}
+      {approvalDisabled && <p id="approval-run-reason" className="muted">{approvalReason}</p>}
       <p>
-        <button type="button" className="button-primary" onClick={() => setApproving(true)}>
+        <button type="button" className="button-primary" onClick={() => setApproving(true)} disabled={approvalDisabled} aria-describedby={approvalDisabled ? "approval-run-reason" : undefined}>
           Approve
         </button>
       </p>
     </div>
   );
+}
+
+function formatRunTime(value: string): string {
+  return new Date(value).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" });
 }

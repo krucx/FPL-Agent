@@ -338,12 +338,8 @@ def test_edit_captain_changes_captain_and_projection(client):
     new = r.json()
     assert new["captain"]["id"] == other["id"]
     assert new["vice_captain"]["id"] != other["id"]
-    chip_gain = sum(p["projected_points"] for p in plan["bench"]) if plan["chip"] == "bboost" else 0
     assert new["projected_points"] == pytest.approx(
-        plan["projected_points"]
-        + chip_gain
-        + other["projected_points"]
-        - plan["captain"]["projected_points"],
+        plan["projected_points"] + other["projected_points"] - plan["captain"]["projected_points"],
         abs=0.03,
     )
 
@@ -650,7 +646,6 @@ def test_bench_boost_projection_counts_every_bench_player_after_a_lineup_edit(cl
     recommend_chip(monkeypatch, "bboost")
     plan = open_review(client)["plan"]
     assert plan["chip"] == "bboost"
-    before_bench = [p["projected_points"] for p in plan["bench"]]
     xi_player = next(
         p
         for p in plan["xi"]
@@ -661,10 +656,7 @@ def test_bench_boost_projection_counts_every_bench_player_after_a_lineup_edit(cl
         json={"lineup": {"out": xi_player["id"], "in": plan["bench"][1]["id"]}},
     )
     assert edited.status_code == 200, edited.text
-    assert edited.json()["projected_points"] == pytest.approx(
-        plan["projected_points"] + sum(before_bench),
-        abs=0.03,
-    )
+    assert edited.json()["projected_points"] == pytest.approx(plan["projected_points"], abs=0.03)
 
 
 def test_manual_transfer_overriding_conviction_lock_names_it_without_changing_bet(tmp_path):

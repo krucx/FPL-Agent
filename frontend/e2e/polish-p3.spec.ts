@@ -7,7 +7,7 @@ test("shared sections use their defaults, support keyboard input, and persist ch
   const currentTeam = page.getByRole("button", { name: "Team comparison" });
   const plan = page.getByRole("button", { name: /Proposed Plan for GW14/ });
   const fixtures = page.getByRole("button", { name: "Fixtures" });
-  const chipAdvice = page.getByRole("button", { name: "Chip advice" });
+  const chipAdvice = page.getByRole("button", { name: "Chip status" });
   await expect(currentTeam).toHaveAttribute("aria-expanded", "true");
   await expect(plan).toHaveAttribute("aria-expanded", "true");
   await expect(fixtures).toHaveAttribute("aria-expanded", "false");

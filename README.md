@@ -4,6 +4,8 @@
 
 An agent for FPL (Premier League) that autonomously offers suggestions, analyses budgets and current situations, provides a future outlook for players, and sets the team before each game week’s deadline.
 
+For an end-to-end guide to the app's workflows, see the [workflow walkthroughs](docs/workflows/README.md).
+
 ## Develop
 
 Needs `uv` (Python 3.11+) and Node 20+.

@@ -55,6 +55,7 @@ export function PlanDiff({
           <PlayerSearch label="Swap in" players={swapPlayers} selectedId={inn} allow={() => !busy} disabled={unaffordable} reason={overBank} placeholder={outPos ? "Search eligible players" : "Choose a player to swap out first"} onSelect={(p) => setInn(p.id)} />
           <button
             type="button"
+            className="button-secondary"
             disabled={busy || out === null || inn === null}
             onClick={() => out !== null && inn !== null && onEdit({ swap: { out, in: inn } })}
           >

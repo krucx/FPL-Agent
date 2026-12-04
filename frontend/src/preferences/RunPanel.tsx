@@ -9,11 +9,12 @@ interface Props {
   positions: Position[];
   onComplete?: () => void;
   showExplanation?: boolean;
+  runButtonVariant?: "primary" | "secondary";
 }
 
 // Start a Run on demand and show where the latest one stands: its explanation, the solver rules
 // the Preferences became, any notices, or the failure with the manual fallback.
-export function RunPanel({ pollMs, playerLabel, positions, onComplete, showExplanation = true }: Props) {
+export function RunPanel({ pollMs, playerLabel, positions, onComplete, showExplanation = true, runButtonVariant = "primary" }: Props) {
   const [run, setRun] = useState<Run | null>(null);
   const [error, setError] = useState<string | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -61,7 +62,7 @@ export function RunPanel({ pollMs, playerLabel, positions, onComplete, showExpla
     <section className="run-panel" aria-labelledby="run-heading">
       <div className="run-head">
         <h2 id="run-heading">Recommendation run</h2>
-        <button type="button" onClick={() => void start()} disabled={running}>
+        <button type="button" className={`button-${runButtonVariant}`} onClick={() => void start()} disabled={running}>
           {running ? "Running…" : "Run now"}
         </button>
       </div>

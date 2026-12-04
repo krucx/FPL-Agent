@@ -47,3 +47,21 @@ test("retries a failed run history load", async () => {
   expect(await screen.findByText("No runs yet")).toBeTruthy();
   expect(calls).toBe(2);
 });
+
+test("keeps the load alert visible while a retry is pending", async () => {
+  let calls = 0;
+  let release!: (response: Response) => void;
+  vi.stubGlobal("fetch", vi.fn(() => {
+    calls += 1;
+    return calls === 1
+      ? Promise.resolve(new Response(JSON.stringify({ detail: "temporarily unavailable" }), { status: 503 }))
+      : new Promise<Response>((resolve) => { release = resolve; });
+  }));
+  render(<RunHistory />);
+  fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+  expect(screen.getByRole("alert")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+  release(Response.json([]));
+  expect(await screen.findByText("No runs yet")).toBeTruthy();
+  expect(screen.queryByRole("alert")).toBeNull();
+});

@@ -49,9 +49,8 @@ export function PreferencesPage() {
     if (!items.some((item) => item.id === active)) navigate("/settings/strategy", { replace: true });
   }, [active, location.pathname, navigate]);
   const loadPreferences = () => {
-    setError("");
     void api<{ preferences: Preferences; presets: Preset[] }>("/preferences").then((data) => {
-      latest.current = data.preferences; setPrefs(data.preferences); setPresets(data.presets);
+      latest.current = data.preferences; setPrefs(data.preferences); setPresets(data.presets); setError("");
     }).catch((reason: Error) => setError(`Could not load preferences: ${reason.message}`));
   };
   useEffect(() => {
@@ -116,7 +115,7 @@ function AgentSettingsSection({ active }: { active: string }) {
   const [undo, setUndo] = useState<AgentSettings | null>(null);
   const [callCapDraft, setCallCapDraft] = useState("12");
   const [retryCapDraft, setRetryCapDraft] = useState("3");
-  const load = () => { setError(""); void api<AgentSettings>("/settings").then((value) => { setSettings(value); setCallCapDraft(String(value.call_cap)); setRetryCapDraft(String(value.retry_cap)); }).catch((e: Error) => setError(e.message)); };
+  const load = () => { void api<AgentSettings>("/settings").then((value) => { setSettings(value); setCallCapDraft(String(value.call_cap)); setRetryCapDraft(String(value.retry_cap)); setError(""); }).catch((e: Error) => setError(e.message)); };
   useEffect(() => { load(); }, []);
   const save = async (patch: Partial<AgentSettings>) => {
     if (!settings) return;

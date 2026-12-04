@@ -17,7 +17,7 @@ export function RetrospectivePage() {
   const [lessons, setLessons] = useState<Lesson[]>([]);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
-  const load = () => { setError(""); setLoading(true); void api<{ retrospectives: Review[]; lessons: Lesson[]; auto_error: string | null }>("/retrospectives").then((x) => { setReviews(x.retrospectives); setLessons(x.lessons); setError(x.auto_error ?? ""); }).catch((e: Error) => setError(e.message)).finally(() => setLoading(false)); };
+  const load = () => { setLoading(true); void api<{ retrospectives: Review[]; lessons: Lesson[]; auto_error: string | null }>("/retrospectives").then((x) => { setReviews(x.retrospectives); setLessons(x.lessons); setError(x.auto_error ?? ""); }).catch((e: Error) => setError(e.message)).finally(() => setLoading(false)); };
   useEffect(() => { void load(); }, []);
   async function runLatest() {
     setError("");

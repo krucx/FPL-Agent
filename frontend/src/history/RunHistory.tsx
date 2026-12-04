@@ -21,7 +21,7 @@ export function RunHistory() {
   const [runs, setRuns] = useState<RunRecord[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const load = () => { setError(null); setRuns(null); void api<RunRecord[]>("/runs").then((value) => { setRuns(value); setError(null); }).catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not load run history")); };
+  const load = () => { setRuns(null); void api<RunRecord[]>("/runs").then((value) => { setRuns(value); setError(null); }).catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not load run history")); };
   useEffect(() => { load(); }, []);
 
   return (

@@ -14,12 +14,13 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from fpl_agent.llm.grounding import check_grounding
+from fpl_agent.llm.prompts import load_prompt
 from fpl_agent.llm.router import LlmUnavailable, Router
 from fpl_agent.snapshot import Snapshot
 from fpl_agent.workflow.preferences import Preferences, Rules, merge_rules
 
 NODE = "interpret_preferences"
-PROMPT_VERSION = "interpret-v1"
+PROMPT_NAME = "interpret"
 
 _NULLABLE_NUMBER = {"type": ["number", "null"]}
 _PLAYER_CLAIM = {
@@ -63,16 +64,6 @@ SCHEMA: dict[str, Any] = {
     "additionalProperties": False,
 }
 
-SYSTEM = (
-    "You turn a Fantasy Premier League manager's strategy text into solver settings. "
-    "Use null for any setting the text does not speak to, and empty lists when it names no "
-    "positions or players. Only Lock or Ban a player listed under 'Players named in the text', "
-    "using that exact id and name. Never use facts from memory. Settings: risk_aversion "
-    "(0 = expected points, higher = avoid doubtful players), hit_margin (points a Hit must gain "
-    "beyond its cost), max_hits (Hits allowed this Gameweek), free_transfer_value (points a "
-    "banked free transfer is worth), formation (min and max starters per position id)."
-)
-
 
 @dataclass(frozen=True)
 class LastGood:
@@ -97,7 +88,7 @@ def interpret_preferences(
     router: Router | None,
     *,
     last_good: LastGood | None,
-    prompt_version: str = PROMPT_VERSION,
+    prompt_version: str | None = None,
 ) -> Interpretation:
     """Solver rules for this run; `router=None` means no LLM may be used (cap or time budget)."""
     text = prefs.strategy.strip()
@@ -106,11 +97,15 @@ def interpret_preferences(
     reason = "the time budget for LLM calls ran out"
     if router is not None:
         try:
+            prompt = load_prompt(PROMPT_NAME, prompt_version)
+            user_prompt, system_prompt = prompt.render(_prompt_values(text, snap))
             res = router.call(
                 NODE,
-                _prompt(text, snap),
-                prompt_version=prompt_version,
-                system=SYSTEM,
+                user_prompt,
+                prompt_version=f"{prompt.name}-{prompt.version}",
+                prompt_name=prompt.name,
+                grounding_retry_template=prompt.grounding_retry_template,
+                system=system_prompt,
                 schema=SCHEMA,
                 validator=lambda data: problems(data, snap),
             )
@@ -154,7 +149,7 @@ def problems(data: Any, snap: Snapshot) -> list[str]:
     return out
 
 
-def _prompt(text: str, snap: Snapshot) -> str:
+def _prompt_values(text: str, snap: Snapshot) -> dict[str, str]:
     boot = snap.bootstrap
     positions = [{"id": t["id"], "name": t["singular_name"]} for t in boot.get("element_types", [])]
     words = set(re.findall(r"[\w'’-]+", text.lower()))
@@ -164,8 +159,8 @@ def _prompt(text: str, snap: Snapshot) -> str:
         for p in boot["elements"]
         if p["web_name"].lower() in words
     ]
-    return (
-        f"Strategy text:\n{text}\n\n"
-        f"Positions: {json.dumps(positions)}\n"
-        f"Players named in the text: {json.dumps(named)}"
-    )
+    return {
+        "strategy_text": text,
+        "positions": json.dumps(positions),
+        "named_players": json.dumps(named),
+    }

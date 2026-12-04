@@ -273,16 +273,29 @@ class RecommendationWorkflow:
         problems = validate(snap, now=self._now())
         if problems:
             raise ValueError("the stored Snapshot is no longer valid: " + "; ".join(problems))
-        base = values.get("base_rules", values["rules"])
-        reaction_rules, prefs = apply_reactions(snap, _team_from(values["team"]), reactions, self.store.load_preferences())
+        base: dict[str, Any] = values.get("base_rules") or values["rules"]
+        reaction_rules, prefs = apply_reactions(
+            snap, _team_from(values["team"]), reactions, self.store.load_preferences()
+        )
         merged = dict(base)
         for key in ("accepted", "locks", "bans", "start_preferences"):
             merged[key] = sorted(set(base.get(key, [])) | set(reaction_rules.get(key, [])))
-        plan = make_plan(snap, _team_from(values["team"]), to_plan_rules(merged), projections=_proj_from(values["projections"]))
-        current = [{"player_id": r.player_id, "kind": r.kind} for r in reactions]
-        updates = {"rules": merged, "reactions": current, "plan": plan_doc(plan),
-                   "explanation": deterministic_explanation(plan),
-                   "notices": ["Plan explanation refreshed after Shortlist changes."]}
+        plan = make_plan(
+            snap,
+            _team_from(values["team"]),
+            to_plan_rules(merged),
+            projections=_proj_from(values["projections"]),
+        )
+        current: list[dict[str, object]] = [
+            {"player_id": r.player_id, "kind": r.kind} for r in reactions
+        ]
+        updates = {
+            "rules": merged,
+            "reactions": current,
+            "plan": plan_doc(plan),
+            "explanation": deterministic_explanation(plan),
+            "notices": ["Plan explanation refreshed after Shortlist changes."],
+        }
         self.store.save_preferences(prefs)
         self.graph.update_state(cfg, updates)
         values = dict(self.graph.get_state(cfg).values)

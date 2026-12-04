@@ -322,7 +322,9 @@ def test_finished_plan_reopens_deterministically_without_an_llm_call(tmp_path: P
     from fpl_agent.shortlist import Reaction
 
     clock = [TAKEN]
-    wf = make_workflow(tmp_path, [reply(GOOD_EXPLANATION)], review_swipes=True, now=lambda: clock[0])
+    wf = make_workflow(
+        tmp_path, [reply(GOOD_EXPLANATION)], review_swipes=True, now=lambda: clock[0]
+    )
     paused = wf.run()
     finished = wf.submit_swipes(paused.run_id, [])
     assert finished.status == "done" and finished.plan

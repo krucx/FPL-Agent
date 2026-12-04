@@ -190,13 +190,18 @@ def test_swipes_pause_can_be_continued_at_injected_cutoff(tmp_path: Path) -> Non
 
 def test_approved_run_rejects_reopened_swipes(tmp_path: Path) -> None:
     from datetime import UTC, datetime
+
     from fpl_agent.shortlist import Reaction
 
     snap = league_snapshot()
     svc = WorkflowService(
-        tmp_path, fetch_snapshot=lambda: snap, fetch_team=lambda _s: team(),
-        router_factory=router_factory([reply(GOOD_EXPLANATION)]), background=False,
-        review_swipes=True, now=lambda: datetime(2026, 12, 4, 12, tzinfo=UTC),
+        tmp_path,
+        fetch_snapshot=lambda: snap,
+        fetch_team=lambda _s: team(),
+        router_factory=router_factory([reply(GOOD_EXPLANATION)]),
+        background=False,
+        review_swipes=True,
+        now=lambda: datetime(2026, 12, 4, 12, tzinfo=UTC),
     )
     paused = svc.workflow.run()
     svc.workflow.submit_swipes(paused.run_id, [])
@@ -205,15 +210,23 @@ def test_approved_run_rejects_reopened_swipes(tmp_path: Path) -> None:
         svc.save_swipes(paused.run_id, [Reaction(18, "reject")])
 
 
-def test_swipe_router_reoptimises_a_finished_run_without_a_fetch_or_llm_call(tmp_path: Path) -> None:
+def test_swipe_router_reopens_without_a_fetch_or_llm_call(tmp_path: Path) -> None:
     from datetime import UTC, datetime
 
     snap = league_snapshot()
-    now = lambda: datetime(2026, 12, 4, 12, tzinfo=UTC)
+
+    def now() -> datetime:
+        return datetime(2026, 12, 4, 12, tzinfo=UTC)
+
     factory = router_factory([reply(GOOD_EXPLANATION)])
     svc = WorkflowService(
-        tmp_path, fetch_snapshot=lambda: snap, fetch_team=lambda _s: team(),
-        router_factory=factory, background=False, review_swipes=True, now=now,
+        tmp_path,
+        fetch_snapshot=lambda: snap,
+        fetch_team=lambda _s: team(),
+        router_factory=factory,
+        background=False,
+        review_swipes=True,
+        now=now,
     )
     app = FastAPI()
     app.state.workflow = svc
@@ -225,8 +238,9 @@ def test_swipe_router_reoptimises_a_finished_run_without_a_fetch_or_llm_call(tmp
     client.post(f"/api/runs/{run_id}/swipes", json={"reactions": []})
     calls_before = len(factory.backend.prompts)
 
-    changed = client.put(f"/api/runs/{run_id}/swipes", json={"reactions": [{"player_id": 18, "kind": "reject"}]}).json()
-    repeated = client.put(f"/api/runs/{run_id}/swipes", json={"reactions": [{"player_id": 18, "kind": "reject"}]}).json()
+    reaction = {"reactions": [{"player_id": 18, "kind": "reject"}]}
+    changed = client.put(f"/api/runs/{run_id}/swipes", json=reaction).json()
+    repeated = client.put(f"/api/runs/{run_id}/swipes", json=reaction).json()
 
     assert changed["plan"] == repeated["plan"]
     assert changed["explanation"]["source"] == "deterministic"

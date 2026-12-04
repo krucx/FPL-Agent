@@ -36,6 +36,9 @@ def main(
     sub.add_parser("health", help="scan API reachability, next Deadline and chips")
     warm = sub.add_parser("warm-images", help="cache missing player photos and club badges")
     warm.add_argument("--data-dir", type=Path, default=argparse.SUPPRESS)
+    sub.add_parser("image-status", help="report player photo cache completeness").add_argument(
+        "--data-dir", type=Path, default=argparse.SUPPRESS
+    )
     add_plan_parser(sub)
     add_run_parser(sub)
     add_serve_parser(sub)
@@ -49,12 +52,20 @@ def main(
         return run_workflow(args)
     if args.cmd == "serve":
         return run_serve(args)
-    if args.cmd == "warm-images":
+    if args.cmd in {"warm-images", "image-status"}:
         snap = SnapshotStore(args.data_dir).latest()
         if snap is None:
             print("error: no stored Snapshot; run `fpl-agent snapshot` first", file=sys.stderr)
             return 1
-        result = ImageCache(args.data_dir).warm(snap)
+        cache = ImageCache(args.data_dir)
+        if args.cmd == "image-status":
+            counts = cache.counts(snap)
+            print(f"cached: {counts['cached']}")
+            print(f"missing: {counts['missing']}")
+            print(f"without upstream image: {counts['no_photo']}")
+            print(f"total: {counts['total']}")
+            return 0
+        result = cache.warm(snap)
         print(f"cached: {result.cached}")
         print(f"already present: {result.already_present}")
         print(f"without upstream image: {result.without_upstream}")

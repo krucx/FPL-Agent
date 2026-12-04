@@ -38,7 +38,9 @@ def snapshot(players):
 def test_warmup_caches_success_and_is_idempotent(tmp_path):
     calls = []
     cache = ImageCache(tmp_path, get=lambda url, **kw: calls.append(url) or Reply(), delay=0)
-    snap = snapshot([{"photo": "123.jpg", "team": 1}, {"photo": "456.jpg", "team": 1}])
+    snap = snapshot(
+        [{"id": 123, "photo": "123.jpg", "team": 1}, {"id": 456, "photo": "456.jpg", "team": 1}]
+    )
 
     first = cache.warm(snap)
     second = cache.warm(snap)
@@ -99,6 +101,42 @@ def test_partial_file_is_not_served(tmp_path):
     path.parent.mkdir(parents=True)
     path.write_bytes(b"partial")
     assert cache.get("players", "4") is None
+
+
+def test_warm_accepts_alphanumeric_photo_codes_and_reuses_disk_cache(tmp_path):
+    calls = []
+    cache = ImageCache(tmp_path, get=lambda url, **kw: calls.append(url) or Reply(), delay=0)
+    snap = snapshot([{"photo": "abc123.jpg", "team": 1}])
+
+    result = cache.warm(snap)
+    restarted = ImageCache(tmp_path, get=lambda *_a, **_kw: calls.append("unexpected") or Reply())
+
+    assert result.cached == 2
+    assert restarted.get("players", "abc123") == PNG_FIXTURE
+    assert len(calls) == 2
+
+
+def test_warm_prioritizes_requested_players(tmp_path):
+    calls = []
+    cache = ImageCache(
+        tmp_path, get=lambda url, **kw: calls.append(url) or Reply(), delay=0, workers=1
+    )
+    snap = snapshot(
+        [{"id": 123, "photo": "123.jpg", "team": 1}, {"id": 456, "photo": "456.jpg", "team": 1}]
+    )
+
+    cache.warm(snap, priority_players=[456])
+
+    assert "/p456.png" in calls[0]
+
+
+def test_counts_distinguishes_cached_missing_and_known_no_photo(tmp_path):
+    cache = ImageCache(tmp_path, get=lambda *_a, **_kw: Reply(404), delay=0)
+    snap = snapshot([{"photo": "123.jpg"}, {"photo": "456.jpg"}])
+    ImageCache._atomic_write(tmp_path / "images/players/123.png", PNG_FIXTURE)
+    cache._remember_negative("players", "456")
+
+    assert cache.counts(snap) == {"cached": 1, "missing": 0, "no_photo": 1, "total": 2}
 
 
 def test_warm_images_cli_uses_the_latest_snapshot(tmp_path, capsys):

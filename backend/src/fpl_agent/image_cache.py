@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import struct
 import tempfile
 import threading
@@ -100,7 +101,7 @@ class ImageCache:
         return data
 
     def fetch(self, kind: str, code: str) -> bool:
-        if kind not in {"players", "clubs"} or not code.isdigit():
+        if kind not in {"players", "clubs"} or not re.fullmatch(r"[A-Za-z0-9]+", code):
             return False
         with self._lock(kind, code):
             if self.get(kind, code) is not None:
@@ -131,18 +132,35 @@ class ImageCache:
                         time.sleep(self._backoff * (2**attempt))
             return False
 
-    def warm(self, snapshot: Snapshot) -> WarmResult:
+    def warm(self, snapshot: Snapshot, *, priority_players: list[int] | None = None) -> WarmResult:
         boot = snapshot.bootstrap
         clubs = {str(team.get("id")): team.get("code") for team in boot.get("teams", [])}
+        priority_order = {
+            str(player_id): rank for rank, player_id in enumerate(priority_players or [])
+        }
+        priority_codes = {
+            str(player.get("photo", "")).rsplit(".", 1)[0]: priority_order[str(player.get("id"))]
+            for player in boot.get("elements", [])
+            if str(player.get("id")) in priority_order
+        }
         assets = {
             ("players", str(p.get("photo", "")).rsplit(".", 1)[0]) for p in boot.get("elements", [])
         }
         assets |= {("clubs", str(code)) for code in clubs.values()}
-        assets = {(kind, code) for kind, code in assets if code.isdigit()}
+        assets = {(kind, code) for kind, code in assets if re.fullmatch(r"[A-Za-z0-9]+", code)}
         present = sum(self.get(kind, code) is not None for kind, code in assets)
         missing = [(kind, code) for kind, code in assets if self.get(kind, code) is None]
         known_missing = sum(self._is_negative(kind, code) for kind, code in missing)
         eligible = [(kind, code) for kind, code in missing if not self._is_negative(kind, code)]
+        eligible.sort(
+            key=lambda asset: (
+                priority_codes.get(asset[1], len(priority_order))
+                if asset[0] == "players"
+                else len(priority_order) + 1,
+                0 if asset[0] == "players" else 1,
+                asset[1],
+            )
+        )
         with ThreadPoolExecutor(max_workers=self._workers) as pool:
             results = list(pool.map(lambda asset: self.fetch(*asset), eligible))
         newly_missing = sum(
@@ -150,6 +168,26 @@ class ImageCache:
             for asset, cached in zip(eligible, results, strict=True)
         )
         return WarmResult(sum(results), present, known_missing + newly_missing)
+
+    def counts(self, snapshot: Snapshot) -> dict[str, int]:
+        """Return the current player-photo cache state for the latest Snapshot."""
+        photos = {
+            str(player.get("photo", "")).rsplit(".", 1)[0]
+            for player in snapshot.bootstrap.get("elements", [])
+        }
+        photos = {code for code in photos if re.fullmatch(r"[A-Za-z0-9]+", code)}
+        cached = sum(self.get("players", code) is not None for code in photos)
+        no_photo = sum(
+            self._is_negative("players", code)
+            for code in photos
+            if self.get("players", code) is None
+        )
+        return {
+            "cached": cached,
+            "missing": len(photos) - cached - no_photo,
+            "no_photo": no_photo,
+            "total": len(photos),
+        }
 
     def _polite_wait(self) -> None:
         with self._rate_lock:

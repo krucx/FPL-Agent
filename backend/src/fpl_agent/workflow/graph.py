@@ -427,7 +427,9 @@ class RecommendationWorkflow:
 
     def _lessons(self, s: State) -> State:
         proj, used = apply_lessons(
-            _proj_from(s["projections"]), self.store.load_lessons(), self._snap(s)
+            _proj_from(s["projections"]),
+            self.store.load_lessons() if self.store.get_setting("lessons_enabled", True) else [],
+            self._snap(s),
         )
         return {"projections": _proj_doc(proj), "lessons_applied": used}
 

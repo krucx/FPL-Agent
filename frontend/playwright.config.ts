@@ -1,6 +1,6 @@
 import { defineConfig } from "@playwright/test";
 
-const PORT = 8765;
+const PORT = Number(process.env.FPL_E2E_PORT ?? 8765);
 const DATA = "e2e/.data";
 
 // Starts the real FastAPI app (serving the built page) on localhost with recorded-shape data.

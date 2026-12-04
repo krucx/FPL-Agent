@@ -12,6 +12,11 @@ type Theme = "light" | "dark" | "system";
 function useTheme() {
   const [theme, setTheme] = useState<Theme>(() => (globalThis.localStorage?.getItem("fpl-theme") as Theme) || "system");
   useEffect(() => {
+    const sync = () => setTheme((globalThis.localStorage?.getItem("fpl-theme") as Theme) || "system");
+    window.addEventListener("fpl-theme-change", sync);
+    return () => window.removeEventListener("fpl-theme-change", sync);
+  }, []);
+  useEffect(() => {
     document.documentElement.dataset.theme = theme;
     globalThis.localStorage?.setItem("fpl-theme", theme);
   }, [theme]);

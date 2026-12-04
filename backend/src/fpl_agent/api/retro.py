@@ -44,4 +44,5 @@ def toggle_lesson(lesson_id: str, body: LessonToggle, request: Request) -> dict[
         raise HTTPException(404, "unknown Lesson")
     updated = Lesson(**{**asdict(lesson), "enabled": body.enabled})
     store.save_lesson(updated)
+    store.set_setting("lessons_enabled", all(x.enabled for x in store.load_lessons()))
     return asdict(updated)

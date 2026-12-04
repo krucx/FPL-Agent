@@ -9,6 +9,7 @@ import "./preferences.css";
 
 type Status = "saved" | "error" | "saving" | null;
 type Item = { id: string; label: string; section: string };
+type AgentSettings = { reminder_minutes: number; auto_apply_unapproved: boolean; backend_order: string[]; call_cap: number; retry_cap: number; lessons_enabled: boolean; theme: "light" | "dark" | "system"; dry_run: boolean; confirm_live_writes: boolean; transfers_write_verified: boolean; fpl_signed_in: boolean; last_successful_fetch: string | null };
 const items: Item[] = [
   { id: "strategy", label: "Strategy and presets", section: "Preferences" },
   { id: "bets", label: "Conviction bets", section: "Preferences" },
@@ -40,7 +41,6 @@ export function PreferencesPage() {
   const [presetHelp, setPresetHelp] = useState<string | null>(null);
   const saveQueue = useRef<Promise<void>>(Promise.resolve());
   const sequence = useRef(0);
-  const activeItem = items.find((item) => item.id === active) ?? items[0]!;
 
   useEffect(() => {
     if (location.pathname === "/settings" || location.pathname === "/settings/") navigate("/settings/strategy", { replace: true });
@@ -91,7 +91,7 @@ export function PreferencesPage() {
     if (active === "bets") return <section className="settings-card"><div className="section-title"><div><p className="eyebrow">PREFERENCES</p><h2>Conviction bets</h2></div><Dialog.Root open={dialogOpen} onOpenChange={setDialogOpen}><Dialog.Trigger asChild><button className="button-primary" type="button">Add a player</button></Dialog.Trigger><Dialog.Portal><Dialog.Overlay className="dialog-overlay" /><Dialog.Content className="settings-dialog"><Dialog.Title>Add a Conviction bet</Dialog.Title><Dialog.Description>Choose a player and decide whether to Lock or Ban them.</Dialog.Description><PlayerSearch label="Player" players={players.filter((player) => !prefs.conviction_bets.some((bet) => bet.player_id === player.id))} selectedId={selectedPlayer?.id} onSelect={setSelectedPlayer} placeholder={players.length ? "Search players" : "Fetch a Snapshot first"} /><div className="control-row"><label>Bet<select value={betKind} onChange={(event) => setBetKind(event.target.value as BetKind)}><option value="lock">Lock</option><option value="ban">Ban</option></select></label><label>Until Gameweek<select value={until} onChange={(event) => setUntil(event.target.value)}><option value="">No expiry</option>{Array.from({ length: Math.max(1, prefs.horizon + 1) }, (_, index) => (options.gameweek ?? 1) + index).map((gw) => <option key={gw} value={gw}>{gw}</option>)}</select></label></div><div className="dialog-actions"><Dialog.Close asChild><button className="button-secondary" type="button">Cancel</button></Dialog.Close><button type="button" className="button-primary" disabled={!selectedPlayer} onClick={() => { commit({ conviction_bets: [...prefs.conviction_bets, { player_id: selectedPlayer!.id, kind: betKind, until_gw: until ? Number(until) : null }] }); setSelectedPlayer(null); setUntil(""); setDialogOpen(false); }}>Add bet</button></div></Dialog.Content></Dialog.Portal></Dialog.Root></div><p className="hint">A Lock keeps a player in your squad; a Ban keeps them out. Changes apply from the next Run.</p><ul className="bet-list">{prefs.conviction_bets.map((bet) => { const player = playerById.get(bet.player_id); return <li key={bet.player_id}>{player && <Avatar player={player} size="small" />}<strong>{player?.web_name ?? `Player ${bet.player_id}`}</strong><div className="bet-controls"><button type="button" aria-pressed={bet.kind === "lock"} className={bet.kind === "lock" ? "selected" : ""} onClick={() => commit({ conviction_bets: prefs.conviction_bets.map((item) => item.player_id === bet.player_id ? { ...item, kind: "lock" } : item) })}>Lock</button><button type="button" aria-pressed={bet.kind === "ban"} className={bet.kind === "ban" ? "selected" : ""} onClick={() => commit({ conviction_bets: prefs.conviction_bets.map((item) => item.player_id === bet.player_id ? { ...item, kind: "ban" } : item) })}>Ban</button></div><label className="until-field">Until<select aria-label={`Until Gameweek for ${player?.web_name ?? bet.player_id}`} value={bet.until_gw ?? ""} onChange={(event) => commit({ conviction_bets: prefs.conviction_bets.map((item) => item.player_id === bet.player_id ? { ...item, until_gw: event.target.value ? Number(event.target.value) : null } : item) })}><option value="">No expiry</option>{Array.from({ length: Math.max(1, prefs.horizon + 1) }, (_, index) => (options.gameweek ?? 1) + index).map((gw) => <option key={gw} value={gw}>{gw}</option>)}</select></label><button className="remove-button" type="button" onClick={() => commit({ conviction_bets: prefs.conviction_bets.filter((item) => item.player_id !== bet.player_id) })}>Remove</button></li>; })}</ul></section>;
     if (active === "formation") return <Formation prefs={prefs} options={options} onChange={(formation) => commit({ formation })} />;
     if (active === "transfers") return <Transfers prefs={prefs} onHorizon={(horizon) => commit({ horizon })} onHit={(hit_policy) => commit({ hit_policy })} />;
-    return <section className="settings-card"><p className="eyebrow">AGENT AND APP</p><h2>{activeItem.label}</h2><p>Coming soon</p><p className="hint">These settings will be available in a later update.</p></section>;
+    return <AgentSettingsSection active={active} />;
   };
 
   return <div className="settings-page"><header className="page-heading"><p className="eyebrow">SETTINGS</p><h1>Settings</h1><p>Shape how each recommendation Run fits your approach.</p><Link className="run-link" to="/run">Start a Run →</Link></header>
@@ -99,6 +99,54 @@ export function PreferencesPage() {
       <main className="settings-content"><p className="applies-note">Each change applies from the next Run.</p>{error && !error.startsWith("Could not load") && <p className="inline-error" role="alert">Not saved: {error}. Your previous value is still in place.</p>}{body()}{active === "strategy" && <p className="strategy-footer">Preferences always take precedence over the strategy interpretation.</p>}</main>
     </div>{status === "saved" && <div className="save-toast" role="status"><span>Saved</span>{undoValue && <button type="button" onClick={undo}>Undo</button>}</div>}{status === "saving" && <p className="save-indicator" role="status">Saving…</p>}
   </div>;
+}
+
+function AgentSettingsSection({ active }: { active: string }) {
+  const [settings, setSettings] = useState<AgentSettings | null>(null);
+  const [error, setError] = useState("");
+  const [confirmDryRun, setConfirmDryRun] = useState(false);
+  const [confirmAutoApply, setConfirmAutoApply] = useState(false);
+  const [undo, setUndo] = useState<AgentSettings | null>(null);
+  const [callCapDraft, setCallCapDraft] = useState("12");
+  const [retryCapDraft, setRetryCapDraft] = useState("3");
+  useEffect(() => { api<AgentSettings>("/settings").then((value) => { setSettings(value); setCallCapDraft(String(value.call_cap)); setRetryCapDraft(String(value.retry_cap)); document.documentElement.dataset.theme = value.theme; globalThis.localStorage?.setItem("fpl-theme", value.theme); window.dispatchEvent(new Event("fpl-theme-change")); }).catch((e: Error) => setError(e.message)); }, []);
+  const save = async (patch: Partial<AgentSettings>) => {
+    if (!settings) return;
+    const previous = settings;
+    const next = { ...settings, ...patch };
+    setSettings(next); setError(""); setUndo(previous);
+    if (patch.theme) { document.documentElement.dataset.theme = patch.theme; globalThis.localStorage?.setItem("fpl-theme", patch.theme); window.dispatchEvent(new Event("fpl-theme-change")); }
+    try {
+      const saved = await api<AgentSettings>("/settings", { method: "PUT", body: next });
+      setSettings(saved); setCallCapDraft(String(saved.call_cap)); setRetryCapDraft(String(saved.retry_cap));
+    }
+    catch (e) { setSettings(previous); setError((e as Error).message); }
+  };
+  if (!settings) return <section className="settings-card"><h2>{active === "reminders" ? "Reminders and automation" : active === "ai" ? "AI and Lessons" : "Appearance and connection"}</h2>{error ? <p role="alert">{error}</p> : <p role="status">Loading settings…</p>}</section>;
+  const switchField = (label: string, checked: boolean, onChange: (value: boolean) => void, disabled = false) => <label className="agent-setting-switch"><span>{label}</span><input type="checkbox" role="switch" aria-label={label} checked={checked} disabled={disabled} onChange={(event) => onChange(event.target.checked)} /><span className="switch-track" aria-hidden="true"><span /></span></label>;
+  return <section className="settings-card" aria-labelledby="agent-settings-title">
+    <p className="eyebrow">AGENT AND APP</p><h2 id="agent-settings-title">{active === "reminders" ? "Reminders and automation" : active === "ai" ? "AI and Lessons" : "Appearance and connection"}</h2>
+    {active === "reminders" && <>
+      <label className="agent-setting-field">Approval reminder timing <select aria-label="Approval reminder timing" value={settings.reminder_minutes} onChange={(e) => void save({ reminder_minutes: Number(e.target.value) })}><option value={30}>30 minutes</option><option value={60}>1 hour</option><option value={120}>2 hours (default)</option><option value={240}>4 hours</option><option value={360}>6 hours</option><option value={720}>12 hours</option><option value={1440}>24 hours</option></select></label>
+      <p className="hint">The main Run remains at 24 hours before the Deadline; the Plan re-check stays at 3 hours.</p>
+      {switchField("Auto-apply approved Plans", settings.auto_apply_unapproved, (v) => v ? setConfirmAutoApply(true) : void save({ auto_apply_unapproved: false }))}<p className="hint">Auto-apply never applies a Plan with a Hit or Chip. Changes apply from the next Run.</p>
+    </>}
+    {active === "ai" && <>
+      <label className="agent-setting-field">Backend order <select aria-label="Backend order" value={settings.backend_order.join(",")} onChange={(e) => void save({ backend_order: e.target.value.split(",") })}><option value="claude,codex">Claude Code, then Codex</option><option value="codex,claude">Codex, then Claude Code</option></select></label>
+      <label className="agent-setting-field">LLM calls per Run <input type="number" aria-label="LLM calls per Run" min={1} max={50} value={callCapDraft} onChange={(e) => setCallCapDraft(e.target.value)} onBlur={() => { const value = Number(callCapDraft); if (Number.isInteger(value) && value >= 1 && value <= 50) void save({ call_cap: value }); else setCallCapDraft(String(settings.call_cap)); }} /></label>
+      <label className="agent-setting-field">Retry cap <input type="number" aria-label="Retry cap" min={0} max={10} value={retryCapDraft} onChange={(e) => setRetryCapDraft(e.target.value)} onBlur={() => { const value = Number(retryCapDraft); if (Number.isInteger(value) && value >= 0 && value <= 10) void save({ retry_cap: value }); else setRetryCapDraft(String(settings.retry_cap)); }} /></label>
+      {switchField("Apply Lessons", settings.lessons_enabled, (v) => void save({ lessons_enabled: v }))}<p className="hint">This controls the same Lessons used in History. Changes apply from the next Run.</p>
+    </>}
+    {active === "appearance" && <>
+      <label className="agent-setting-field">Theme <select aria-label="Theme preference" value={settings.theme} onChange={(e) => void save({ theme: e.target.value as AgentSettings["theme"] })}><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
+      {switchField("Dry-run mode", settings.dry_run, (v) => v ? void save({ dry_run: true }) : setConfirmDryRun(true))}<p className="hint">When dry-run is on, no FPL changes are sent.</p>
+      <div className="agent-status"><strong>FPL connection</strong><span>{settings.fpl_signed_in ? "Signed in" : "Not signed in"}</span><span>Last successful fetch: {settings.last_successful_fetch ? new Date(settings.last_successful_fetch).toLocaleString() : "Not available"}</span></div>
+      <div className="agent-status"><strong>Transfers write verified</strong><span>{settings.transfers_write_verified ? "Verified" : "Not verified"}</span><span className="hint">Read-only record of an owner-approved transfer read back identically.</span></div>
+    </>}
+    {error && <p className="inline-error" role="alert">Not saved: {error}</p>}{undo && <div className="save-toast" role="status"><span>Saved</span><button type="button" onClick={() => { void save(undo); setUndo(null); }}>Undo</button></div>}
+    <Dialog.Root open={confirmDryRun} onOpenChange={setConfirmDryRun}><Dialog.Portal><Dialog.Overlay className="dialog-overlay"/><Dialog.Content className="settings-dialog"><Dialog.Title>Allow real FPL writes?</Dialog.Title><Dialog.Description>Turning off dry-run means the agent will be able to write changes to your real FPL team after you approve a Plan.</Dialog.Description><div className="dialog-actions"><Dialog.Close asChild><button type="button" className="button-secondary">Cancel</button></Dialog.Close><button type="button" className="button-primary" onClick={() => { setConfirmDryRun(false); void save({ dry_run: false, confirm_live_writes: true }); }}>Turn off dry-run</button></div></Dialog.Content></Dialog.Portal></Dialog.Root>
+    <Dialog.Root open={confirmAutoApply} onOpenChange={setConfirmAutoApply}><Dialog.Portal><Dialog.Overlay className="dialog-overlay"/><Dialog.Content className="settings-dialog"><Dialog.Title>Turn on auto-apply?</Dialog.Title><Dialog.Description>The agent will apply eligible Plans automatically. It never applies a Plan that includes a Hit or a Chip.</Dialog.Description><div className="dialog-actions"><Dialog.Close asChild><button type="button" className="button-secondary">Cancel</button></Dialog.Close><button type="button" className="button-primary" onClick={() => { setConfirmAutoApply(false); void save({ auto_apply_unapproved: true }); }}>Turn on auto-apply</button></div></Dialog.Content></Dialog.Portal></Dialog.Root>
+  </section>;
 }
 
 function Strategy({ prefs, presets, help, setHelp, onText, onTextBlur, onPreset }: { prefs: Preferences; presets: Preset[]; help: string | null; setHelp: (key: string | null) => void; onText: (text: string) => void; onTextBlur: () => void; onPreset: (key: string) => void }) {

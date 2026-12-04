@@ -1,0 +1,47 @@
+"""Settings API safety, persistence, and current-run configuration."""
+
+import json
+
+from fastapi.testclient import TestClient
+
+from fpl_agent.api import create_app
+
+
+def test_settings_are_readable_and_persisted_to_existing_stores(tmp_path):
+    client = TestClient(create_app(tmp_path), base_url="http://localhost")
+    initial = client.get("/api/settings")
+    assert initial.status_code == 200
+    assert initial.json()["dry_run"] is True
+    assert initial.json()["call_cap"] == 12
+    assert initial.json()["retry_cap"] == 3
+    assert initial.json()["auto_apply_unapproved"] is False
+
+    changed = {**initial.json(), "reminder_minutes": 60, "call_cap": 8, "retry_cap": 2}
+    response = client.put("/api/settings", json=changed)
+    assert response.status_code == 200
+    assert json.loads((tmp_path / "llm.json").read_text())["call_cap"] == 8
+    assert json.loads((tmp_path / "scheduler.json").read_text())["reminder_minutes"] == 60
+    assert client.get("/api/settings").json()["call_cap"] == 8
+
+
+def test_settings_reject_unsafe_changes_and_protect_verification_fact(tmp_path):
+    client = TestClient(create_app(tmp_path), base_url="http://localhost")
+    initial = client.get("/api/settings").json()
+    assert (
+        client.put("/api/settings", json={**initial, "reminder_minutes": 10000}).status_code == 422
+    )
+    assert (
+        client.put("/api/settings", json={**initial, "transfers_write_verified": True}).status_code
+        == 422
+    )
+    assert client.put("/api/settings", json={**initial, "dry_run": False}).status_code == 409
+    assert client.get("/api/settings").json()["dry_run"] is True
+    assert (
+        client.put(
+            "/api/settings", json={**initial, "dry_run": False, "confirm_live_writes": True}
+        ).status_code
+        == 200
+    )
+    live = client.get("/api/settings").json()
+    assert live["dry_run"] is False
+    assert client.put("/api/settings", json={**live, "dry_run": True}).status_code == 200

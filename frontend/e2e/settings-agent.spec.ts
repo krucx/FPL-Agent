@@ -1,0 +1,58 @@
+import { mkdirSync } from "node:fs";
+import { expect, test } from "@playwright/test";
+import { expectNoSeriousA11yIssues } from "./accessibility";
+
+const screens = [
+  ["reminders", "Reminders and automation"],
+  ["ai", "AI and Lessons"],
+  ["appearance", "Appearance and connection"],
+] as const;
+
+test("Agent and app settings persist safely and work at desktop and phone widths", async ({ page }) => {
+  mkdirSync("../docs/screenshots/ui/u7", { recursive: true });
+  await page.goto("/settings/reminders");
+  await expect(page.getByRole("heading", { name: "Reminders and automation" })).toBeVisible();
+  await expect(page.getByText("Each change applies from the next Run.")).toBeVisible();
+
+  const autoApply = page.getByRole("switch", { name: "Auto-apply approved Plans" });
+  await autoApply.focus();
+  await page.keyboard.press("Space");
+  await expect(page.getByRole("dialog")).toContainText("never applies a Plan that includes a Hit or a Chip");
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await expect(autoApply).not.toBeChecked();
+
+  for (const [section, heading] of screens) {
+    for (const theme of ["light", "dark"] as const) {
+      for (const width of [1280, 390] as const) {
+        await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+        const settingsResponse = await page.request.get("/api/settings");
+        const current = await settingsResponse.json();
+        await page.request.put("/api/settings", { data: { ...current, theme } });
+        await page.goto(`/settings/${section}`);
+        await expect(page.getByRole("heading", { name: heading })).toBeVisible();
+        await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+        await expectNoSeriousA11yIssues(page);
+        if (width === 390) {
+          const dims = await page.evaluate(() => ({ page: document.documentElement.scrollWidth, viewport: window.innerWidth }));
+          expect(dims.page, `horizontal page overflow at 390 px in ${section}/${theme}`).toBeLessThanOrEqual(dims.viewport);
+        }
+        await page.screenshot({ path: `../docs/screenshots/ui/u7/${section}-${theme}-${width}.png`, fullPage: true });
+      }
+    }
+  }
+
+  await page.goto("/settings/ai");
+  const cap = page.getByRole("spinbutton", { name: "LLM calls per Run" });
+  await cap.fill("11");
+  await cap.blur();
+  await expect(page.getByRole("status").filter({ hasText: "Saved" })).toBeVisible();
+  expect((await page.request.get("/api/settings")).ok()).toBeTruthy();
+  expect((await (await page.request.get("/api/settings")).json()).call_cap).toBe(11);
+
+  await page.goto("/settings/appearance");
+  await page.getByRole("switch", { name: "Dry-run mode" }).focus();
+  await page.keyboard.press("Space");
+  await expect(page.getByRole("dialog")).toContainText("write changes to your real FPL team");
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await expect(page.getByRole("switch", { name: "Dry-run mode" })).toBeChecked();
+});

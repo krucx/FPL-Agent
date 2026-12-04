@@ -35,7 +35,9 @@ def advise(
     slots = build_slots(snap.rules.chips, used, gw)
     ctx = _Context(snap, team, proj or project(snap, rules.horizon), rules)
     advice = [
-        _assess(s, ctx) if s.supported else _unsupported(s, gw) for s in slots if s.status == "held"
+        _assess(s, ctx) if s.supported else _unsupported(s, gw)
+        for s in slots
+        if s.status == "available"
     ]
     advice = _only_one(advice)
     recommended = next((a for a in advice if a.action == "play"), None)
@@ -116,7 +118,7 @@ def _assess(s: ChipSlot, ctx: _Context) -> ChipAdvice:
     def advice(action: str, reason: str, value: float | None) -> ChipAdvice:
         if s.stop > max(ctx.gws, default=gw):
             reason += " Part of this chip window is beyond the planning horizon."
-        return ChipAdvice(name, lab, action, gw, reason, value)  # type: ignore[arg-type]
+        return ChipAdvice(name, lab, action, gw, reason, value, s.start, s.stop)  # type: ignore[arg-type]
 
     if gw not in ctx.gws:
         return advice(
@@ -216,6 +218,8 @@ def _unsupported(s: ChipSlot, gw: int) -> ChipAdvice:
         gw,
         f"FPL lists the {s.name} chip but the agent does not judge it; decide on it yourself.",
         None,
+        s.start,
+        s.stop,
     )
 
 
@@ -234,6 +238,8 @@ def _only_one(advice: list[ChipAdvice]) -> list[ChipAdvice]:
             a.gameweek,
             f"{a.reason} Only one chip can be played per Gameweek; {keep.label} is recommended.",
             a.value,
+            a.window_start,
+            a.window_stop,
         )
         for a in advice
     ]
@@ -242,7 +248,7 @@ def _only_one(advice: list[ChipAdvice]) -> list[ChipAdvice]:
 def _warnings(slots: list[ChipSlot], gw: int, rules: ChipRules) -> list[str]:
     out = []
     for s in slots:
-        if s.status == "held" and s.stop - gw <= rules.expiry_warning_gws:
+        if s.status == "available" and s.stop - gw <= rules.expiry_warning_gws:
             when = "after this Gameweek" if s.stop == gw else f"after Gameweek {s.stop}"
             out.append(f"{s.label} expires {when} and is still unused.")
     for name in dict.fromkeys(s.name for s in slots if not s.supported):

@@ -42,8 +42,20 @@ def test_windows_come_from_the_api_and_track_used_chips():
     by = {(x.name, x.start): x for x in slots}
     assert by[("wildcard", 2)].status == "used"  # played inside the 2-19 window
     assert by[("wildcard", 20)].status == "upcoming"
-    assert by[("bboost", 1)].status == "held"
+    assert by[("bboost", 1)].status == "available"
     assert by[("bboost", 1)].stop == 19
+    assert by[("wildcard", 2)].used_event == 5
+    assert by[("wildcard", 2)].icon_key == "wildcard"
+
+
+def test_each_api_window_is_a_distinct_slot_with_its_own_used_gameweek():
+    windows = [_c(chip("wildcard", 2, 19)), _c(chip("wildcard", 20, 38))]
+    slots = build_slots(windows, [UsedChip("wildcard", 5)], GW)
+    assert [(s.start, s.stop, s.status, s.used_event) for s in slots] == [
+        (2, 19, "used", 5),
+        (20, 38, "upcoming", None),
+    ]
+    assert [s.icon_key for s in slots] == ["wildcard", "wildcard"]
 
 
 def test_a_window_that_ended_unused_is_expired():
@@ -51,12 +63,12 @@ def test_a_window_that_ended_unused_is_expired():
     slots = build_slots(s.rules.chips, [], 20)
     first = {(x.name, x.start): x for x in slots}
     assert first[("bboost", 1)].status == "expired"
-    assert first[("bboost", 20)].status == "held"
+    assert first[("bboost", 20)].status == "available"
 
 
 def test_a_chip_with_several_uses_in_a_window_stays_held_until_all_are_used():
     slots = build_slots([_c(chip("bboost", 1, 19, number=2))], [UsedChip("bboost", 3)], GW)
-    assert slots[0].status == "held" and slots[0].remaining == 1
+    assert slots[0].status == "available" and slots[0].remaining == 1
 
 
 def _c(d):

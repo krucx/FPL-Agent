@@ -1,0 +1,3 @@
+# LLM access through one provider-neutral router, on subscriptions first
+
+All LLM calls go through one router. Backends: Claude Code headless and Codex CLI, both on the owner's existing subscriptions (no per-token billing), plus a generic OpenAI-compatible backend for a hosted free tier, added later and not a priority. We chose this over API keys because the only budget is the owner's subscriptions; the risk is that Anthropic changed how headless subscription use is counted and may change it again, so the router must work with any one backend alone. A per-run call cap (default 12) keeps a run inside subscription limits, and hitting it falls back to a plan with no narrative.

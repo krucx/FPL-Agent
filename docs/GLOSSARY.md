@@ -1,0 +1,98 @@
+# FPL-Agent
+
+A personal agent that prepares, explains and applies the owner's Fantasy Premier League (FPL) changes before each gameweek deadline, and learns from how each gameweek went.
+
+## Language
+
+### Time
+
+**Gameweek (GW)**:
+One round of Premier League fixtures that FPL scores as a unit. Numbered within a season.
+_Avoid_: Round, matchday, event
+
+**Deadline**:
+The moment FPL locks the owner's team for a Gameweek. Taken from FPL's data, never assumed.
+
+**Horizon**:
+The number of upcoming Gameweeks the agent looks at when judging a change. Default 5.
+_Avoid_: Lookahead, window
+
+### Data and numbers
+
+**Run**:
+One execution of the recommendation or retrospective process for a Gameweek.
+_Avoid_: Job, session
+
+**Snapshot**:
+The FPL data a Run used, stored as received with its timestamps and Gameweek number. It is the only source the agent may cite.
+_Avoid_: Cache, dump
+
+**Projection**:
+The expected points of a player over the Horizon, computed from Snapshot data by fixed rules.
+_Avoid_: Prediction, forecast
+
+**Grounding**:
+The rule that every player, number and fixture stated to the owner traces to the Snapshot, never to model memory.
+_Avoid_: Fact-checking, hallucination check
+
+### Recommendation
+
+**Plan**:
+The agent's proposed changes for one Gameweek: transfers, starting XI, bench order, captain, vice-captain and any Chip.
+_Avoid_: Recommendation, suggestion, team (for the proposal)
+
+**Shortlist**:
+The transfer-target candidates shown to the owner for one Gameweek, a few per position.
+_Avoid_: Watchlist, candidates
+
+**Swipe**:
+The owner's reaction to one Shortlist card. Right is Accept, left is Reject, down is Skip.
+_Avoid_: Vote, rating
+
+**Accept**:
+A right Swipe: the player is sure to be considered and gets a small preference, but is not guaranteed a place.
+
+**Reject**:
+A left Swipe: the player is banned from the Plan for this Gameweek only.
+
+**Skip**:
+A down Swipe: the player stays in the normal pool with no preference.
+
+**Super like**:
+The Swipe gesture that creates a Lock on a transfer target for this Gameweek.
+
+**Lock**:
+A requirement that a player is in the squad for the Gameweek (not necessarily in the starting XI). For an owned player it means never sell.
+_Avoid_: Force, pin
+
+**Ban**:
+A requirement that a player is not in the squad.
+_Avoid_: Blacklist, exclude
+
+**Conviction bet**:
+A Lock or Ban the owner sets in Preferences, optionally until a given Gameweek. A Reject Swipe is not a Conviction bet.
+
+**Hit**:
+Points deducted for transfers beyond the free ones. The Plan always states its cost.
+_Avoid_: Penalty, cost
+
+**Chip**:
+A once-per-window special play FPL offers (Wildcard, Free Hit, Bench Boost, Triple Captain, or any the season adds).
+_Avoid_: Booster, power-up
+
+### Decisions and learning
+
+**Approval**:
+The owner's confirmation of a Plan. A Chip needs its own separate confirmation.
+
+**Apply**:
+Making an approved Plan real on the owner's FPL team, then checking FPL shows exactly that Plan.
+_Avoid_: Submit, push
+
+**Retrospective**:
+The review of a finished Gameweek comparing what was projected, what the agent recommended and what the owner did with what actually happened.
+_Avoid_: Post-mortem, report
+
+**Lesson**:
+A bounded, expiring adjustment derived from Retrospective data that later Projections take into account.
+_Avoid_: Insight, note

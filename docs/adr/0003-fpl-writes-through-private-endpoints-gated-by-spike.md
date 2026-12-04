@@ -1,0 +1,3 @@
+# FPL writes use private endpoints, in one module, gated by a spike
+
+FPL has no official write API, so applying a Plan means using the endpoints the FPL website uses, signed in as the owner. All writes live in a single applier module, behind a small interface, so a change on FPL's side touches only that module. Whether FPL still allows this sign-in is unproven (reports suggest scripted login has been closed at times), so the first ticket is a time-boxed spike, and the applier is built only if it passes. A manual fallback (a checklist and a direct link) ships in v1 regardless, and becomes the v1 apply if the spike fails.

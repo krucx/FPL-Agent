@@ -1,3 +1,4 @@
+import { useState } from "react";
 import type { Player as SearchPlayer } from "../players/search";
 import { CollapsibleSection } from "../ui/CollapsibleSection";
 import { Pitch } from "./Pitch";
@@ -20,6 +21,14 @@ export function getTeamChanges(current: CurrentTeam, proposed: Plan) {
 }
 
 export function TeamComparison({ current, proposed, players = [], onEdit, busy = false }: { current: CurrentTeam; proposed: Plan; players?: SearchPlayer[]; onEdit?: (body: EditBody) => void; busy?: boolean }) {
+  const [phoneView, setPhoneView] = useState<"current" | "proposed">(() => {
+    try { return window.sessionStorage.getItem("fpl-team-view") === "current" ? "current" : "proposed"; }
+    catch { return "proposed"; }
+  });
+  const selectPhoneView = (view: "current" | "proposed") => {
+    setPhoneView(view);
+    try { window.sessionStorage.setItem("fpl-team-view", view); } catch { /* The switch still works for this page view. */ }
+  };
   const changes = getTeamChanges(current, proposed);
   const identical = proposed.transfers.length === 0 && current.xi.map((p) => p.id).join(",") === proposed.xi.map((p) => p.id).join(",") && current.bench.map((p) => p.id).join(",") === proposed.bench.map((p) => p.id).join(",") && current.captain === proposed.captain.id && current.vice_captain === proposed.vice_captain.id;
   const editHint = "Drag players to swap; drag C/V to change captain. Or tap, click, or use Space/Enter to pick up, then choose a target. Use the arrow keys or Tab to move between targets; Escape cancels.";
@@ -32,10 +41,14 @@ export function TeamComparison({ current, proposed, players = [], onEdit, busy =
       <li><abbr className="legend-role-label label-captain" title="Captain">C</abbr> Captain</li>
       <li><abbr className="legend-role-label label-vice" title="Vice-captain">V</abbr> Vice-captain</li>
     </ul>
+    <div className="team-view-switch" role="group" aria-label="Team view">
+      <button type="button" aria-pressed={phoneView === "proposed"} onClick={() => selectPhoneView("proposed")}>Proposed</button>
+      <button type="button" aria-pressed={phoneView === "current"} onClick={() => selectPhoneView("current")}>Current</button>
+    </div>
     <p id="pitch-edit-guidance" className="sr-only">{editHint}</p>
     <div className="team-pitches">
-      <div className="comparison-side"><h3 title={editHint} aria-describedby="pitch-edit-guidance">Current</h3><Pitch label="Current team" xi={current.xi} bench={current.bench} captain={current.captain} vice={current.vice_captain} players={players} changes={changes} /></div>
-      <div className="comparison-side"><h3 title={editHint} aria-describedby="pitch-edit-guidance">Proposed</h3><Pitch label="Proposed team" xi={proposed.xi} bench={proposed.bench} captain={proposed.captain.id} vice={proposed.vice_captain.id} players={players} changes={changes} editable={!busy} plan={proposed} onEdit={onEdit} /></div>
+      <div className={`comparison-side current-side${phoneView === "current" ? " phone-active" : ""}`}><h3 title={editHint} aria-describedby="pitch-edit-guidance">Current</h3><Pitch label="Current team" xi={current.xi} bench={current.bench} captain={current.captain} vice={current.vice_captain} players={players} changes={changes} /></div>
+      <div className={`comparison-side proposed-side${phoneView === "proposed" ? " phone-active" : ""}`}><h3 title={editHint} aria-describedby="pitch-edit-guidance">Proposed</h3><Pitch label="Proposed team" xi={proposed.xi} bench={proposed.bench} captain={proposed.captain.id} vice={proposed.vice_captain.id} players={players} changes={changes} editable={!busy} plan={proposed} onEdit={onEdit} /></div>
     </div>
   </CollapsibleSection>;
 }

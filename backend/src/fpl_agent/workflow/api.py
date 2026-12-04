@@ -85,7 +85,11 @@ def players_index(request: Request) -> dict[str, Any]:
 @workflow_router.post("/runs", status_code=202)
 def start_run(request: Request) -> dict[str, str]:
     try:
-        return {"run_id": _svc(request).start_run()}
+        run_id = _svc(request).start_run()
+        review = getattr(request.app.state, "review", None)
+        if review is not None:
+            review.invalidate()
+        return {"run_id": run_id}
     except RunInProgress as e:
         raise HTTPException(409, f"Run {e} is still in progress") from e
 

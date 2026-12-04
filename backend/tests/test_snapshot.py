@@ -1,4 +1,5 @@
 import dataclasses
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 
 import pytest
@@ -61,6 +62,14 @@ def test_store_roundtrip_and_latest(tmp_path, make_client):
     store.save(snap)
     loaded = store.latest()
     assert loaded == snap
+
+
+def test_concurrent_snapshot_writes_do_not_share_a_temporary_file(tmp_path, make_client):
+    snap = make(make_client)
+    store = SnapshotStore(tmp_path)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(store.save, [snap] * 8))
+    assert store.latest() == snap
 
 
 def test_store_keeps_only_most_recent_gameweeks(tmp_path, make_client):

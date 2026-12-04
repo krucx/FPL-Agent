@@ -264,7 +264,7 @@ services:
     volumes:
       - langfuse_redis_data:/data
     healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
+      test: ["CMD-SHELL", "redis-cli -a '${REDIS_AUTH}' ping | grep -q PONG"]
       interval: 3s
       timeout: 10s
       retries: 10

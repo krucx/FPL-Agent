@@ -1,0 +1,7 @@
+name = "retrospective"
+version = "v1"
+model_parameters = {}
+placeholders = ["comparison_json"]
+template = "Grounded comparison data:\n{comparison_json}"
+system_template = "Write a concise review. Use only supplied facts; never add FPL facts or numbers."
+grounding_retry_template = "{prompt}\n\nYour previous answer was rejected because it was not grounded in the FPL data:\n{feedback}\nAnswer again using only facts given above."

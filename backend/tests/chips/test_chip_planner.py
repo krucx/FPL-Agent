@@ -13,6 +13,7 @@ from fpl_agent.chips import (
     load_used_chips,
     may_auto_apply,
 )
+from fpl_agent.llm.grounding import check_grounding
 from plan_helpers import GW, OWNED_IDS, fixtures, owned_players, player, snapshot, team, universe
 
 ALL_DOUBLE = {t: [GW] for t in (1, 3, 5, 7)}  # every club in the synthetic league plays twice
@@ -31,6 +32,18 @@ def chip(name, start, stop, number=1):
 
 def by_name(report):
     return {a.name: a for a in report.advice}
+
+
+def assert_schedule_grounding(report, snap):
+    assert report.schedule
+    assert (
+        check_grounding(
+            [entry.reason for entry in report.schedule],
+            snap,
+            allowed_numbers=[entry.value for entry in report.schedule if entry.value is not None],
+        )
+        == []
+    )
 
 
 # ---- windows and tracking -------------------------------------------------------------------
@@ -185,6 +198,62 @@ def test_numbers_in_reasons_come_from_the_projection():
         )
     )["bboost"]
     assert a.value is not None and f"{a.value:.1f}" in a.reason
+
+
+def test_schedule_covers_both_windows_and_excludes_a_used_chip_window():
+    windows = [
+        chip(name, start, stop)
+        for name in ("wildcard", "freehit", "bboost", "3xc")
+        for start, stop in ((GW - 1, GW + 3), (GW + 4, GW + 7))
+    ]
+    snap = snap_with(chips=windows)
+    report = advise(snap, team(), [UsedChip("wildcard", GW)])
+    assert len(report.schedule) == 7
+    assert {entry.name for entry in report.schedule} == {"wildcard", "freehit", "bboost", "3xc"}
+    assert all(entry.gameweek >= GW for entry in report.schedule)
+    assert len({entry.gameweek for entry in report.schedule}) == len(report.schedule)
+    assert next(e for e in report.schedule if e.name == "wildcard").window_start == GW + 4
+    assert_schedule_grounding(report, snap)
+
+
+def test_lower_priority_chip_moves_to_its_next_best_week_for_a_clash():
+    snap = snap_with(chips=[chip("freehit", GW + 1, GW + 3), chip("wildcard", GW + 1, GW + 3)])
+    report = advise(snap, team(), [])
+    freehit = next(entry for entry in report.schedule if entry.name == "freehit")
+    wildcard = next(entry for entry in report.schedule if entry.name == "wildcard")
+    assert freehit.gameweek == GW + 1
+    assert wildcard.gameweek == GW + 2
+    assert wildcard.moved_for_clash
+    assert f"Moved from Gameweek {GW + 1}" in wildcard.reason
+    assert len({entry.gameweek for entry in report.schedule}) == len(report.schedule)
+    assert_schedule_grounding(report, snap)
+
+
+def test_schedule_marks_closing_window_and_keeps_chips_without_a_good_week():
+    snap = snap_with(chips=[chip("bboost", GW, GW), chip("wildcard", GW, GW + 3)])
+    report = advise(
+        snap,
+        team(),
+        [],
+        ChipRules(bench_boost_min_points=1_000),
+    )
+    boost = next(e for e in report.schedule if e.name == "bboost")
+    assert boost.gameweek == GW and boost.use_it_or_lose_it
+    assert boost.value is not None
+    assert "expires" in boost.reason
+    assert report.verdict.action == "use it or lose it"
+    assert_schedule_grounding(report, snap)
+
+
+def test_verdict_matches_scheduled_chip_for_this_gameweek():
+    report = advise(
+        snap_with(chips=[chip("bboost", GW, GW + 3)]),
+        team(),
+        [],
+        ChipRules(bench_boost_min_points=1.0, expiry_warning_gws=0),
+    )
+    assert report.verdict.action == "play now"
+    assert report.recommended.name == "bboost"
 
 
 # ---- seams and guards -----------------------------------------------------------------------

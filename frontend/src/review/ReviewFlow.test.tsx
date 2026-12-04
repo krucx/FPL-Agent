@@ -1,7 +1,7 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { ReviewPage } from "./ReviewPage";
+import { clearReviewMemoryCache, ReviewPage } from "./ReviewPage";
 import { review } from "./fixtures";
 
 type Handler = (body: unknown) => { status?: number; json: unknown };
@@ -9,6 +9,7 @@ let routes: Record<string, Handler>;
 let calls: { path: string; body: unknown }[];
 
 beforeEach(() => {
+  clearReviewMemoryCache();
   window.localStorage?.removeItem("fpl-section:edit-proposed-plan");
   calls = [];
   routes = {
@@ -18,6 +19,7 @@ beforeEach(() => {
       plan: { transfers: [] }, rules: null, explanation: null, notices: [], lessons_applied: [],
       failure: null, llm_calls: 1, finished_at: "2026-12-04T12:01:00Z", elapsed_s: 60,
     } }),
+    "POST /api/review/revalidate": () => ({ json: { stale: false, reasons: [] } }),
     "GET /api/players": () => ({ json: { gameweek: 14, snapshot_time: "2026-12-04T11:00:00Z", players: [...review.plan.xi, ...review.plan.bench, ...review.plan.transfers.map((t) => t.out), ...review.swap_candidates].map((p) => ({ id: p.id, web_name: p.name, full_name: p.name, club_name: p.club, club_code: p.club, position: ({ GK: "Goalkeeper", DEF: "Defender", MID: "Midfielder", FWD: "Forward" } as const)[p.position], price: p.price / 10, availability: p.status === "a" ? "Available" : p.news, photo_url: null, badge_url: null, projected_points: p.projected_points })) } }),
     "POST /api/plans/plan1/check": () => ({ json: { valid: true, reasons: [] } }),
     "POST /api/plans/plan1/approve": () => ({
@@ -41,6 +43,50 @@ beforeEach(() => {
   }));
 });
 afterEach(() => vi.unstubAllGlobals());
+
+test("returns from navigation using the in-memory Plan and revalidates in the background", async () => {
+  const first = render(<ReviewPage />);
+  await screen.findByRole("heading", { name: "Gameweek 14" });
+  first.unmount();
+  const second = render(<ReviewPage />);
+  expect(screen.getByRole("heading", { name: "Gameweek 14" })).toBeTruthy();
+  expect(screen.queryByRole("status", { name: "Loading…" })).toBeNull();
+  await waitFor(() => expect(calls.filter((call) => call.path === "GET /api/review")).toHaveLength(1));
+  await waitFor(() => expect(calls.filter((call) => call.path === "POST /api/review/revalidate")).toHaveLength(2));
+  second.unmount();
+});
+
+test("an edit made during background revalidation stays on screen", async () => {
+  let finishRevalidation: ((value: Response) => void) | undefined;
+  routes["POST /api/review/revalidate"] = () => ({ json: { stale: false, reasons: [] } });
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    const key = `${init?.method ?? "GET"} ${url}`;
+    const body = init?.body ? JSON.parse(init.body as string) : undefined;
+    calls.push({ path: key, body });
+    if (key === "POST /api/review/revalidate") {
+      return await new Promise<Response>((resolve) => { finishRevalidation = resolve; });
+    }
+    if (key === "POST /api/plans/plan1/edit") {
+      return new Response(JSON.stringify({ ...review.plan, id: "edited-plan", captain: review.plan.xi[1], edited_by_owner: true }));
+    }
+    const handler = routes[key];
+    if (!handler) return new Response("{}", { status: 404 });
+    const result = handler(body);
+    return new Response(JSON.stringify(result.json), { status: result.status ?? 200 });
+  }));
+  const user = userEvent.setup();
+  render(<ReviewPage />);
+  await screen.findByRole("heading", { name: "Gameweek 14" });
+  const proposed = screen.getByRole("region", { name: "Proposed team" });
+  await user.click(screen.getByRole("button", { name: "Pick up captain badge" }));
+  await user.click(within(proposed).getByTestId("player-2"));
+  await screen.findByRole("button", { name: "Undo" });
+  await waitFor(() => expect(finishRevalidation).toBeTruthy());
+  finishRevalidation?.(new Response(JSON.stringify({ stale: true, reasons: ["Snapshot changed"] })));
+  await screen.findByText(/Snapshot changed while this Plan was open/);
+  expect(within(proposed).getByTitle("Captain")).toBeTruthy();
+  expect(calls.some((call) => call.path === "POST /api/plans/plan1/edit")).toBe(true);
+});
 
 test("shows both teams with prices, flags, captain and one merged bench", async () => {
   render(<ReviewPage />);

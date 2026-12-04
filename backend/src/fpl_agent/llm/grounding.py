@@ -13,6 +13,7 @@ import re
 from collections.abc import Iterable, Iterator
 from typing import Any
 
+from fpl_agent.chips.model import label
 from fpl_agent.snapshot import Snapshot
 
 _NUMBER = re.compile(r"\d+(?:\.\d+)?")
@@ -63,6 +64,7 @@ class _Facts:
             names.update([_fold(t["name"]), _fold(t["short_name"])])
             names.update(_fold(part) for part in t["name"].split())
         names.update(_fold(c.name) for c in snap.rules.chips)
+        names.update(_fold(part) for c in snap.rules.chips for part in label(c.name).split())
         self.names = names | {_fold(n) for n in _BASE_NAMES}
 
     @staticmethod

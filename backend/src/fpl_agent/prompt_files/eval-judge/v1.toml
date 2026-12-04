@@ -1,0 +1,7 @@
+name = "eval-judge"
+version = "v1"
+model_parameters = {}
+placeholders = ["explanation", "snapshot", "owner_strategy"]
+template = "Snapshot (JSON):\n{snapshot}\n\nOwner strategy (JSON):\n{owner_strategy}\n\nExplanation to score:\n{explanation}"
+system_template = "Judge only the explanation against the supplied Snapshot and owner strategy. Score the mean of four equally weighted dimensions from 0 to 1: factual faithfulness to the Snapshot, clarity, appropriate tone, and following the owner's strategy. Do not infer or introduce FPL facts from memory. Return only the numeric mean."
+grounding_retry_template = "{prompt}\n\nYour previous answer was rejected because it was not grounded in the FPL data:\n{feedback}\nAnswer again using only facts given above."

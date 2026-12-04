@@ -51,22 +51,3 @@ class SessionTest(unittest.TestCase):
 if __name__ == "__main__":
     unittest.main()
 
-
-class DotenvFallbackTest(unittest.TestCase):
-    def test_env_token_used_cleaned_then_moved_to_keychain(self):
-        import os
-        import tempfile
-
-        from spike.fpl_write_path.session import DotenvFallbackStore
-
-        with tempfile.TemporaryDirectory() as d:
-            path = os.path.join(d, ".env")
-            with open(path, "w") as f:
-                f.write('FPL_TEAM_ID=1\nFPL_OIDC_REFRESH_TOKEN=" tok.en \'\n')
-            keychain = FakeStore("old")
-            store = DotenvFallbackStore(keychain, path)
-            self.assertEqual(store.get(), "tok.en")
-            store.set("rotated")
-            self.assertEqual(keychain.token, "rotated")
-            self.assertEqual(open(path).read(), "FPL_TEAM_ID=1\n")
-            self.assertEqual(store.get(), "rotated")

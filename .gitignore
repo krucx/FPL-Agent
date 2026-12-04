@@ -224,6 +224,3 @@ __marimo__/
 
 # Local agent settings
 .claude/settings.local.json
-
-# FPL spike: raw OIDC user JSON copied from the browser
-.fpl-oidc-user.json

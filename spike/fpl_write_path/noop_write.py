@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 
 from .picks import picks_payload
 from .read_team import BASE, get, team_id
-from .session import DotenvFallbackStore, KeychainStore, Session, redact
+from .session import KeychainStore, Session, redact
 
 EXPECTED = [1, 113, 449, 112, 40, 480, 15, 68, 411, 79, 166, 497, 124, 332, 388]  # elements by position
 CAPTAIN, VICE = 411, 79
@@ -28,7 +28,7 @@ def matches_expected(payload):
 def main():
     if os.environ.get("FPL_NOOP_WRITE_OK") != "yes":
         sys.exit("set FPL_NOOP_WRITE_OK=yes (owner approval)")
-    token = Session(DotenvFallbackStore(KeychainStore())).access_token()
+    token = Session(KeychainStore()).access_token()
     tid = team_id()
     before = get(f"/my-team/{tid}/", token)
     payload = picks_payload(before)

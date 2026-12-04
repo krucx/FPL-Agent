@@ -72,35 +72,3 @@ class Session:
 def redact(text):
     return re.sub(r'("(?:access_token|refresh_token|id_token)"\s*:\s*")[^"]*', r'\1<redacted>', text)
 
-
-class DotenvFallbackStore:
-    """One-time bootstrap: use FPL_OIDC_REFRESH_TOKEN from a .env file if present.
-
-    After a successful exchange the rotated token goes to the primary store (Keychain)
-    and the line is removed from the file. The value is never printed.
-    """
-
-    KEY = "FPL_OIDC_REFRESH_TOKEN"
-
-    def __init__(self, primary, path=".env"):
-        self.primary, self.path = primary, path
-
-    def _lines(self):
-        try:
-            with open(self.path) as f:
-                return f.read().splitlines()
-        except FileNotFoundError:
-            return []
-
-    def get(self):
-        for line in self._lines():
-            k, _, v = line.partition("=")
-            if k.strip() == self.KEY and v.strip():
-                return v.strip().strip("\"'").strip()
-        return self.primary.get()
-
-    def set(self, value):
-        self.primary.set(value)
-        kept = [l for l in self._lines() if l.partition("=")[0].strip() != self.KEY]
-        with open(self.path, "w") as f:
-            f.write("".join(l + "\n" for l in kept))

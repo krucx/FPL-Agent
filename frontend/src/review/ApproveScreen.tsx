@@ -83,7 +83,7 @@ export function ApproveScreen({
       <nav className="gw-steps" aria-label="Gameweek steps">
         <a href="/swipe">1 <span>Shortlist</span></a>
         <a href="/">2 <span>Plan</span></a>
-        <button type="button" aria-current="step">3 <span>Approve</span></button>
+        <button type="button" className="button-quiet" aria-current="step">3 <span>Approve</span></button>
       </nav>
       <h2>Approve the Plan</h2>
       <ul className="approve-summary">
@@ -146,7 +146,7 @@ export function ApproveScreen({
               <p>
                 Starting XI: {playerSummary(plan.xi)} → {playerSummary(check.replacement.xi)}
               </p>
-              <button type="button" onClick={() => onUpdatedPlan(check.replacement!)}>
+              <button type="button" className="button-secondary" onClick={() => onUpdatedPlan(check.replacement!)}>
                 Review updated Plan
               </button>
             </>
@@ -155,10 +155,10 @@ export function ApproveScreen({
       )}
       {error && <p role="alert">{error}</p>}
       <p className="muted">Approving records your decision only. Nothing is changed on FPL yet.</p>
-      <button type="button" onClick={onBack}>
+      <button type="button" className="button-secondary" onClick={onBack}>
         Back
       </button>{" "}
-      <button type="button" className="primary" disabled={check.state !== "valid"} onClick={confirm}>
+      <button type="button" className="button-primary" disabled={check.state !== "valid"} onClick={confirm}>
         Confirm approval
       </button>
     </section>

@@ -40,6 +40,9 @@ afterEach(() => vi.unstubAllGlobals());
 test("shows both teams with prices, flags, captain and one merged bench", async () => {
   const user = userEvent.setup();
   render(<ReviewPage />);
+  const backToShortlist = await screen.findByRole("link", { name: "Back to Shortlist" });
+  expect(backToShortlist.classList.contains("button-secondary")).toBe(true);
+  expect(screen.getByRole("button", { name: "Approve" }).classList.contains("button-primary")).toBe(true);
   const team = await screen.findByRole("region", { name: "Current team" });
   expect(within(team).getByText("Haaland")).toBeTruthy();
   expect(within(team).getAllByText(/£6\.0m/).length).toBeGreaterThan(0);

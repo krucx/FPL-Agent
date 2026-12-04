@@ -25,6 +25,9 @@ test("renders distinct semantic colors for In, Out, Captain and Vice-captain lab
   const colorClasses = [inLabel, outLabel, cardIn, cardOut, captainBadge, viceBadge].map((node) => [...node.classList].find((name) => name.startsWith("label-")));
   expect(colorClasses).toEqual(["label-in", "label-out", "label-in", "label-out", "label-captain", "label-vice"]);
   expect(new Set(colorClasses).size).toBe(4);
+  const legend = within(comparison).getByRole("list", { name: "Team change legend" });
+  expect(legend.querySelector(".legend-role-label.label-captain")?.textContent).toBe("C");
+  expect(legend.querySelector(".legend-role-label.label-vice")?.textContent).toBe("V");
   expect(within(comparison).queryByText("Captain / Vice")).toBeNull();
   expect(within(comparison).queryByText(/Captain changed|Vice-captain changed/)).toBeNull();
 });

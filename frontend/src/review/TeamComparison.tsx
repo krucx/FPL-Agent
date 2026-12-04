@@ -33,7 +33,11 @@ function BenchRow({ label, bench, other, players, changes }: { label: string; be
       } as SearchPlayer;
       const flag = availability(player);
       return <li key={player.id} className={changed ? "bench-slot changed" : "bench-slot"}>
-        <span className="bench-player"><Avatar player={indexed} size="small" /><span>{index + 1}. {player.name}</span></span><span>{player.club} · {money(player.price)} · {player.projected_points.toFixed(1)} pts</span>{flag && <span className="flag">{flag}</span>}{changes.get(player.id)?.filter((change) => change !== "From bench").map((change) => <span className="change-label" key={change}>{change}</span>)}{changed && <span className="change-label">Changed</span>}
+        <span className="bench-player"><Avatar player={indexed} size="small" /><span className="bench-player-name">{index + 1}. {indexed.web_name}</span></span>
+        <span>{player.club} · {money(player.price)} · {player.projected_points.toFixed(1)} pts</span>
+        {flag && <span className="flag">{flag}</span>}
+        {changes.get(player.id)?.filter((change) => change !== "From bench").map((change) => <span className="change-label" key={change}>{change}</span>)}
+        {changed && <span className="change-label">Changed</span>}
       </li>;
     })}</ul>
   </div>;
@@ -48,6 +52,8 @@ export function TeamComparison({ current, proposed, players = [] }: { current: C
       <li><span className="change-label label-out">Out</span> Leaving the squad</li>
       <li><span className="change-label label-in">In</span> Joining the squad</li>
       <li><span className="change-label">From bench</span> Promoted to the XI</li>
+      <li><abbr className="legend-role-label label-captain" title="Captain">C</abbr> Captain</li>
+      <li><abbr className="legend-role-label label-vice" title="Vice-captain">V</abbr> Vice-captain</li>
     </ul>
     <div className="team-pitches">
       <div className="comparison-side"><h3>Current</h3><Pitch label="Current team" xi={current.xi} bench={[]} captain={current.captain} vice={current.vice_captain} players={players} changes={changes} /></div>

@@ -35,6 +35,21 @@ def test_scheduled_serve_enables_scheduler_and_stays_on_localhost(tmp_path, monk
     }
 
 
+def test_scheduled_serve_can_use_frontend_review_url(tmp_path, monkeypatch):
+    seen = {}
+    monkeypatch.setenv("FPL_REVIEW_URL", "http://localhost:8080/")
+    monkeypatch.setattr(
+        serve,
+        "create_app",
+        lambda data_dir, schedule_enabled, review_url: seen.update(review_url=review_url),
+    )
+    monkeypatch.setattr(serve, "_run", lambda *_args: None)
+
+    assert cli.main(["--data-dir", str(tmp_path), "serve", "--scheduled"]) == 0
+
+    assert seen["review_url"] == "http://localhost:8080/"
+
+
 def test_changed_plan_requires_an_approval_after_the_recheck(tmp_path):
     (tmp_path / "approvals.jsonl").write_text(
         '{"gameweek":14,"plan_id":"old-plan","approved_at":"2026-12-04T12:00:00+00:00"}\n'

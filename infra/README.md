@@ -1,32 +1,85 @@
-# macOS scheduling service
+# Docker Compose runtime
 
-The launch agent starts the local review server and scheduler at login. The server binds only to
-`127.0.0.1:8000`; the scheduler reads public FPL data and never applies a Plan. An unapproved
-Plan has no effect at the Deadline.
+Docker Compose runs the backend with its scheduler, the static frontend, OpenTelemetry Collector,
+Prometheus, Grafana and the existing local Langfuse stack. The frontend is at
+`http://localhost:8080`, the backend health endpoint at `http://localhost:8002/api/health`,
+Prometheus at `http://localhost:9092`, Grafana at `http://localhost:3001`, and Langfuse at
+`http://localhost:3000`. Ports bind to loopback. These defaults leave the owner's existing
+local app on port 8000 alone.
 
-## Install by hand
+## First run
 
-1. From the checkout, run `cd backend && uv sync`.
-2. Install `terminal-notifier` so notification clicks open the review page:
-   `brew install terminal-notifier`.
-3. Copy `infra/launchd/com.krucx.fpl-agent.plist` to
-   `~/Library/LaunchAgents/com.krucx.fpl-agent.plist`.
-4. Edit the copy's `ProgramArguments`: replace the executable placeholder with the absolute path
-   to this checkout's `backend/.venv/bin/fpl-agent`, and replace `REPLACE_ME` with your macOS
-   account name in the data directory. Keep the data directory outside the checkout.
-5. Load it with `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.krucx.fpl-agent.plist`.
-   To stop it, run `launchctl bootout gui/$(id -u)/com.krucx.fpl-agent`.
+1. Install Docker Desktop and `terminal-notifier` (`brew install terminal-notifier`).
+2. Create an external data directory and a private refresh-token file:
 
-The service checks the FPL-published Deadline once a minute. If the Mac sleeps past a scheduled
-time, the first check after wake catches up any still-actionable Run. The −3h check only starts a
-new Run when a planned player's FPL status changed or a transfer target rose above its planned
-price. A changed Plan needs a new Approval; an unchanged Plan keeps its Approval. Notifications
-include the manual FPL transfers link in case the local service or notification click-through is
-unavailable. Logs go to `/tmp/fpl-agent.{out,err}.log`.
+   ```sh
+   mkdir -p "$HOME/Library/Application Support/FPL-Agent/data" "$HOME/.config/fpl-agent"
+   touch "$HOME/.config/fpl-agent/refresh-token"
+   chmod 700 "$HOME/.config/fpl-agent" "$HOME/Library/Application Support/FPL-Agent"
+   chmod 600 "$HOME/.config/fpl-agent/refresh-token"
+   ```
 
-The main Run starts 24 hours before the FPL Deadline by default. To change that lead time, create
-`~/Library/Application Support/FPL-Agent/scheduler.json` with, for example,
-`{"main_lead_hours": 18}`. Values from 1 to 168 hours are accepted.
+3. Copy `.env.example` to `.env`, set `FPL_DATA_DIR` and `FPL_CREDENTIAL_FILE` to those absolute
+   paths, and set `FPL_UID` and `FPL_GID` to the output of `id -u` and `id -g`. Keep `.env` out of
+   version control. Create Langfuse's local service credentials with `./infra/langfuse/init.sh`.
+4. Import the FPL refresh token into the external file from the FPL website DevTools clipboard:
 
-Tests exercise the scheduler with a simulated clock and fake workflow, notification and process
-callbacks. They do not install the launch agent or post OS notifications.
+   ```sh
+   FPL_CREDENTIAL_FILE="$HOME/.config/fpl-agent/refresh-token" backend/.venv/bin/fpl-login
+   ```
+
+   The login command validates and rotates the token. It stores only the refresh token in the
+   external file; it does not write it to this checkout.
+5. Run `make up` once. The first startup uses the clearly marked example Langfuse keys so the
+   whole stack can start; open `http://localhost:3000`, create a Langfuse project and API keys,
+   then update `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` and `LANGFUSE_AUTH_B64` in `.env`.
+   The latter is the base64 encoding of `public-key:secret-key` (`printf '%s' "$LANGFUSE_PUBLIC_KEY:$LANGFUSE_SECRET_KEY" | base64`).
+   Restart the backend and collector with `docker compose -f compose.yaml restart backend
+   otel-collector` to apply the real keys. `make up` then runs the complete stack in one command.
+6. Start the host notification consumer in a terminal:
+
+   ```sh
+   FPL_DATA_DIR="$HOME/Library/Application Support/FPL-Agent/data" python3 infra/notify-host.py
+   ```
+
+   Install `terminal-notifier` first. For automatic startup, copy
+   `infra/launchd/com.krucx.fpl-agent-notifications.plist` to
+   `~/Library/LaunchAgents/com.krucx.fpl-agent-notifications.plist`, replace its two path
+   placeholders, then run `launchctl bootstrap gui/$(id -u)
+   ~/Library/LaunchAgents/com.krucx.fpl-agent-notifications.plist`. Remove it with
+   `launchctl bootout gui/$(id -u)/com.krucx.fpl-agent-notifications` and delete the copied plist.
+   The helper polls the shared data directory and invokes macOS notifications; clicking one opens
+   the review URL. Foreground mode stops with Control-C.
+7. Stop the stack with `make down`. The app defaults to dry-run. The Settings confirmation
+   is required to enable real FPL writes. Do not run the old app and Compose backend on port
+   8000 at the same time; Compose publishes its backend at 8002 and frontend at 8080.
+
+## Operations
+
+- **Scheduler:** the backend container runs the existing scheduler. Its main Run and re-check
+  use the same FPL deadline timing as local mode.
+- **Metrics:** OTLP metrics go to the local collector, then Prometheus. Grafana provisions the
+  FPL Runs, FPL LLM Cost and FPL Agent Health dashboards from `infra/grafana/dashboards/`.
+  Cost is estimated only when per-million input/output rates are configured; zero is the default.
+  Metrics use only finite stage/provider/status/kind/result dimensions and numeric values.
+- **Traces:** the collector forwards traces to the Langfuse project. Prompts, model responses,
+  credentials and player data must not be attached to telemetry.
+- **Upgrade:** `git pull` the intended release/branch, then `make up` to rebuild the local images.
+  The `/data` bind mount survives container replacement.
+- **Backup:** stop the app with `make down`, then archive the `FPL_DATA_DIR` directory. It
+  contains SQLite state, snapshots, approvals and the image cache. Langfuse has its own named
+  database/object-store volumes; back them up with Docker volume backup procedures separately.
+- **Troubleshooting:** `docker compose -f compose.yaml ps`, `docker compose -f compose.yaml logs
+  backend`, and `docker compose -f compose.yaml config` are useful checks. Confirm that the
+  external token file is readable/writable by the container UID, `LANGFUSE_AUTH_B64` matches
+  the two project keys, and the host helper is polling the same `FPL_DATA_DIR`.
+
+## Local launchd mode
+
+The existing `infra/launchd/com.krucx.fpl-agent.plist` remains available for native local mode.
+It keeps Keychain credentials and direct `terminal-notifier` notifications. Install it by copying
+`infra/launchd/com.krucx.fpl-agent.plist` to `~/Library/LaunchAgents/`, updating its checkout and
+data paths, then running `launchctl bootstrap gui/$(id -u)
+~/Library/LaunchAgents/com.krucx.fpl-agent.plist`. Remove it with
+`launchctl bootout gui/$(id -u)/com.krucx.fpl-agent` and delete the copied plist. The native mode
+is an alternative; Compose does not replace or stop a running local service.

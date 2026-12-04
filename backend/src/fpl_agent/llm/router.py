@@ -19,6 +19,7 @@ import jsonschema
 from opentelemetry.trace import Tracer
 
 from fpl_agent.llm.backends import Backend, BackendError, UsageLimitError, redact
+from fpl_agent.telemetry import record_llm_metrics
 
 MAX_GROUNDING_ATTEMPTS = 2
 
@@ -194,6 +195,12 @@ class Router:
                         if value is not None:
                             span.set_attribute(f"llm.{key}", value)
                 self._record(rec)
+                record_llm_metrics(
+                    provider=choice.provider,
+                    outcome=outcome,
+                    input_tokens=rec.input_tokens,
+                    output_tokens=rec.output_tokens,
+                )
                 if outcome == "ok":
                     return rec, RouterResult(text, data, choice.provider, choice.model)
                 if outcome == "invalid_output":

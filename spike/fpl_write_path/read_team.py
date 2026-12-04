@@ -1,11 +1,23 @@
-"""Read-only: sign in and print a summary of the owner's current team. Usage: python3 -m spike.fpl_write_path.read_team <team_id>"""
+"""Read-only: sign in and print a summary of the owner's current team. Team ID comes from FPL_TEAM_ID (env or .env). Usage: python3 -m spike.fpl_write_path.read_team"""
 import json
-import sys
+import os
 import urllib.request
 
 from .session import KeychainStore, Session
 
 BASE = "https://fantasy.premierleague.com/api"
+
+
+def team_id():
+    """FPL_TEAM_ID from the environment, falling back to a simple .env file in the cwd."""
+    if os.environ.get("FPL_TEAM_ID"):
+        return os.environ["FPL_TEAM_ID"]
+    with open(".env") as f:
+        for line in f:
+            k, _, v = line.strip().partition("=")
+            if k == "FPL_TEAM_ID":
+                return v
+    raise SystemExit("FPL_TEAM_ID not set")
 
 
 def get(path, token):
@@ -28,4 +40,4 @@ def summarise(team):
 
 if __name__ == "__main__":
     token = Session(KeychainStore()).access_token()
-    print(json.dumps(summarise(get(f"/my-team/{sys.argv[1]}/", token)), indent=1))
+    print(json.dumps(summarise(get(f"/my-team/{team_id()}/", token)), indent=1))

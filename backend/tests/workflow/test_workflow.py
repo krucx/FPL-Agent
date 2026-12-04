@@ -6,12 +6,13 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 from wf_support import GOOD_EXPLANATION, NO_OPINION, league_snapshot, reply, router_factory
 
-from fpl_agent.fpl_client import FplApiError
+from fpl_agent.fpl_client import FplApiError, FplClient
 from fpl_agent.llm.backends import BackendError
-from fpl_agent.snapshot import Snapshot, SnapshotStore
+from fpl_agent.snapshot import Snapshot, SnapshotStore, build_snapshot
 from fpl_agent.workflow import (
     AgentStore,
     ConvictionBet,
@@ -58,6 +59,44 @@ def test_runs_from_fetch_to_an_explained_plan(tmp_path: Path) -> None:
     assert store.get_run(run.run_id) == run
     # the run's Snapshot is kept for audit
     assert SnapshotStore(tmp_path).gameweeks() == [14]
+
+
+def test_successful_run_fetches_recorded_http_responses_and_finishes_without_fallback(
+    tmp_path: Path,
+) -> None:
+    """Exercise fetch through explain using only the recorded-shape HTTP fixture payloads."""
+    from plan_helpers import TAKEN
+
+    recorded = league_snapshot()
+    payloads = {
+        "/bootstrap-static/": recorded.responses["/bootstrap-static/"].body,
+        "/fixtures/": recorded.responses["/fixtures/"].body,
+    }
+    requested: list[str] = []
+
+    def respond(request):
+        requested.append(request.url.path)
+        return httpx.Response(200, json=payloads[request.url.path])
+
+    client = FplClient(
+        base_url="https://fixture.invalid",
+        transport=httpx.MockTransport(respond),
+        min_interval_s=0,
+        wall_clock=lambda: TAKEN,
+    )
+    workflow = make_workflow(
+        tmp_path,
+        [reply(NO_OPINION), reply(GOOD_EXPLANATION)],
+        fetch_snapshot=lambda: build_snapshot(client),
+    )
+
+    run = workflow.run()
+
+    assert requested == ["/bootstrap-static/", "/fixtures/"]
+    assert run.status == "done" and run.failure is None
+    assert run.plan is not None and run.explanation is not None
+    assert run.explanation["source"] == "llm"
+    assert run.notices == []
 
 
 def test_run_persists_trace_link_and_emits_run_node_and_solver_spans(tmp_path: Path) -> None:

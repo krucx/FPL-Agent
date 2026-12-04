@@ -57,6 +57,23 @@ def test_plan_is_a_valid_squad_xi_and_bench():
     assert p.gameweek == GW and p.horizon == 5
 
 
+def test_sample_team_is_valid_against_the_recorded_snapshot_rules():
+    """The team shared by workflow, review, and browser fixtures fits its recorded GW rules."""
+    from collections import Counter
+
+    from plan_helpers import OWNED_IDS
+
+    snap = snapshot(owned_players(universe()))
+    by_id = {p["id"]: p for p in snap.bootstrap["elements"]}
+    squad = [by_id[player_id] for player_id in OWNED_IDS]
+    settings = snap.bootstrap["game_settings"]
+    positions = Counter(p["element_type"] for p in squad)
+    assert len(squad) == settings["squad_squadsize"] == 15
+    assert positions == {1: 2, 2: 5, 3: 5, 4: 3}
+    assert max(Counter(p["team"] for p in squad).values()) <= settings["squad_team_limit"]
+    assert sum(p["now_cost"] for p in squad) <= settings["squad_total_spend"]
+
+
 def test_no_transfer_banks_the_free_transfer():
     p, _ = plan()
     assert p.transfers == () and p.hits == 0 and p.hit_cost == 0

@@ -66,6 +66,8 @@ def create_app(
     plan_applier: PlanApplier | None = None,
     account_reader: FplAccountReader | None = None,
     fetch_snapshot: SnapshotSource | None = None,
+    router_factory: Any | None = None,
+    review_swipes: bool = True,
     notify: Any | None = None,
     review_url: str = REVIEW_URL,
 ) -> FastAPI:
@@ -95,7 +97,9 @@ def create_app(
         Path(data_dir),
         fetch_snapshot=snapshot_source,
         fetch_team=fetch_current_team,
+        router_factory=router_factory,
         tracer=provider.get_tracer("fpl_agent"),
+        review_swipes=review_swipes,
     )
     # the review's Plan follows the owner's Preferences, as the latest Run interpreted them
     static = list(fallbacks or [])

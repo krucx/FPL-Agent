@@ -9,6 +9,7 @@ let routes: Record<string, Handler>;
 let calls: { path: string; body: unknown }[];
 
 beforeEach(() => {
+  window.localStorage?.removeItem("fpl-section:edit-proposed-plan");
   calls = [];
   routes = {
     "GET /api/review": () => ({ json: review }),

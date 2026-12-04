@@ -37,6 +37,7 @@ def test_eval_replay_uses_router_model_prompt_and_default_cap():
             assert model == "model-b"
             if schema and schema.get("type") == "number":
                 assert "The captain returned eight points" in prompt
+                assert '"gameweek": 4' in prompt
                 return BackendResult("0.8")
             return BackendResult(json.dumps({"ok": True}))
 
@@ -63,6 +64,8 @@ def test_eval_replay_uses_router_model_prompt_and_default_cap():
             ungrounded_claims=0,
             preference_adherence=1.0,
             explanation="The captain returned eight points.",
+            preferences={"strategy": "captain returns"},
+            snapshot_context='{"gameweek": 4}',
         )
 
     result = run_evaluation(
@@ -76,7 +79,7 @@ def test_eval_replay_uses_router_model_prompt_and_default_cap():
 
     assert result.call_cap == 40
     assert result.llm_calls == 2
-    assert result.prompt_name == "recommendation"
+    assert result.prompt_name == "explain"
     assert result.score.realised_points == 10
     assert result.score.judge_explanation_score == 0.8
 
@@ -312,14 +315,14 @@ def test_history_replay_runs_recommendation_workflow_with_fake_router_and_select
     engine = WorkflowReplayEngine(preferences=Preferences())
     result = run_evaluation(
         history,
-        prompt_version="explain-test-v7",
+        prompt_version="explain-v1",
         model="fake-model",
         replay=engine,
         router_factory=router_factory,
     )
 
     assert result.llm_calls == 1
-    assert result.prompt_version == "explain-test-v7"
+    assert result.prompt_version == "explain-v1"
     assert result.score.replay_label == "approximate availability"
     assert result.score.realised_points > 0
     assert result.preferences == Preferences().model_dump(mode="json")

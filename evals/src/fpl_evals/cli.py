@@ -36,7 +36,7 @@ def main(
     ci.add_argument("--output", type=Path, help="write JSON and a sibling .txt summary")
     replay = commands.add_parser("replay", help="evaluate a completed current-season Gameweek")
     replay.add_argument("--gameweek", type=int, required=True)
-    replay.add_argument("--prompt-name", default="explain_plan")
+    replay.add_argument("--prompt-name")
     replay.add_argument("--prompt-version", required=True)
     replay.add_argument("--model", required=True)
     replay.add_argument("--call-cap", type=int, default=DEFAULT_CALL_CAP)

@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import asdict, dataclass, field
-from importlib.resources import files
 from inspect import signature
 from typing import Any, Protocol
 
+from fpl_agent.llm.prompts import load_prompt, prompt_identity
 from fpl_agent.llm.router import LlmUnavailable, Router
 
 from fpl_evals.scoring import ReplayScore, score_replay
@@ -40,6 +41,7 @@ class ReplayObservation:
     owner_override_points: int | None = None
     judge_explanation_score: float | None = None
     preferences: dict[str, Any] = field(default_factory=dict)
+    snapshot_context: str = ""
 
 
 @dataclass(frozen=True)
@@ -80,7 +82,7 @@ def run_evaluation(
     replay: ReplayEngine,
     router_factory: RouterFactory,
     call_cap: int = DEFAULT_CALL_CAP,
-    prompt_name: str = "recommendation",
+    prompt_name: str | None = None,
     judge: bool = False,
     judge_model: str | None = None,
 ) -> EvaluationResult:
@@ -112,13 +114,20 @@ def run_evaluation(
         and "eval_judge" in router.config.nodes
     ):
         try:
+            name, version = prompt_identity("eval-judge", "v1")
+            judge_prompt = load_prompt(name, version)
+            user_prompt, system_prompt = judge_prompt.render(
+                {
+                    "explanation": observation.explanation,
+                    "snapshot": observation.snapshot_context,
+                    "owner_strategy": json.dumps(observation.preferences, sort_keys=True),
+                }
+            )
             judged = router.call(
                 "eval_judge",
-                files("fpl_evals").joinpath("prompts/judge-v1.md").read_text()
-                + "\n\nExplanation:\n"
-                + observation.explanation,
-                prompt_version="judge-v1",
-                system="Use the versioned rubric. Do not add or infer FPL facts.",
+                user_prompt,
+                prompt_version=f"{name}-{version}",
+                system=system_prompt,
                 schema={"type": "number", "minimum": 0, "maximum": 1},
             )
             judge_score = float(judged.data)
@@ -133,7 +142,15 @@ def run_evaluation(
         for record in router.records
     ):
         raise ValueError("an eval call used a model other than the selected generator/judge model")
-    if any(record.prompt_version not in {prompt_version, "judge-v1"} for record in router.records):
+    judge_name, judge_version = prompt_identity("eval-judge", "v1")
+    allowed_prompt_versions = {prompt_version, f"{judge_name}-{judge_version}"}
+    for name in ("explain", "interpret", "shortlist-reasons", "retrospective"):
+        try:
+            prompt_identity(name)
+        except ValueError:
+            continue
+        allowed_prompt_versions.add(f"{name}-v1")
+    if any(record.prompt_version not in allowed_prompt_versions for record in router.records):
         raise ValueError("an eval call used a prompt version other than the selected version")
     score = score_replay(
         plan=observation.plan,
@@ -151,6 +168,15 @@ def run_evaluation(
         ),
         judge_explanation_score=judge_score,
     )
+    if prompt_name is None:
+        prompt_name = next(
+            (
+                name
+                for name in ("explain", "interpret", "shortlist-reasons", "retrospective")
+                if prompt_version.startswith(f"{name}-")
+            ),
+            "recommendation",
+        )
     return EvaluationResult(
         history.gameweek,
         history.season_start_year,

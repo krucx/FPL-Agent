@@ -79,11 +79,14 @@ def test_llm_call_is_inside_its_trace_span(fake: Callable[..., FakeBackend]) -> 
     config = RouterConfig({"explain": NodeConfig((ProviderChoice("fake", "model"),))}, call_cap=1)
     router = Router({"fake": backend}, config, tracer=provider.get_tracer("test"))
 
-    router.call("explain", "private prompt", prompt_version="explain-v1")
+    router.call("explain", "private prompt", prompt_version="explain-v1", prompt_name="explain")
 
     assert backend.called_in_span is True
+    assert router.records[0].prompt_name == "explain"
     span = exporter.get_finished_spans()[0]
     assert span.name == "llm.call"
+    assert span.attributes["llm.prompt_name"] == "explain"
+    assert span.attributes["llm.prompt_version"] == "explain-v1"
     assert "private prompt" not in repr(span.attributes)
     provider.shutdown()
 

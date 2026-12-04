@@ -51,6 +51,8 @@ def test_review_shows_chip_windows_advice_and_the_recommended_chip_on_the_plan(b
     assert [s["name"] for s in chips["slots"]] == ["bboost"]
     assert chips["slots"][0]["status"] == "available"
     assert chips["recommended"]["name"] == "bboost"
+    assert chips["verdict"]["action"] == "play now"
+    assert any(entry["name"] == "bboost" for entry in chips["schedule"])
     assert body["plan"]["chip"] == "bboost"
 
 

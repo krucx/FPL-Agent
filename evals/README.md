@@ -73,5 +73,34 @@ guessing a model price.
 The replay reads/writes its response cache under `data/eval-cache`, excludes target-GW outcomes
 from the reconstructed pre-deadline projections, and runs in dry-run mode. A call cap applies
 to the session. The current command prints the result JSON; redirect it to a file to retain a
-machine-readable record. Compare per-GW points deltas and effects before interpreting an
-overall average; a positive mean with a wide spread can hide inconsistent performance.
+machine-readable record. Use `--prompt-name` when a selected version does not make the prompt
+name clear. Compare per-GW points deltas and effects before interpreting an overall average; a
+positive mean with a wide spread can hide inconsistent performance. Use `--data-dir` before or
+after `replay` to select the agent data directory.
+
+## Prompt files
+
+Production prompts live in `backend/src/fpl_agent/prompt_files/<name>/v<number>.toml`: one folder
+per prompt and one immutable file per version. Each TOML file declares its prompt `name`, `version`,
+`model_parameters`, placeholder names, user `template`, and `system_template`. The loader validates
+declared placeholders when a file is loaded and reports missing render values and unknown selections
+as errors. The grounding retry template is stored in the same file. Keep prompt templates free of
+credentials and secrets.
+
+The current inventory includes `interpret` (preference interpretation), `explain` (Plan
+explanation), `shortlist-reasons` (Shortlist cards), `retrospective` (Retrospective narrative), and
+`eval-judge` (local eval rubric). Each prompt is versioned independently; the production workflow
+defaults to the latest production version, and `RecommendationWorkflow` accepts a `prompt_versions`
+mapping keyed by prompt name. The eval runner resolves `eval-judge/v1` through the same
+`load_prompt` and `prompt_identity` APIs, and records it as `eval-judge-v1` in the router call.
+
+```python
+from fpl_agent.llm.prompts import load_prompt, prompt_identity
+
+name, version = prompt_identity("explain", "v1")
+prompt = load_prompt(name, version)
+rendered_user, rendered_system = prompt.render({"facts": "grounded Plan facts"})
+```
+
+Use a new `v<number>.toml` file for every prompt revision. Do not edit a released version; select
+versions by prompt name and version so evals can compare them without code changes.

@@ -12,7 +12,9 @@ from fpl_agent.applier import (
     FplAccountReader,
     InvalidGrant,
     PlanApplier,
+    SecretFileTokenStore,
     SignedInTeam,
+    default_token_store,
     import_clipboard_token,
     oidc_credentials_from_clipboard,
     run_fpl_login,
@@ -31,6 +33,27 @@ class MemoryTokenStore:
 
     def set(self, token: str) -> None:
         self.token = token
+
+
+def test_secret_file_token_store_reads_and_rotates_without_logging(tmp_path, capsys):
+    path = tmp_path / "fpl-token"
+    store = SecretFileTokenStore(path)
+    store.set("rotated-private-token")
+    assert store.get() == "rotated-private-token"
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert "rotated-private-token" not in capsys.readouterr().out
+
+
+def test_token_store_uses_external_file_only_when_configured(tmp_path, monkeypatch):
+    token_file = tmp_path / "external" / "fpl-token"
+    token_file.parent.mkdir()
+    monkeypatch.setenv("FPL_CREDENTIAL_FILE", str(token_file))
+
+    store = default_token_store()
+    store.set("fpl-refresh-token")
+
+    assert isinstance(store, SecretFileTokenStore)
+    assert token_file.read_text() == "fpl-refresh-token"
 
 
 def test_fpl_login_waits_for_enter_retries_invalid_clipboard_and_succeeds(monkeypatch, capsys):

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from fpl_agent.notifications import MacOSNotifier
+import json
+
+from fpl_agent.notifications import FileQueueNotifier, MacOSNotifier
 from fpl_agent.schedule import MANUAL_FALLBACK, REVIEW_URL
 
 
@@ -28,3 +30,22 @@ def test_notification_uses_native_clickthrough_and_includes_manual_fallback():
     assert "Manual fallback: " + MANUAL_FALLBACK["text"] in message
     assert MANUAL_FALLBACK["url"] in message
     assert "-sound" in args and options["check"] is True
+
+
+def test_container_notification_is_queued_for_host_helper_without_logging(tmp_path, capsys):
+    notifier = FileQueueNotifier(tmp_path / "notifications")
+    message = {
+        "title": "Plan ready",
+        "body": "Review your Plan.",
+        "url": REVIEW_URL,
+        "urgent": False,
+        "manual_fallback": MANUAL_FALLBACK,
+    }
+
+    notifier(message)
+
+    files = list((tmp_path / "notifications").glob("*.json"))
+    assert len(files) == 1
+    assert json.loads(files[0].read_text()) == message
+    assert files[0].stat().st_mode & 0o777 == 0o600
+    assert "Plan ready" not in capsys.readouterr().out

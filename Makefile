@@ -1,5 +1,5 @@
 # One command runs everything: `make check`
-.PHONY: check test lint install backend frontend evals infra fpl-login
+.PHONY: check test lint install backend frontend evals infra fpl-login up down
 
 check: lint test
 
@@ -30,3 +30,9 @@ health:
 
 fpl-login:
 	cd backend && uv run fpl-login
+
+up:
+	docker compose -f compose.yaml up --build -d
+
+down:
+	docker compose -f compose.yaml down

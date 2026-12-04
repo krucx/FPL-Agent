@@ -3,6 +3,7 @@ import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
 import * as Dialog from "@radix-ui/react-dialog";
 import { api } from "../api";
 import { LoadError } from "../ui/LoadError";
+import { useThemeSetting, type Theme } from "../theme";
 import { Avatar, PlayerSearch } from "../players/PlayerSearch";
 import type { Player } from "../players/search";
 import type { BetKind, Options, Preferences, Preset } from "./types";
@@ -107,6 +108,7 @@ export function PreferencesPage() {
 }
 
 function AgentSettingsSection({ active }: { active: string }) {
+  const { theme, setTheme } = useThemeSetting();
   const [settings, setSettings] = useState<AgentSettings | null>(null);
   const [error, setError] = useState("");
   const [confirmDryRun, setConfirmDryRun] = useState(false);
@@ -114,14 +116,15 @@ function AgentSettingsSection({ active }: { active: string }) {
   const [undo, setUndo] = useState<AgentSettings | null>(null);
   const [callCapDraft, setCallCapDraft] = useState("12");
   const [retryCapDraft, setRetryCapDraft] = useState("3");
-  const load = () => { setError(""); void api<AgentSettings>("/settings").then((value) => { setSettings(value); setCallCapDraft(String(value.call_cap)); setRetryCapDraft(String(value.retry_cap)); document.documentElement.dataset.theme = value.theme; globalThis.localStorage?.setItem("fpl-theme", value.theme); window.dispatchEvent(new Event("fpl-theme-change")); }).catch((e: Error) => setError(e.message)); };
+  const load = () => { setError(""); void api<AgentSettings>("/settings").then((value) => { setSettings(value); setCallCapDraft(String(value.call_cap)); setRetryCapDraft(String(value.retry_cap)); }).catch((e: Error) => setError(e.message)); };
   useEffect(() => { load(); }, []);
   const save = async (patch: Partial<AgentSettings>) => {
     if (!settings) return;
     const previous = settings;
     const next = { ...settings, ...patch };
     setSettings(next); setError(""); setUndo(previous);
-    if (patch.theme) { document.documentElement.dataset.theme = patch.theme; globalThis.localStorage?.setItem("fpl-theme", patch.theme); window.dispatchEvent(new Event("fpl-theme-change")); }
+    if (patch.theme && Object.keys(patch).length === 1) { setTheme(patch.theme); return; }
+    if (patch.theme && patch.theme !== settings.theme) setTheme(patch.theme);
     try {
       const saved = await api<AgentSettings>("/settings", { method: "PUT", body: next });
       setSettings(saved); setCallCapDraft(String(saved.call_cap)); setRetryCapDraft(String(saved.retry_cap));
@@ -144,7 +147,7 @@ function AgentSettingsSection({ active }: { active: string }) {
       {switchField("Apply Lessons", settings.lessons_enabled, (v) => void save({ lessons_enabled: v }))}<p className="hint">This controls the same Lessons used in History. Changes apply from the next Run.</p>
     </>}
     {active === "appearance" && <>
-      <label className="agent-setting-field">Theme <select aria-label="Theme preference" value={settings.theme} onChange={(e) => void save({ theme: e.target.value as AgentSettings["theme"] })}><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
+      <label className="agent-setting-field">Theme <select aria-label="Theme preference" value={theme} onChange={(e) => void save({ theme: e.target.value as Theme })}><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
       {switchField("Dry-run mode", settings.dry_run, (v) => v ? void save({ dry_run: true }) : setConfirmDryRun(true))}<p className="hint">When dry-run is on, no FPL changes are sent.</p>
       <div className="agent-status"><strong>FPL connection</strong><span>{settings.fpl_signed_in ? "Signed in" : "Not signed in"}</span><span>Last successful fetch: {settings.last_successful_fetch ? new Date(settings.last_successful_fetch).toLocaleString() : "Not available"}</span></div>
       <div className="agent-status"><strong>Transfers write verified</strong><span>{settings.transfers_write_verified ? "Verified" : "Not verified"}</span><span className="hint">Read-only record of an owner-approved transfer read back identically.</span></div>

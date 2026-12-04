@@ -304,7 +304,7 @@ test("touch pickup then touch target uses the same manual edit action", async ({
   await touchPage.route("**/api/review", (route) => route.fulfill({ json: screenshotReview }));
   let editBody: unknown;
   await touchPage.route("**/api/plans/plan1/edit", async (route) => { editBody = route.request().postDataJSON(); await route.fulfill({ json: { ...screenshotReview.plan, edited_by_owner: true } }); });
-  await touchPage.goto("http://127.0.0.1:8765/");
+  await touchPage.goto(`http://127.0.0.1:${process.env.FPL_E2E_PORT ?? "8765"}/`);
   const proposed = touchPage.getByRole("region", { name: "Proposed team" });
   await proposed.locator('[data-testid="player-107"]').tap();
   await proposed.locator('[data-testid="player-113"]').tap();

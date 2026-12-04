@@ -39,5 +39,5 @@ export const review: Review = {
     warnings: ["Doubtful: Palmer (75% chance of playing)"],
   },
   chips: noChips,
-  swap_candidates: [p(20, "Salah", "MID", { price: 130 }), p(21, "Isak", "FWD", { price: 90 })],
+  swap_candidates: [p(20, "Salah", "MID", { price: 100 }), p(21, "Isak", "FWD", { price: 90 })],
 };

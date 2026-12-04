@@ -54,6 +54,31 @@ def test_review_shows_current_team_on_a_pitch(client):
     assert body["transfers_write_verified"] is False
 
 
+def test_image_assets_are_fetched_once_then_served_from_the_local_cache(tmp_path, monkeypatch):
+    class ImageResponse:
+        content = b"fixture-image"
+        headers = {"content-type": "image/png"}
+
+        @staticmethod
+        def raise_for_status():
+            return None
+
+    requested = []
+
+    def fetch(url, **_kwargs):
+        requested.append(url)
+        return ImageResponse()
+
+    monkeypatch.setattr("fpl_agent.api.app.httpx.get", fetch)
+    client = TestClient(create_app(tmp_path), base_url="http://localhost")
+    first = client.get("/assets/players/123.png")
+    second = client.get("/assets/players/123.png")
+
+    assert first.content == second.content == b"fixture-image"
+    assert len(requested) == 1
+    assert requested[0].startswith("https://resources.premierleague.com/")
+
+
 def test_availability_flags_come_from_fpl_status(tmp_path):
     players = owned_players(universe())
     for p in players:
@@ -89,6 +114,21 @@ def test_plan_diff_has_transfers_prices_bank_hit_and_comparison(client):
     assert len(plan["xi"]) == 11 and len(plan["bench"]) == 4
     assert plan["projected_points"] > plan["keep_points"]
     assert plan["id"]
+
+
+def test_edit_can_choose_a_different_starting_xi_vice_captain(client):
+    opened = open_review(client)
+    plan = opened["plan"]
+    vice = next(
+        p["id"]
+        for p in plan["xi"]
+        if p["id"] not in {plan["captain"]["id"], plan["vice_captain"]["id"]}
+    )
+
+    response = client.post(f"/api/plans/{plan['id']}/edit", json={"vice_captain": vice})
+
+    assert response.status_code == 200
+    assert response.json()["vice_captain"]["id"] == vice
 
 
 def test_check_is_valid_when_nothing_changed(client):

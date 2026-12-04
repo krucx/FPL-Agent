@@ -6,10 +6,14 @@ import { FixtureGrid } from "./FixtureGrid";
 import { CurrentTeamView } from "./Pitch";
 import { PlanDiff, type EditBody } from "./PlanDiff";
 import type { Plan, Review } from "./types";
+import type { Player as SearchPlayer } from "../players/search";
+import type { PlayersIndex } from "../preferences/types";
 import "./review.css";
 
 export function ReviewPage() {
   const [review, setReview] = useState<Review | null>(null);
+  const [players, setPlayers] = useState<SearchPlayer[]>([]);
+  const [playersSnapshotTime, setPlayersSnapshotTime] = useState<string | null>(null);
   const [plan, setPlan] = useState<Plan | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -23,6 +27,7 @@ export function ReviewPage() {
         setPlan(r.plan);
       })
       .catch((e: Error) => setError(e.message));
+    api<PlayersIndex>("/players").then((index) => { setPlayers(index.players); setPlayersSnapshotTime(index.snapshot_time); }).catch(() => setPlayers([]));
   }, []);
   useEffect(load, [load]);
 
@@ -72,12 +77,13 @@ export function ReviewPage() {
     <div className="review">
       <h1>Gameweek {review.gameweek} review</h1>
       {review.deadline && <p className="muted">Deadline {new Date(review.deadline).toLocaleString()}</p>}
+      {playersSnapshotTime && <p className="muted">Prices as of {new Date(playersSnapshotTime).toLocaleString()}</p>}
       {error && <p role="alert">{error}</p>}
       <h2>Your current team</h2>
-      <CurrentTeamView team={review.current_team} />
+      <CurrentTeamView team={review.current_team} players={players} />
       <h2>Fixtures</h2>
       <FixtureGrid grid={review.fixture_grid} />
-      <PlanDiff plan={plan} candidates={review.swap_candidates} busy={busy} onEdit={edit} />
+      <PlanDiff plan={plan} players={players} busy={busy} onEdit={edit} />
       <ChipPanel chips={review.chips} />
       <p>
         <button type="button" className="primary" onClick={() => setApproving(true)}>

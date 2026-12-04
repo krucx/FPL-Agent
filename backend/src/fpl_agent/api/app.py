@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
 import time
 from collections.abc import AsyncIterator, Mapping
@@ -12,6 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import httpx
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException
@@ -151,6 +153,40 @@ def create_app(
     app.state.workflow.resume_unfinished()  # a Run cut off by a restart carries on
     app.state.workflow.continue_overdue_swipes(datetime.now(UTC))
     app.include_router(workflow_router, prefix="/api")
+    image_cache = Path(data_dir) / "images"
+    image_locks: dict[Path, threading.Lock] = {}
+    image_locks_guard = threading.Lock()
+
+    @app.get("/assets/{kind}/{image_code}.png")
+    def cached_image(kind: str, image_code: str) -> Response:
+        if kind not in {"players", "clubs"} or not re.fullmatch(r"[A-Za-z0-9]+", image_code):
+            raise HTTPException(404, "image not found")
+        cache_file = image_cache / kind / f"{image_code}.png"
+        with image_locks_guard:
+            lock = image_locks.setdefault(cache_file, threading.Lock())
+        with lock:
+            if not cache_file.exists():
+                if not image_code.isdigit():
+                    raise HTTPException(404, "image not found")
+                if kind == "players":
+                    url = f"https://resources.premierleague.com/premierleague/photos/players/110x140/p{image_code}.png"
+                else:
+                    url = f"https://resources.premierleague.com/premierleague/badges/70/t{image_code}.png"
+                try:
+                    response = httpx.get(url, timeout=8, follow_redirects=True)
+                    response.raise_for_status()
+                except httpx.HTTPError as error:
+                    raise HTTPException(404, "image unavailable") from error
+                if not response.headers.get("content-type", "").startswith("image/"):
+                    raise HTTPException(404, "image unavailable")
+                cache_file.parent.mkdir(parents=True, exist_ok=True)
+                cache_file.write_bytes(response.content)
+            return Response(
+                cache_file.read_bytes(),
+                media_type="image/png",
+                headers={"Cache-Control": "public, max-age=604800"},
+            )
+
     if schedule_enabled:
         assert snapshot_source is not None
         scheduler = Scheduler(

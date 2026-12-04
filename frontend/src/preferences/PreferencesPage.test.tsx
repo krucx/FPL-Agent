@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, within } from "@testing-library/rea
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { PreferencesPage } from "./PreferencesPage";
 import type { Preferences, Run } from "./types";
+import type { Player } from "../players/search";
 
 const EMPTY: Preferences = {
   strategy: "",
@@ -29,6 +30,10 @@ const OPTIONS = {
     { id: 9, name: "Isak", team: "NEW", position: 4 },
   ],
 };
+const PLAYERS: Player[] = [
+  { id: 7, web_name: "Saka", full_name: "Bukayo Saka", club_name: "Arsenal", club_code: "ARS", position: "Midfielder", price: 10, availability: "Available", photo_url: null, badge_url: null },
+  { id: 9, web_name: "Isak", full_name: "Alexander Isak", club_name: "Newcastle United", club_code: "NEW", position: "Forward", price: 8, availability: "Available", photo_url: null, badge_url: null },
+];
 
 type Handler = (init: RequestInit | undefined) => { status?: number; body: unknown };
 let routes: Record<string, Handler>;
@@ -46,6 +51,7 @@ beforeEach(() => {
   routes = {
     "GET /api/preferences": () => ({ body: { preferences: EMPTY, presets: PRESETS } }),
     "GET /api/preferences/options": () => ({ body: OPTIONS }),
+    "GET /api/players": () => ({ body: { gameweek: 14, snapshot_time: "2026-12-04T12:00:00Z", players: PLAYERS } }),
     "GET /api/runs/latest": () => ({ status: 404, body: { detail: "no Run yet" } }),
   };
   vi.stubGlobal(
@@ -76,7 +82,8 @@ test("edits and saves strategy, presets, a Conviction bet, formation and Hit pol
   fireEvent.change(strategy, { target: { value: "No hits unless a double Gameweek" } });
   fireEvent.click(screen.getByLabelText(/Play it safe/));
 
-  fireEvent.change(screen.getByLabelText("Player"), { target: { value: "Isak (NEW)" } });
+  fireEvent.change(screen.getByLabelText("Player"), { target: { value: "Isak" } });
+  fireEvent.click(await screen.findByRole("option", { name: /Isak/ }));
   fireEvent.change(screen.getByLabelText("Bet"), { target: { value: "ban" } });
   fireEvent.change(screen.getByLabelText("Until Gameweek"), { target: { value: "16" } });
   fireEvent.click(screen.getByRole("button", { name: "Add bet" }));

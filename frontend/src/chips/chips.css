@@ -1,6 +1,5 @@
 .chips { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
-.chips li { border: 1px solid #ccd; border-radius: 8px; padding: 6px 10px; }
-.chips li[data-status="used"], .chips li[data-status="expired"], .chips li[data-status="upcoming"] { opacity: 0.7; }
+.chips li { border: 1px solid var(--border); border-radius: 8px; padding: 6px 10px; }
 .chip-name { font-weight: 600; }
-.chip-recommended { border-left: 4px solid #166534; padding-left: 12px; }
-.chip-confirm { border: 1px solid #d97706; border-radius: 8px; padding: 8px 12px; margin: 12px 0; }
+.chip-recommended { border-left: 4px solid var(--success); padding-left: 12px; }
+.chip-confirm { border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; margin: 12px 0; background: var(--accent); }

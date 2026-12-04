@@ -39,17 +39,15 @@ export interface Position {
   max_play: number;
 }
 
-export interface PlayerOption {
-  id: number;
-  name: string;
-  team: string;
-  position: number;
-}
-
 export interface Options {
   gameweek: number | null;
   positions: Position[];
-  players: PlayerOption[];
+}
+
+export interface PlayersIndex {
+  gameweek: number | null;
+  snapshot_time: string | null;
+  players: import("../players/search").Player[];
 }
 
 export interface SolverRules {

@@ -135,7 +135,7 @@ button.primary, a.primary { border-radius: .6rem; padding: .55rem 1rem; text-dec
 .card-replace-search .player-popover { position:static; width:min(22rem,75vw); max-height:45vh; overflow:auto; box-shadow:none; }
 .edit-toast { position:fixed; z-index:10; inset:auto 1rem 1rem auto; display:flex; align-items:center; gap:.8rem; padding:.55rem .8rem; border:1px solid var(--border); border-radius:.65rem; background:var(--surface); box-shadow:0 5px 20px #0003; }
 .edited-plan { padding:.5rem .7rem; border-inline-start:3px solid var(--primary); background:var(--accent); }
-@media (max-width:520px) { .card-menu-panel { position:fixed; top:auto; right:1rem; bottom:1rem; left:1rem; max-width:none; } .card-replace-search .player-popover { width:100%; } }
+@media (max-width:520px) { .card-replace-search .player-popover { width:100%; } }
 .comparison-side .player-title { min-width:24px; min-height:24px; }
 .comparison-side .player-title strong { min-width:24px; }
 .card-menu-trigger { min-width:26px; min-height:26px; }
@@ -146,7 +146,11 @@ button.primary, a.primary { border-radius: .6rem; padding: .55rem 1rem; text-dec
 .comparison-side .pitch { overflow:visible; }
 .comparison-side .pitch { overflow:visible; }
 .pitch-row:has(.card-menu-panel) { z-index:10; }
+.bench .card:has(.card-menu-panel) { z-index:10; }
 .comparison-side .bench { gap:10px; }
-.comparison-side .bench .card { padding-top:2rem; }
-.comparison-side .bench .card { padding-top:3rem; }
-.comparison-side .bench .card-menu { top:1.6rem; }
+.comparison-side .card { padding-top:2.25rem; }
+.add-player-slot { flex:0 1 148px; min-height:7rem; align-content:center; justify-items:stretch; border:1px dashed var(--primary); text-align:center; }
+.add-player-slot > button { min-height:2rem; border:1px solid var(--border); border-radius:.4rem; background:var(--accent); color:var(--foreground); cursor:pointer; }
+.add-player-slot > strong { font-size:.72rem; }
+.replace-outgoing { display:grid; gap:.2rem; max-height:10rem; overflow:auto; }
+.replace-outgoing button { min-height:2rem; border:1px solid var(--border); border-radius:.35rem; background:var(--surface); color:var(--foreground); cursor:pointer; }

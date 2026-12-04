@@ -199,12 +199,13 @@ test("undo and reset use the manual edit API", async () => {
   await waitFor(() => expect(calls.filter((call) => call.path.endsWith("/edit")).at(-1)?.body).toEqual({ undo: true }));
 });
 
-test("opens shared PlayerSearch from a pitch card menu", async () => {
+test("choosing an empty bench slot opens shared PlayerSearch for a selected player", async () => {
   const user = userEvent.setup(); render(<ReviewPage />);
   await screen.findByRole("region", { name: "Proposed Plan" });
-  await user.click(screen.getByRole("button", { name: "Actions for Palmer" }));
-  await user.click(screen.getByRole("menuitem", { name: "Replace with another player" }));
+  await user.click(screen.getByRole("button", { name: "Add player to bench" }));
+  await user.click(screen.getByRole("button", { name: "Palmer" }));
   expect(await screen.findByRole("combobox", { name: "Replace Palmer with" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Actions for Palmer" })).toBeTruthy();
 });
 
 test("reset restores the agent proposal through the manual edit API", async () => {

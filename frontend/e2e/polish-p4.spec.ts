@@ -12,7 +12,8 @@ const currentXI = [
 const incoming = p(115, "Palmer", "MID", { price: 105, projected_points: 7.7 });
 const currentBench = [p(111, "Flekken", "GK"), p(112, "Lewis", "DEF"), p(113, "Gordon", "MID"), p(114, "Watkins", "FWD")];
 const swapIn = p(116, "Bowen", "MID", { price: 55, projected_points: 6.8 });
-const fixturePlayers = [...currentXI, ...currentBench, incoming, swapIn];
+const unaffordable = p(117, "Expensive MID", "MID", { price: 120 });
+const fixturePlayers = [...currentXI, ...currentBench, incoming, swapIn, unaffordable];
 const searchIndex = {
   gameweek: 14,
   snapshot_time: "2026-12-04T11:00:00Z",
@@ -137,12 +138,26 @@ test("captures the card action menu in both themes and responsive widths", async
   await page.route("**/api/players", (route) => route.fulfill({ json: searchIndex }));
   await page.goto("/");
   for (const theme of ["light", "dark"] as const) {
-    for (const width of [1280, 390] as const) {
+    for (const width of [1280, 768, 390] as const) {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
       await page.getByRole("combobox", { name: "Theme" }).selectOption(theme);
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       await page.getByRole("button", { name: "Actions for Palmer" }).click();
       await expect(page.getByRole("menu", { name: "Palmer actions" })).toBeVisible();
+      const proposed = page.getByRole("region", { name: "Proposed team" });
+      const proposedCards = proposed.locator(".card:has(.card-menu-trigger)");
+      for (let index = 0; index < await proposedCards.count(); index += 1) {
+        const card = proposedCards.nth(index);
+        const button = await card.locator(".card-menu-trigger").boundingBox();
+        expect(button).not.toBeNull();
+        for (const content of [card.locator(".player-avatar"), card.locator(".player-title strong"), card.locator(".card-labels")]) {
+          if (await content.count()) {
+            const box = await content.first().boundingBox();
+            if (box) expect(button!.x + button!.width <= box.x || box.x + box.width <= button!.x || button!.y + button!.height <= box.y || box.y + box.height <= button!.y).toBe(true);
+          }
+        }
+      }
+      await expect(proposed.getByRole("button", { name: "Add player to bench" })).toBeVisible();
       if (width === 390) {
         const sizes = await page.evaluate(() => ({ client: document.documentElement.clientWidth, scroll: Math.max(document.body.scrollWidth, document.documentElement.scrollWidth) }));
         expect(sizes.scroll).toBeLessThanOrEqual(sizes.client);
@@ -161,11 +176,46 @@ test("replacement search sends one exact manual transfer", async ({ page }) => {
   await page.route("**/api/plans/plan1/edit", async (route) => { editBody = route.request().postDataJSON(); await route.fulfill({ json: { ...screenshotReview.plan, edited_by_owner: true } }); });
   await page.goto("/");
   await page.getByRole("button", { name: "Actions for Palmer" }).click();
-  await page.getByRole("menuitem", { name: "Replace with another player" }).click();
+  await page.getByRole("menuitem", { name: "Swap with bench" }).click();
+  await page.getByRole("button", { name: "Add player to bench" }).click();
   const search = page.getByRole("combobox", { name: "Replace Palmer with" });
+  await search.fill("Expensive MID");
+  const expensive = page.getByRole("option", { name: /Expensive MID/ });
+  await expect(expensive).toHaveAttribute("aria-disabled", "true");
+  await expect(expensive).toContainText("£1.5m over your bank");
   await search.fill("Bowen");
   await page.getByRole("option", { name: /Bowen/ }).click();
   await expect.poll(() => editBody).toEqual({ transfer: { out: 115, in: 116 } });
+});
+
+test("restoring the original player is sent as an exact edit that cancels the transfer", async ({ page }) => {
+  await page.route("**/api/review", (route) => route.fulfill({ json: screenshotReview }));
+  await page.route("**/api/players", (route) => route.fulfill({ json: searchIndex }));
+  let editBody: unknown;
+  await page.route("**/api/plans/plan1/edit", async (route) => { editBody = route.request().postDataJSON(); await route.fulfill({ json: { ...screenshotReview.plan, transfers: [], edited_by_owner: true } }); });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Actions for Palmer" }).click();
+  await page.getByRole("menuitem", { name: "Swap with bench" }).click();
+  await page.getByRole("button", { name: "Add player to bench" }).click();
+  const search = page.getByRole("combobox", { name: "Replace Palmer with" });
+  await search.fill("Saka");
+  await page.getByRole("option", { name: /Saka/ }).click();
+  await expect.poll(() => editBody).toEqual({ transfer: { out: 115, in: 106 } });
+});
+
+test("a bench player can use the Add player slot", async ({ page }) => {
+  await page.route("**/api/review", (route) => route.fulfill({ json: screenshotReview }));
+  await page.route("**/api/players", (route) => route.fulfill({ json: searchIndex }));
+  let editBody: unknown;
+  await page.route("**/api/plans/plan1/edit", async (route) => { editBody = route.request().postDataJSON(); await route.fulfill({ json: { ...screenshotReview.plan, edited_by_owner: true } }); });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Actions for Gordon" }).click();
+  await page.getByRole("menuitem", { name: "Swap with bench" }).click();
+  await page.getByRole("button", { name: "Add player to bench" }).click();
+  const search = page.getByRole("combobox", { name: "Replace Gordon with" });
+  await search.fill("Bowen");
+  await page.getByRole("option", { name: /Bowen/ }).click();
+  await expect.poll(() => editBody).toEqual({ transfer: { out: 113, in: 116 } });
 });
 
 test("opens card actions from right-click and Shift+F10 and closes with Escape", async ({ page }) => {

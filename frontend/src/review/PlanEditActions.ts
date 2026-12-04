@@ -11,3 +11,7 @@ export type EditBody =
 
 export const lineupEdit = (out: Player, incoming: Player): EditBody => ({ lineup: { out: out.id, in: incoming.id } });
 export const transferEdit = (out: Player, incoming: Player): EditBody => ({ transfer: { out: out.id, in: incoming.id } });
+
+export function replacementEdit(out: Player, incoming: Player): EditBody {
+  return transferEdit(out, incoming);
+}

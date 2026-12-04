@@ -37,6 +37,7 @@ export const review: Review = {
     xi: [p(1, "Raya", "GK"), p(2, "Gabriel", "DEF"), p(9, "Palmer", "MID"), p(4, "Haaland", "FWD")],
     bench, projected_points: 61.3, keep_points: 57.8, net_gain: 3.5, chip: null,
     warnings: ["Doubtful: Palmer (75% chance of playing)"],
+    lineup_limits: { size: 4, positions: { 1: { minimum: 1, maximum: 1 }, 2: { minimum: 1, maximum: 2 }, 3: { minimum: 0, maximum: 1 }, 4: { minimum: 1, maximum: 1 } } },
   },
   chips: noChips,
   swap_candidates: [p(20, "Salah", "MID", { price: 100 }), p(21, "Isak", "FWD", { price: 90 })],

@@ -3,12 +3,33 @@ import { expect, test } from "vitest";
 import { review } from "./fixtures";
 import { getTeamChanges, TeamComparison } from "./TeamComparison";
 
-test("marks a sold player, a new player, and changed captaincy with text labels", () => {
+test("marks squad changes and leaves role changes to the moved C and V badges", () => {
   const changes = getTeamChanges(review.current_team, review.plan);
   expect(changes.get(3)).toContain("Out");
   expect(changes.get(9)).toContain("In");
-  expect(changes.get(3)).toContain("Vice-captain changed");
-  expect(changes.get(9)).toContain("Vice-captain changed");
+  expect(changes.get(3)).not.toContain("Vice-captain changed");
+  expect(changes.get(9)).not.toContain("Vice-captain changed");
+});
+
+test("renders distinct semantic colors for In, Out, Captain and Vice-captain labels", () => {
+  render(<TeamComparison current={review.current_team} proposed={review.plan} players={[]} />);
+  const comparison = screen.getByRole("region", { name: "Team comparison" });
+  const inLabel = within(comparison).getAllByText("In")[0]!;
+  const outLabel = within(comparison).getAllByText("Out")[0]!;
+  const current = screen.getByRole("region", { name: "Current team" });
+  const proposed = screen.getByRole("region", { name: "Proposed team" });
+  const cardOut = within(current).getByTestId("player-3").querySelector(".change-label")!;
+  const cardIn = within(proposed).getByTestId("player-9").querySelector(".change-label")!;
+  const captainBadge = within(proposed).getByTitle("Captain");
+  const viceBadge = within(proposed).getByTitle("Vice-captain");
+  const colorClasses = [inLabel, outLabel, cardIn, cardOut, captainBadge, viceBadge].map((node) => [...node.classList].find((name) => name.startsWith("label-")));
+  expect(colorClasses).toEqual(["label-in", "label-out", "label-in", "label-out", "label-captain", "label-vice"]);
+  expect(new Set(colorClasses).size).toBe(4);
+  const legend = within(comparison).getByRole("list", { name: "Team change legend" });
+  expect(legend.querySelector(".legend-role-label.label-captain")?.textContent).toBe("C");
+  expect(legend.querySelector(".legend-role-label.label-vice")?.textContent).toBe("V");
+  expect(within(comparison).queryByText("Captain / Vice")).toBeNull();
+  expect(within(comparison).queryByText(/Captain changed|Vice-captain changed/)).toBeNull();
 });
 
 test("labels incoming starters and players promoted from the bench", () => {
@@ -20,19 +41,18 @@ test("labels incoming starters and players promoted from the bench", () => {
   const promotedPlan = {
     ...review.plan,
     xi: [...review.plan.xi.filter((player) => player.id !== 2), review.current_team.bench[1]],
+    bench: review.plan.bench.filter((player) => player.id !== review.current_team.bench[1]?.id),
   };
   expect(getTeamChanges(review.current_team, promotedPlan).get(6)).toContain("From bench");
   render(<TeamComparison current={review.current_team} proposed={promotedPlan} players={[]} />);
-  expect(within(screen.getByRole("region", { name: "Proposed team" })).getByText("From bench")).toBeTruthy();
+  expect(within(screen.getByRole("region", { name: "Proposed team" })).getByTestId("player-6").querySelector(".change-label")?.textContent).toBe("From bench");
 });
 
-test("marks changed bench slots in the single merged bench strip", () => {
+test("shows current and proposed benches beneath each pitch", () => {
   const proposed = { ...review.plan, bench: [review.plan.bench[1], review.plan.bench[0]] };
   render(<TeamComparison current={review.current_team} proposed={proposed} players={[]} />);
-  const bench = screen.getByRole("group", { name: "Bench comparison" });
-  expect(within(bench).getByText("Current")).toBeTruthy();
-  expect(within(bench).getByText("Proposed")).toBeTruthy();
-  expect(within(bench).getAllByText("Changed")).toHaveLength(4);
+  expect(within(screen.getByRole("region", { name: "Current team" })).getAllByText(/Flekken/)[0]).toBeTruthy();
+  expect(within(screen.getByRole("region", { name: "Proposed team" })).getAllByText(/Bench Def/)[0]).toBeTruthy();
   expect(screen.getAllByRole("region", { name: /team/ })).toHaveLength(2);
 });
 

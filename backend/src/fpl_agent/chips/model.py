@@ -16,12 +16,12 @@ LABELS = {
 # Chips that change the squad: activated on the Transfers page, before any transfer.
 TRANSFER_CHIPS = frozenset({"wildcard", "freehit"})
 
-SlotStatus = Literal["used", "held", "upcoming", "expired"]
+SlotStatus = Literal["available", "used", "upcoming", "expired"]
 Action = Literal["play", "hold", "unsupported"]
 
 
 def label(name: str) -> str:
-    return LABELS.get(name, name)
+    return LABELS.get(name, name.replace("_", " ").replace("-", " ").title())
 
 
 @dataclass(frozen=True)
@@ -34,7 +34,7 @@ class UsedChip:
 
 @dataclass(frozen=True)
 class ChipSlot:
-    """One chip window from the API. `held` means open now and still in hand."""
+    """One API chip window, with its availability and usage for the current Gameweek."""
 
     name: str
     label: str
@@ -43,6 +43,8 @@ class ChipSlot:
     number: int  # uses the API allows in this window
     remaining: int
     status: SlotStatus
+    used_event: int | None
+    icon_key: str
     supported: bool
 
 
@@ -54,6 +56,8 @@ class ChipAdvice:
     gameweek: int
     reason: str
     value: float | None  # the projected points the reason is built on
+    window_start: int
+    window_stop: int
 
 
 @dataclass(frozen=True)

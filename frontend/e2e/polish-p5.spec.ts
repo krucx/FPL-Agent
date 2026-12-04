@@ -11,14 +11,7 @@ test("Plan summary is keyboard operable, accessible, responsive and captured in 
   await expect(plan.getByRole("group", { name: /Captain: P99/ })).toBeVisible();
   await expect(plan.getByRole("group", { name: /Vice-captain: P10/ })).toBeVisible();
 
-  const editToggle = page.getByRole("button", { name: "Edit this Plan" });
-  await editToggle.focus();
-  await page.keyboard.press("Enter");
-  await expect(editToggle).toHaveAttribute("aria-expanded", "true");
   await expectNoSeriousA11yIssues(page);
-  await page.keyboard.press("Enter");
-  await expect(editToggle).toHaveAttribute("aria-expanded", "false");
-  await editToggle.evaluate((element) => (element as HTMLElement).blur());
 
   for (const theme of ["light", "dark"] as const) {
     for (const width of [1280, 390] as const) {

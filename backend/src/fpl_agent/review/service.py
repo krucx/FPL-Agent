@@ -16,6 +16,7 @@ from typing import Any
 
 from fpl_agent.applier import ApplyOutcome, PlanApplier
 from fpl_agent.chips import ChipReport, UsedChip, advise, load_used_chips, may_auto_apply
+from fpl_agent.llm.grounding import check_grounding
 from fpl_agent.plan import (
     LocksClashError,
     OwnedPlayer,
@@ -23,12 +24,14 @@ from fpl_agent.plan import (
     PlanRules,
     Projection,
     Team,
+    Transfer,
     make_plan,
     project,
 )
 from fpl_agent.review.checklist import build_checklist
 from fpl_agent.review.view import Squad, current_team_view, fixture_grid, plan_view, swap_candidates
 from fpl_agent.snapshot import Snapshot, SnapshotStore
+from fpl_agent.workflow.store import AgentStore
 
 
 class NoSnapshotError(Exception):
@@ -64,6 +67,13 @@ class _Record:
     chip: str | None = None  # the chip recommended with this Plan; played only if confirmed
     chip_warnings: tuple[str, ...] = ()
     vice_override: int | None = None
+    original_plan: Plan | None = None
+    undo_plan: Plan | None = None
+    edited: bool = False
+    lock_sources: dict[int, str] | None = None
+    ban_sources: dict[int, str] | None = None
+    bench_boost_scored: bool = False
+    undo_bench_boost_scored: bool = False
 
 
 def load_team(path: Path) -> tuple[Team, int | None, int | None]:
@@ -120,6 +130,7 @@ class ReviewService:
         plan = make_plan(snap, team, rules)
         sq = Squad(snap, project(snap, rules.horizon, rules.risk_aversion))
         chips = self._chip_advice(snap, team, used_chips, sq.proj)
+        lock_sources, ban_sources = self._constraint_sources(snap, rules)
         record = _Record(
             plan,
             rules,
@@ -129,9 +140,15 @@ class ReviewService:
             self._signature(snap, plan, team),
             chips.recommended.name if chips.recommended else None,
             chips.warnings,
+            lock_sources=lock_sources,
+            ban_sources=ban_sources,
         )
         view = self._plan_view(sq, record)
         club_ids = [sq.players[i]["team"] for i in [*record.signature]]
+        candidates = swap_candidates(sq)
+        roles = {i: "xi" for i in plan.starting_xi} | {i: "bench" for i in plan.bench}
+        for candidate in candidates:
+            candidate["squad_role"] = roles.get(candidate["id"], "outside")
         return {
             "gameweek": snap.gameweek,
             "deadline": snap.rules.next_deadline.isoformat() if snap.rules.next_deadline else None,
@@ -139,7 +156,7 @@ class ReviewService:
             "fixture_grid": fixture_grid(sq, club_ids),
             "plan": view,
             "chips": asdict(chips),
-            "swap_candidates": swap_candidates(sq),
+            "swap_candidates": candidates,
             "dry_run": self._dry_run,
             "transfers_write_verified": self._transfers_write_verified,
         }
@@ -310,6 +327,310 @@ class ReviewService:
         )
         return self._plan_view(sq, new)
 
+    def manual_edit(self, plan_id: str, edit: dict[str, Any]) -> dict[str, Any]:
+        """Apply one exact owner edit. This path never invokes the optimiser."""
+        rec = self._record(plan_id)
+        original = rec.original_plan or rec.plan
+        plan = rec.plan
+        if edit.get("reset"):
+            if edit != {"reset": True}:
+                raise EditError("reset must be the only edit")
+            plan = original
+            edited = False
+            bench_boost_scored = False
+        elif edit.get("undo"):
+            if edit != {"undo": True}:
+                raise EditError("undo must be the only edit")
+            if rec.undo_plan is None:
+                raise EditError("there is no edit to undo")
+            plan = rec.undo_plan
+            edited = plan != original
+            bench_boost_scored = rec.undo_bench_boost_scored
+        else:
+            kinds = [
+                key
+                for key in ("lineup", "bench", "transfer", "captain", "vice_captain")
+                if key in edit
+            ]
+            if len(kinds) != 1 or len(edit) != 1:
+                raise EditError("make exactly one edit at a time")
+            kind = kinds[0]
+            sq = Squad(rec.snap, project(rec.snap, rec.rules.horizon, rec.rules.risk_aversion))
+            if kind == "lineup":
+                move = edit[kind]
+                out_id, in_id = move.get("out"), move.get("in")
+                if out_id not in plan.starting_xi or in_id not in plan.bench:
+                    raise EditError(
+                        "lineup edit must swap one starting player with one bench player"
+                    )
+                xi_list = list(plan.starting_xi)
+                bench_list = list(plan.bench)
+                xi_list[xi_list.index(out_id)], bench_list[bench_list.index(in_id)] = in_id, out_id
+                self._validate_lineup(rec.snap, rec.rules, xi_list)
+                plan = replace(plan, starting_xi=tuple(xi_list), bench=tuple(bench_list))
+                if plan.captain == out_id:
+                    plan = replace(plan, captain=in_id)
+                if plan.vice_captain == out_id:
+                    plan = replace(
+                        plan,
+                        vice_captain=in_id
+                        if in_id != plan.captain
+                        else next(p for p in xi_list if p != plan.captain),
+                    )
+                plan = self._recompute_points(sq, rec.plan, plan, rec.chip, rec.bench_boost_scored)
+            elif kind == "bench":
+                bench = edit[kind]
+                if not isinstance(bench, list) or set(bench) != set(plan.bench):
+                    raise EditError(
+                        "bench order must contain each proposed bench player exactly once"
+                    )
+                if not bench or sq.players[bench[0]]["element_type"] != 1:
+                    raise EditError("the goalkeeper must stay in the first bench slot")
+                plan = replace(plan, bench=tuple(bench))
+            elif kind == "transfer":
+                move = edit[kind]
+                out_id, in_id = move.get("out"), move.get("in")
+                squad = [*plan.starting_xi, *plan.bench]
+                if out_id not in squad:
+                    raise EditError("the player to replace is not in the proposed squad")
+                if in_id in squad or in_id not in sq.players:
+                    raise EditError(
+                        "the replacement must be a known player outside the proposed squad"
+                    )
+                if sq.players[out_id]["element_type"] != sq.players[in_id]["element_type"]:
+                    raise EditError("a transfer must replace a player in the same position")
+                new_squad = set(squad) - {out_id} | {in_id}
+                self._validate_squad(rec, new_squad)
+                if out_id in plan.starting_xi:
+                    xi = tuple(in_id if p == out_id else p for p in plan.starting_xi)
+                else:
+                    xi = plan.starting_xi
+                bench = tuple(in_id if p == out_id else p for p in plan.bench)
+                if sq.players[out_id]["element_type"] == 1 and out_id in plan.bench:
+                    bench = tuple(
+                        sorted(
+                            bench,
+                            key=lambda p: (
+                                sq.players[p]["element_type"] != 1,
+                                plan.bench.index(out_id)
+                                if p == in_id
+                                else plan.bench.index(p)
+                                if p in plan.bench
+                                else 0,
+                            ),
+                        )
+                    )
+                self._validate_lineup(rec.snap, rec.rules, xi)
+                plan = self._rebuild_transfers(rec, plan, xi, bench, new_squad)
+                if plan.captain == out_id:
+                    plan = replace(plan, captain=in_id)
+                if plan.vice_captain == out_id:
+                    plan = replace(
+                        plan,
+                        vice_captain=in_id
+                        if in_id != plan.captain
+                        else next(p for p in xi if p != plan.captain),
+                    )
+                plan = self._recompute_points(sq, rec.plan, plan, rec.chip, rec.bench_boost_scored)
+            elif kind in ("captain", "vice_captain"):
+                plan = (
+                    self._with_captain(sq, plan, edit[kind], strict=True)
+                    if kind == "captain"
+                    else self._with_vice(plan, edit[kind], strict=True)
+                )
+            edited = True
+            bench_boost_scored = rec.bench_boost_scored
+            if (rec.chip or "").lower().replace("_", " ") in {"bench boost", "bboost"}:
+                if not bench_boost_scored:
+                    g0 = sq.gws[0]
+                    gain = sum(sq.proj[pid].by_gameweek[g0] for pid in plan.bench)
+                    plan = replace(
+                        plan,
+                        projected_points=plan.projected_points + gain,
+                        net_gain=plan.net_gain + gain,
+                    )
+                bench_boost_scored = True
+        new = replace(
+            rec,
+            plan=plan,
+            signature=self._signature(rec.snap, plan, rec.team),
+            original_plan=original,
+            undo_plan=rec.plan,
+            edited=edited,
+            bench_boost_scored=bench_boost_scored,
+            undo_bench_boost_scored=rec.bench_boost_scored,
+        )
+        problems = _edited_plan_grounding(plan, rec.snap)
+        if problems:
+            raise EditError("the edited Plan failed grounding validation: " + "; ".join(problems))
+        return self._plan_view(
+            Squad(rec.snap, project(rec.snap, rec.rules.horizon, rec.rules.risk_aversion)), new
+        )
+
+    @staticmethod
+    def _validate_lineup(snap: Snapshot, rules: PlanRules, xi: list[int] | tuple[int, ...]) -> None:
+        boot = snap.bootstrap
+        if len(xi) != snap.rules.squad_play:
+            raise EditError(f"the starting XI must contain {snap.rules.squad_play} players")
+        players = {p["id"]: p for p in boot["elements"]}
+        if sum(players[p]["element_type"] == 1 for p in xi) != 1:
+            raise EditError("the starting XI must have exactly one goalkeeper")
+        types = {t["id"]: t for t in boot["element_types"]}
+        counts = {t: sum(players[p]["element_type"] == t for p in xi) for t in types}
+        for t, info in types.items():
+            low, high = info["squad_min_play"], info["squad_max_play"]
+            if t in rules.formation:
+                low, high = max(low, rules.formation[t][0]), min(high, rules.formation[t][1])
+            if counts[t] < low or counts[t] > high:
+                raise EditError(
+                    f"starting XI position {t} must have between {low} and {high} players"
+                )
+
+    def _validate_squad(self, rec: _Record, squad: set[int]) -> None:
+        snap = rec.snap
+        players = {p["id"]: p for p in snap.bootstrap["elements"]}
+        if len(squad) != snap.rules.squad_size:
+            raise EditError(f"the squad must contain {snap.rules.squad_size} players")
+        counts: dict[int, int] = {}
+        clubs: dict[int, int] = {}
+        for pid in squad:
+            row = players[pid]
+            counts[row["element_type"]] = counts.get(row["element_type"], 0) + 1
+            clubs[row["team"]] = clubs.get(row["team"], 0) + 1
+        for t, info in {x["id"]: x for x in snap.bootstrap["element_types"]}.items():
+            if counts.get(t, 0) != info["squad_select"]:
+                raise EditError("the squad position limits would be broken")
+        if max(clubs.values(), default=0) > snap.rules.team_limit:
+            raise EditError(f"no more than {snap.rules.team_limit} players may come from one club")
+
+    def _constraint_sources(
+        self, snap: Snapshot, rules: PlanRules
+    ) -> tuple[dict[int, str], dict[int, str]]:
+        """Resolve owner Locks/Bans to their stored Conviction bet or Swipe for warning text."""
+        labels = {p["id"]: p["web_name"] for p in snap.bootstrap["elements"]}
+        locks: dict[int, str] = {}
+        bans: dict[int, str] = {}
+        store = AgentStore(self._dir / "agent.db")
+        for bet in store.load_preferences().conviction_bets:
+            if bet.active(snap.gameweek) and bet.player_id in labels:
+                label = f"Conviction bet {bet.kind.title()}: {labels[bet.player_id]}"
+                (locks if bet.kind == "lock" else bans)[bet.player_id] = label
+        run = store.latest_run()
+        if run is not None and run.gameweek == snap.gameweek:
+            for swipe in run.swipes:
+                pid = int(swipe.get("player_id", -1))
+                kind = swipe.get("kind")
+                if pid not in labels:
+                    continue
+                if kind == "lock" and pid in rules.locks:
+                    locks.setdefault(pid, f"Swipe Lock: {labels[pid]}")
+                elif kind == "reject" and pid in rules.bans:
+                    bans.setdefault(pid, f"Swipe Reject (Ban): {labels[pid]}")
+        for pid in rules.locks:
+            locks.setdefault(pid, f"Plan Lock: {labels.get(pid, pid)}")
+        for pid in rules.bans:
+            bans.setdefault(pid, f"Plan Ban: {labels.get(pid, pid)}")
+        return locks, bans
+
+    def _rebuild_transfers(
+        self, rec: _Record, plan: Plan, xi: tuple[int, ...], bench: tuple[int, ...], squad: set[int]
+    ) -> Plan:
+        players = {p["id"]: p for p in rec.snap.bootstrap["elements"]}
+        baseline = {p.player_id: p.selling_price for p in rec.team.players}
+        outs = sorted(set(baseline) - squad)
+        ins = sorted(squad - set(baseline))
+        transfers = []
+        for incoming in ins:
+            matching = next(
+                (
+                    out
+                    for out in outs
+                    if players[out]["element_type"] == players[incoming]["element_type"]
+                ),
+                None,
+            )
+            if matching is None:
+                raise EditError("transfers must preserve the squad's position limits")
+            outs.remove(matching)
+            player_in, player_out = players[incoming], players[matching]
+            projections = project(rec.snap, rec.rules.horizon, rec.rules.risk_aversion)
+            transfers.append(
+                Transfer(
+                    matching,
+                    player_out["web_name"],
+                    baseline[matching],
+                    incoming,
+                    player_in["web_name"],
+                    player_in["now_cost"],
+                    projections[incoming].total - projections[matching].total,
+                )
+            )
+        bank = rec.team.bank + sum(t.sell_price - t.buy_price for t in transfers)
+        spent = sum(players[pid]["now_cost"] for pid in squad)
+        if spent > rec.snap.rules.total_spend:
+            excess = spent - rec.snap.rules.total_spend
+            raise EditError(f"the squad exceeds the Snapshot budget by £{excess / 10:.1f}m")
+        if bank < 0:
+            raise EditError(
+                f"the transfer is unaffordable; it exceeds your bank by £{abs(bank) / 10:.1f}m"
+            )
+        count = len(transfers)
+        is_no_hit = (rec.chip or "").lower().replace("_", " ") in {
+            "wildcard",
+            "free hit",
+            "freehit",
+        }
+        free_used = 0 if is_no_hit else min(count, rec.team.free_transfers)
+        hits = 0 if is_no_hit else count - free_used
+        hit_cost = hits * rec.rules.hit_cost
+        max_free = 1 + rec.snap.rules.max_extra_free_transfers
+        next_ft = min(
+            rec.team.free_transfers + 1 if is_no_hit else rec.team.free_transfers - free_used + 1,
+            max_free,
+        )
+        return replace(
+            plan,
+            starting_xi=xi,
+            bench=bench,
+            transfers=tuple(transfers),
+            bank_after=bank,
+            free_transfers_used=free_used,
+            free_transfers_next=next_ft,
+            hits=hits,
+            hit_cost=hit_cost,
+            banking="use" if free_used else "roll",
+            net_gain=plan.projected_points - plan.keep_points - hit_cost,
+            names={
+                **plan.names,
+                **{pid: player["web_name"] for pid, player in players.items() if pid in squad},
+            },
+        )
+
+    @staticmethod
+    def _recompute_points(
+        sq: Squad, before: Plan, plan: Plan, chip: str | None, bench_boost_scored: bool
+    ) -> Plan:
+        g0 = sq.gws[0]
+        projected = plan.projected_points
+        # A manual lineup changes only the current Gameweek; later selections stay unchanged.
+        for pid in before.starting_xi:
+            projected -= sq.proj[pid].by_gameweek[g0]
+        for pid in plan.starting_xi:
+            projected += sq.proj[pid].by_gameweek[g0]
+        projected += sq.proj[plan.captain].by_gameweek[g0] - sq.proj[before.captain].by_gameweek[g0]
+        projected += sum(t.points_diff for t in plan.transfers) - sum(
+            t.points_diff for t in before.transfers
+        )
+        if (chip or "").lower().replace("_", " ") in {"bench boost", "bboost"}:
+            if bench_boost_scored:
+                for pid in before.bench:
+                    projected -= sq.proj[pid].by_gameweek[g0]
+                for pid in plan.bench:
+                    projected += sq.proj[pid].by_gameweek[g0]
+        return replace(
+            plan, projected_points=projected, net_gain=projected - plan.keep_points - plan.hit_cost
+        )
+
     def approve(self, plan_id: str, *, play_chip: bool = False) -> dict[str, Any]:
         """Record the Approval. A chip is played only with its own confirmation (`play_chip`)."""
         rec = self._record(plan_id)
@@ -394,6 +715,43 @@ class ReviewService:
         extra = [*rec.chip_warnings, *(f"Fallback used: {f}" for f in self._fallbacks())]
         view = plan_view(sq, rec.plan, plan_id, old_prices=prices, extra_warnings=extra)
         view["chip"] = rec.chip
+        view["edited_by_owner"] = rec.edited
+        view["explanation_scope"] = "describes_agent_plan" if rec.edited else "current_plan"
+        grounding_problems = _edited_plan_grounding(rec.plan, rec.snap)
+        view["grounding_valid"] = not grounding_problems
+        view["lineup_limits"] = {
+            "size": rec.snap.rules.squad_play,
+            "positions": {
+                str(t["id"]): {
+                    "minimum": max(
+                        t["squad_min_play"],
+                        rec.rules.formation.get(t["id"], (0, t["squad_max_play"]))[0],
+                    ),
+                    "maximum": min(
+                        t["squad_max_play"],
+                        rec.rules.formation.get(
+                            t["id"], (t["squad_min_play"], t["squad_max_play"])
+                        )[1],
+                    ),
+                }
+                for t in rec.snap.bootstrap["element_types"]
+            },
+        }
+        for player in view["xi"]:
+            player["squad_role"] = "xi"
+        for player in view["bench"]:
+            player["squad_role"] = "bench"
+        if rec.edited and rec.original_plan is not None:
+            before_squad = {*rec.original_plan.starting_xi, *rec.original_plan.bench}
+            after_squad = {*rec.plan.starting_xi, *rec.plan.bench}
+            for pid in sorted((before_squad - after_squad) & rec.rules.locks):
+                source = (rec.lock_sources or {}).get(
+                    pid, f"Lock for {sq.players[pid]['web_name']}"
+                )
+                view["warnings"].append(f"This edit overrides {source}.")
+            for pid in sorted((after_squad - before_squad) & rec.rules.bans):
+                source = (rec.ban_sources or {}).get(pid, f"Ban for {sq.players[pid]['web_name']}")
+                view["warnings"].append(f"This edit overrides {source}.")
         return view
 
     @staticmethod
@@ -477,3 +835,27 @@ def _same_team(left: Team, right: Team) -> bool:
         and left.bank == right.bank
         and left.free_transfers == right.free_transfers
     )
+
+
+def _edited_plan_grounding(plan: Plan, snap: Snapshot) -> list[str]:
+    """Check every player named by an edited Plan against its source Snapshot."""
+    players = {p["id"]: p for p in snap.bootstrap["elements"]}
+    ids = {
+        *plan.starting_xi,
+        *plan.bench,
+        *(t.out_id for t in plan.transfers),
+        *(t.in_id for t in plan.transfers),
+        plan.captain,
+        plan.vice_captain,
+    }
+    claims = []
+    problems = []
+    for pid in sorted(ids):
+        player = players.get(pid)
+        if player is None:
+            claims.append({"player_id": pid})
+            continue
+        if plan.names.get(pid) != player["web_name"]:
+            problems.append(f"player {pid} name does not match the Snapshot")
+        claims.append({"player_id": pid})
+    return [*problems, *check_grounding(claims, snap)]

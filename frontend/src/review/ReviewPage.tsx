@@ -4,7 +4,8 @@ import { ChipPanel } from "../chips/ChipPanel";
 import { ApproveScreen } from "./ApproveScreen";
 import { FixturesSection } from "./FixturesSection";
 import { TeamComparison } from "./TeamComparison";
-import { PlanDiff, type EditBody } from "./PlanDiff";
+import { PlanDiff } from "./PlanDiff";
+import type { EditBody } from "./PlanEditActions";
 import type { Plan, Review } from "./types";
 import type { Player as SearchPlayer } from "../players/search";
 import type { PlayersIndex } from "../preferences/types";
@@ -20,6 +21,7 @@ export function ReviewPage() {
   const [plan, setPlan] = useState<Plan | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [undoAvailable, setUndoAvailable] = useState(false);
   const [approving, setApproving] = useState(false);
   const [options, setOptions] = useState<Options>({ gameweek: null, positions: [] });
   const [latestRun, setLatestRun] = useState<{ approved?: boolean; status?: string } | null>(null);
@@ -37,6 +39,11 @@ export function ReviewPage() {
     api<{ approved?: boolean; status?: string }>("/runs/latest").then(setLatestRun).catch(() => setLatestRun(null));
   }, []);
   useEffect(load, [load]);
+  useEffect(() => {
+    if (!undoAvailable) return;
+    const timer = window.setTimeout(() => setUndoAvailable(false), 5000);
+    return () => window.clearTimeout(timer);
+  }, [plan, undoAvailable]);
 
   async function edit(body: EditBody) {
     if (!plan) return;
@@ -44,6 +51,7 @@ export function ReviewPage() {
     setError(null);
     try {
       setPlan(await api<Plan>(`/plans/${plan.id}/edit`, { method: "POST", body }));
+      setUndoAvailable(!("reset" in body) && !("undo" in body));
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -55,7 +63,7 @@ export function ReviewPage() {
     return (
       <p role="alert">
         Could not load the review: {error}{" "}
-        <button type="button" onClick={load}>
+        <button type="button" className="button-quiet" onClick={load}>
           Retry
         </button>
       </p>
@@ -85,22 +93,23 @@ export function ReviewPage() {
         <span className="run-status">Plan ready</span></header>
       <nav className="gw-steps" aria-label="Gameweek steps">
         <a href="/swipe">1 <span>Shortlist</span></a>
-        <button type="button" aria-current="step">2 <span>Plan</span></button>
-        <button type="button" onClick={() => setApproving(true)}>3 <span>Approve</span></button>
+        <button type="button" className="button-quiet" aria-current="step">2 <span>Plan</span></button>
+        <button type="button" className="button-quiet" onClick={() => setApproving(true)}>3 <span>Approve</span></button>
       </nav>
-      <RunPanel pollMs={2000} playerLabel={(id) => players.find((p) => p.id === id)?.web_name ?? `player ${id}`} positions={options.positions} onComplete={load} showExplanation={false} />
+      <RunPanel pollMs={2000} playerLabel={(id) => players.find((p) => p.id === id)?.web_name ?? `player ${id}`} positions={options.positions} onComplete={load} showExplanation={false} runButtonVariant="secondary" />
       {playersSnapshotTime && <p className="muted">Prices as of {new Date(playersSnapshotTime).toLocaleString()}</p>}
       {error && <p role="alert">{error}</p>}
-      <TeamComparison current={review.current_team} proposed={plan} players={players} />
+      <TeamComparison current={review.current_team} proposed={plan} players={players} busy={busy} onEdit={edit} />
       <FixturesSection grid={review.fixture_grid} players={players} />
       <PlanDiff plan={plan} players={players} busy={busy} onEdit={edit} />
+      {undoAvailable && <div className="edit-toast" role="status"><span>Plan updated</span><button type="button" className="button-quiet" disabled={busy} onClick={() => edit({ undo: true })}>Undo</button></div>}
       {review.chips.warnings.length > 0 && <div role="alert" className="warnings"><ul>{review.chips.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul></div>}
       <CollapsibleSection id="chip-advice" title="Chip advice" defaultOpen={false}>
         <ChipPanel chips={review.chips} showWarnings={false} />
       </CollapsibleSection>
       {!latestRun?.approved && <a className="button-secondary back-shortlist" href="/swipe">Back to Shortlist</a>}
       <p>
-        <button type="button" className="primary" onClick={() => setApproving(true)}>
+        <button type="button" className="button-primary" onClick={() => setApproving(true)}>
           Approve
         </button>
       </p>

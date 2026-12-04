@@ -42,3 +42,11 @@ decision in `docs/adr/` or `docs/GLOSSARY.md` differs from the spec, the ADR and
   [docs/agents/domain.md](docs/agents/domain.md).
 - Planned layout: `backend/` (Python, FastAPI, LangGraph), `frontend/` (React, Vite,
   TypeScript), `evals/`, `infra/`. See the spec, section 7.
+
+## CI
+
+`.github/workflows/ci.yml` runs the same checks as `make check` on every PR to `main` and every
+push to `main` (ubuntu for backend, evals and frontend; macOS only for `infra/`, which needs
+`plutil`). No secrets, no live LLM or FPL calls. The one check to require in branch protection
+is **`ci`** (it aggregates all jobs; the owner applies the setting). A `v*` tag runs
+`.github/workflows/release.yml`: checks, backend wheel, frontend bundle, GitHub Release.

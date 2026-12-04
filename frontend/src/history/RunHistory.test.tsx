@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { RunHistory } from "./RunHistory";
 
@@ -34,4 +34,16 @@ test("lists run status, gameweek, outcome and trace links", async () => {
   expect(screen.getByRole("link", { name: /Open trace/ }).getAttribute("href")).toBe(
     "http://localhost:3000/project/local/traces/trace-a",
   );
+});
+
+test("retries a failed run history load", async () => {
+  let calls = 0;
+  vi.stubGlobal("fetch", vi.fn(async () => {
+    calls += 1;
+    return calls === 1 ? new Response(JSON.stringify({ detail: "temporarily unavailable" }), { status: 503 }) : Response.json([]);
+  }));
+  render(<RunHistory />);
+  fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+  expect(await screen.findByText("No runs yet")).toBeTruthy();
+  expect(calls).toBe(2);
 });

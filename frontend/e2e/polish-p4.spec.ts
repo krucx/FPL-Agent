@@ -136,7 +136,7 @@ test("keeps each position in one row and captures a positive one-transfer compar
 });
 
 test("captures drag hints and aligned responsive pitches in both themes", async ({ page }) => {
-  mkdirSync("../docs/screenshots/ui/polish-q3", { recursive: true });
+  mkdirSync("../docs/screenshots/ui/round3-100", { recursive: true });
   await page.route("**/api/review", (route) => route.fulfill({ json: screenshotReview }));
   await page.route("**/api/players", (route) => route.fulfill({ json: searchIndex }));
   await page.goto("/");
@@ -188,7 +188,7 @@ test("captures drag hints and aligned responsive pitches in both themes", async 
         expect(sizes.scroll).toBeLessThanOrEqual(sizes.client);
       }
       await expectNoSeriousA11yIssues(page);
-      if (width !== 768) await page.screenshot({ path: `../docs/screenshots/ui/polish-q3/pitch-edit-${theme}-${width}.png`, fullPage: true });
+      await page.screenshot({ path: `../docs/screenshots/ui/round3-100/pitch-edit-${theme}-${width}.png`, fullPage: true });
       if (width === 1280 || width === 390) {
         await page.evaluate(() => {
           const source = document.querySelector<HTMLElement>('[data-testid="player-115"]')!;
@@ -200,7 +200,7 @@ test("captures drag hints and aligned responsive pitches in both themes", async 
         await expect(proposed.locator('[data-testid="player-113"]')).toHaveClass(/legal-drop/);
         await expect(proposed.locator('[data-testid="player-111"]')).toHaveClass(/illegal-drop/);
         await page.screenshot({ path: `../docs/screenshots/ui/polish-q3/pitch-edit-mid-drag-${theme}-${width}.png`, fullPage: true });
-        await proposed.locator('[data-testid="player-113"]').focus();
+        await proposed.locator('[data-testid="player-113"] .card-action').focus();
         await page.keyboard.press("Escape");
       }
     }
@@ -275,12 +275,12 @@ test("keyboard pickup and drop announces targets and Escape cancels", async ({ p
   await page.route("**/api/plans/plan1/edit", async (route) => { editBody = route.request().postDataJSON(); await route.fulfill({ json: { ...screenshotReview.plan, edited_by_owner: true } }); });
   await page.goto("/");
   const proposed = page.getByRole("region", { name: "Proposed team" });
-  const rice = proposed.locator('[data-testid="player-107"]');
+  const rice = proposed.locator('[data-testid="player-107"] .card-action');
   await rice.focus();
   await page.keyboard.press("Space");
   await expect(proposed.locator('[aria-live="polite"]')).toContainText("Rice picked up");
   for (let index = 0; index < 6; index += 1) await page.keyboard.press("ArrowDown");
-  await expect(proposed.locator('[data-testid="player-113"]')).toBeFocused();
+  await expect(proposed.locator('[data-testid="player-113"] .card-action')).toBeFocused();
   await page.keyboard.press("Enter");
   await expect.poll(() => editBody).toEqual({ lineup: { out: 107, in: 113 } });
   await expect(page.getByRole("button", { name: "Undo" })).toBeVisible();

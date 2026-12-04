@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import { readFileSync } from "node:fs";
 
 test("run, review, and dry-run approve a grounded Recommendation", async ({ page }) => {
-  await page.goto("/preferences");
+  await page.goto("/run");
   await page.getByRole("button", { name: "Run now" }).click();
   await expect(page.getByText(/^Finished · Gameweek 14/)).toBeVisible({ timeout: 30_000 });
   await expect(page.getByRole("heading", { name: "Why this Plan" })).toBeVisible();

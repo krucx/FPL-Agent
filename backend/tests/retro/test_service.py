@@ -1,0 +1,59 @@
+import json
+from dataclasses import dataclass
+
+import pytest
+
+from fpl_agent.retro import RetrospectiveService, team_id
+
+
+@dataclass
+class FakeSwipe:
+    run_id: str = "run-1"
+    gameweek: int = 13
+    player_id: int = 8
+    kind: str = "transfer"
+    decision: str = "accept"
+    created_at: str = "2026-12-01T12:00:00Z"
+
+
+class FakeSwipeSource:
+    def list_swipes(self, gameweek: int) -> list[FakeSwipe]:
+        return [FakeSwipe()] if gameweek == 13 else []
+
+
+def test_team_id_comes_from_environment_or_local_env(monkeypatch, tmp_path):
+    monkeypatch.delenv("FPL_TEAM_ID", raising=False)
+    (tmp_path / ".env").write_text("FPL_TEAM_ID=6309720\n")
+    assert team_id(tmp_path / "data") == 6309720
+    monkeypatch.setenv("FPL_TEAM_ID", "42")
+    assert team_id(tmp_path) == 42
+
+
+def test_only_final_gameweeks_can_run(make_client, routes, tmp_path):
+    routes["/api/bootstrap-static/"] = {
+        "events": [{"id": 13, "finished": False, "data_checked": False}]
+    }
+    service = RetrospectiveService(tmp_path, client=make_client(), entry_id=5)
+    with pytest.raises(ValueError, match="not final"):
+        service.run(13)
+
+
+def test_run_fetches_public_final_data_and_persists_comparison(make_client, routes, tmp_path):
+    routes["/api/bootstrap-static/"] = {
+        "events": [{"id": 13, "finished": True, "data_checked": True}],
+        "elements": [],
+        "teams": [],
+    }
+    routes["/api/entry/5/event/13/picks/"] = {"picks": [], "entry_history": {}}
+    routes["/api/entry/5/history/"] = {"current": [{"event": 13, "points": 22}]}
+    routes["/api/entry/5/transfers/"] = []
+    routes["/api/event/13/live/"] = {"elements": []}
+    service = RetrospectiveService(
+        tmp_path, client=make_client(), entry_id=5, swipe_source=FakeSwipeSource()
+    )
+    result = service.run_finalized()[0]
+    assert result["actual_points"] == 22
+    assert result["swipes"][0]["decision"] == "accept"
+    assert result["swipe_summary"] == {"accept": 1}
+    assert json.loads((tmp_path / "retrospectives.json").read_text())[0]["gameweek"] == 13
+    assert service.run_finalized() == []

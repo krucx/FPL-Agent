@@ -1,6 +1,7 @@
 import { NavLink, Navigate, Route, Routes } from "react-router-dom";
 import { PreferencesPage } from "./preferences/PreferencesPage";
 import { ReviewPage } from "./review/ReviewPage";
+import { RetrospectivePage } from "./retro/RetrospectivePage";
 
 // App shell. Each screen lives in its own folder; add a <Route> and a nav link per screen.
 export function App() {
@@ -11,6 +12,7 @@ export function App() {
         <nav aria-label="Main">
           <NavLink to="/review">Review</NavLink>
           <NavLink to="/preferences">Preferences</NavLink>
+          <NavLink to="/retrospective">Retrospective</NavLink>
         </nav>
       </header>
       <main>
@@ -18,6 +20,7 @@ export function App() {
           <Route path="/" element={<Navigate to="/review" replace />} />
           <Route path="/review" element={<ReviewPage />} />
           <Route path="/preferences" element={<PreferencesPage />} />
+          <Route path="/retrospective" element={<RetrospectivePage />} />
           <Route path="*" element={<p>Page not found.</p>} />
         </Routes>
       </main>

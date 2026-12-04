@@ -67,6 +67,9 @@
 .line { min-height: 94px; align-items:center; }
 .bench { margin-top: 8px; justify-content: flex-start; }
 .card { background: var(--surface); color: var(--foreground); border-radius: 8px; border-bottom:3px solid var(--club-accent); padding: 6px 10px; width:min(148px, 24%); min-width:0; display: grid; gap: 2px; font-size: 0.85em; overflow-wrap:anywhere; }
+.card-action { grid-column:1 / -1; display:grid; justify-items:center; gap:2px; width:100%; min-width:0; }
+.card-action[role="button"] { cursor:grab; }
+.card-action[role="button"]:focus-visible { outline:3px solid var(--primary); outline-offset:2px; border-radius:4px; }
 .player-title { display: flex; align-items: center; gap: 5px; min-width:0; }
 .card.flagged { outline: 2px solid var(--danger); }
 .card abbr { background: var(--primary); color: var(--primary-foreground); border-radius: 50%; width: 1.4em; height: 1.4em; display: inline-grid; place-items: center; margin-left: 4px; text-decoration: none; }

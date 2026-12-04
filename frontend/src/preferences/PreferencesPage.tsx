@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
 import * as Dialog from "@radix-ui/react-dialog";
 import { api } from "../api";
+import { LoadError } from "../ui/LoadError";
 import { useThemeSetting, type Theme } from "../theme";
 import { Avatar, PlayerSearch } from "../players/PlayerSearch";
 import type { Player } from "../players/search";
@@ -47,10 +48,13 @@ export function PreferencesPage() {
     if (location.pathname === "/settings" || location.pathname === "/settings/") navigate("/settings/strategy", { replace: true });
     if (!items.some((item) => item.id === active)) navigate("/settings/strategy", { replace: true });
   }, [active, location.pathname, navigate]);
-  useEffect(() => {
-    api<{ preferences: Preferences; presets: Preset[] }>("/preferences").then((data) => {
-      latest.current = data.preferences; setPrefs(data.preferences); setPresets(data.presets);
+  const loadPreferences = () => {
+    void api<{ preferences: Preferences; presets: Preset[] }>("/preferences").then((data) => {
+      latest.current = data.preferences; setPrefs(data.preferences); setPresets(data.presets); setError("");
     }).catch((reason: Error) => setError(`Could not load preferences: ${reason.message}`));
+  };
+  useEffect(() => {
+    loadPreferences();
     api<Options>("/preferences/options").then(setOptions).catch(() => setOptions(emptyOptions));
     api<{ players: Player[] }>("/players").then((index) => setPlayers(index.players)).catch(() => setPlayers([]));
   }, []);
@@ -84,7 +88,7 @@ export function PreferencesPage() {
   };
   const playerById = useMemo(() => new Map(players.map((player) => [player.id, player])), [players]);
 
-  if (error.startsWith("Could not load") && !prefs) return <p role="alert">{error}</p>;
+  if (error.startsWith("Could not load") && !prefs) return <LoadError label="Settings could not be loaded" message={error} onRetry={loadPreferences} />;
   if (!prefs) return <p>Loading preferences…</p>;
 
   const body = () => {
@@ -111,7 +115,8 @@ function AgentSettingsSection({ active }: { active: string }) {
   const [undo, setUndo] = useState<AgentSettings | null>(null);
   const [callCapDraft, setCallCapDraft] = useState("12");
   const [retryCapDraft, setRetryCapDraft] = useState("3");
-  useEffect(() => { api<AgentSettings>("/settings").then((value) => { setSettings(value); setCallCapDraft(String(value.call_cap)); setRetryCapDraft(String(value.retry_cap)); }).catch((e: Error) => setError(e.message)); }, []);
+  const load = () => { void api<AgentSettings>("/settings").then((value) => { setSettings(value); setCallCapDraft(String(value.call_cap)); setRetryCapDraft(String(value.retry_cap)); setError(""); }).catch((e: Error) => setError(e.message)); };
+  useEffect(() => { load(); }, []);
   const save = async (patch: Partial<AgentSettings>) => {
     if (!settings) return;
     const previous = settings;
@@ -125,7 +130,7 @@ function AgentSettingsSection({ active }: { active: string }) {
     }
     catch (e) { setSettings(previous); setError((e as Error).message); }
   };
-  if (!settings) return <section className="settings-card"><h2>{active === "reminders" ? "Reminders and automation" : active === "ai" ? "AI and Lessons" : "Appearance and connection"}</h2>{error ? <p role="alert">{error}</p> : <p role="status">Loading settings…</p>}</section>;
+  if (!settings) return <section className="settings-card"><h2>{active === "reminders" ? "Reminders and automation" : active === "ai" ? "AI and Lessons" : "Appearance and connection"}</h2>{error ? <LoadError label="Settings could not be loaded" message={error} onRetry={load} /> : <p role="status">Loading settings…</p>}</section>;
   const switchField = (label: string, checked: boolean, onChange: (value: boolean) => void, disabled = false) => <label className="agent-setting-switch"><span>{label}</span><input type="checkbox" role="switch" aria-label={label} checked={checked} disabled={disabled} onChange={(event) => onChange(event.target.checked)} /><span className="switch-track" aria-hidden="true"><span /></span></label>;
   return <section className="settings-card" aria-labelledby="agent-settings-title">
     <p className="eyebrow">AGENT AND APP</p><h2 id="agent-settings-title">{active === "reminders" ? "Reminders and automation" : active === "ai" ? "AI and Lessons" : "Appearance and connection"}</h2>

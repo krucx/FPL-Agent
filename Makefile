@@ -1,7 +1,7 @@
 # One command runs everything: `make check`
 .PHONY: check test lint install backend frontend evals infra fpl-login up down
 
-check: lint test
+check: lint test docs-check
 
 install:
 	cd backend && uv sync
@@ -20,6 +20,9 @@ test:
 	cd frontend && npm test
 	cd frontend && npm run e2e
 	./infra/test.sh
+
+docs-check:
+	python3 backend/scripts/check_workflow_docs.py
 
 # Fetch, check and store the Snapshot of the next Gameweek (read-only, no sign-in)
 snapshot:

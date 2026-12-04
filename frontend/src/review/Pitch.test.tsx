@@ -13,3 +13,12 @@ test("keeps the pitch card compact and exposes extra player details in its toolt
   expect(card.querySelector(".card-details")?.getAttribute("title")).toContain("Muscle injury");
   expect(within(card).queryByText(/Muscle injury/)).toBeNull();
 });
+
+test("announces editable player cards as named actions with keyboard instructions", () => {
+  render(<Pitch label="Proposed team" xi={[p(2, "Salah", "MID", { club: "Liverpool" })]} bench={[]} captain={2} vice={null} editable />);
+  const action = screen.getByRole("button", { name: "Salah 4.2 pts" });
+  expect(action.getAttribute("aria-describedby")).toBeTruthy();
+  expect(action.getAttribute("aria-description")).toContain("Midfielder for Liverpool");
+  expect(action.getAttribute("aria-description")).toContain("use an arrow key to choose a target");
+  expect(screen.getByRole("button", { name: "Pick up captain badge" })).toBeTruthy();
+});

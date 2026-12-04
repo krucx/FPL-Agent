@@ -4,7 +4,7 @@ import { RunHistory } from "./RunHistory";
 
 afterEach(() => vi.unstubAllGlobals());
 
-test("lists past recommendations with outcomes and trace links", async () => {
+test("lists run status, gameweek, outcome and trace links", async () => {
   vi.stubGlobal(
     "fetch",
     vi.fn(() =>
@@ -29,8 +29,9 @@ test("lists past recommendations with outcomes and trace links", async () => {
   render(<RunHistory />);
 
   expect(await screen.findByText("Gameweek 14")).toBeTruthy();
-  expect(screen.getByText("61 actual points")).toBeTruthy();
-  expect(screen.getByRole("link", { name: "Open trace" }).getAttribute("href")).toBe(
+  expect(screen.getByText("Done", { exact: true })).toBeTruthy();
+  expect(screen.getByText("61 points")).toBeTruthy();
+  expect(screen.getByRole("link", { name: /Open trace/ }).getAttribute("href")).toBe(
     "http://localhost:3000/project/local/traces/trace-a",
   );
 });

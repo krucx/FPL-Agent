@@ -21,7 +21,7 @@ from fpl_agent.workflow import (
     RecommendationWorkflow,
     Run,
 )
-from plan_helpers import team
+from plan_helpers import TAKEN, team
 
 
 def make_workflow(tmp_path: Path, script: list[object], **kw: Any) -> RecommendationWorkflow:
@@ -280,14 +280,17 @@ def test_an_unexpected_error_is_an_owner_visible_failure(tmp_path: Path) -> None
 
 
 def test_a_paused_run_survives_a_restart(tmp_path: Path) -> None:
-    first = make_workflow(tmp_path, [], interrupt_before=("optimise",))
+    def fixed_now() -> datetime:
+        return TAKEN + timedelta(minutes=30)
+
+    first = make_workflow(tmp_path, [], interrupt_before=("optimise",), now=fixed_now)
     paused = first.run()
     first.close()
     assert paused.status == "running"
     assert AgentStore(tmp_path / "agent.db").unfinished_runs() == [paused.run_id]
 
     # a new process: fresh workflow object over the same files
-    second = make_workflow(tmp_path, [reply(GOOD_EXPLANATION)])
+    second = make_workflow(tmp_path, [reply(GOOD_EXPLANATION)], now=fixed_now)
     run = second.resume(paused.run_id)
 
     assert run.status == "done"

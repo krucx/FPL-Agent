@@ -21,6 +21,7 @@
 | 10 | Photos | Pull every player photo (about 700) into the local image cache so none are missing; faces do not change. |
 | 11 | Settings | Stays as it is. |
 | 12 | History | Run history stays a read-only log for now (see Deferred). |
+| 13 | Shortlist card status | The reaction stamp (Accept, Reject, Skip, Lock) overlays the price corner of the card and the price shifts down slightly so the label never hides it. *Assumption:* the same stamp also shows on a card that already has a saved reaction, not only while dragging. |
 
 ## Decisions and assumptions
 
@@ -49,5 +50,6 @@
 | P4 | Team comparison: pitch background, current vs proposed, merged bench | P3 |
 | P5 | Plan summary as player cards and stat tiles | P3 |
 | P6 | Fixtures: club badges and collapsible | P3 |
+| P7 | Shortlist card: stamp overlays the price | none |
 
-P1, P2 and P3 run in parallel. P4, P5 and P6 follow P3 and touch the same page, so they merge one at a time. P2 is not a blocker (images fall back to initials) but gives the best screenshots.
+P1, P2, P3 and P7 run in parallel. P4, P5 and P6 follow P3 and touch the same page, so they merge one at a time. P2 is not a blocker (images fall back to initials) but gives the best screenshots.

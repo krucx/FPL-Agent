@@ -93,6 +93,9 @@ def _snapshot_from_history(history: HistoryReplay) -> Snapshot:
     selected = set(raw.get("candidate_ids", []))
     picks = raw.get("picks_before_gameweek") or {}
     selected.update(int(p["element"]) for p in picks.get("picks", []))
+    fixtures_by_id = {
+        int(fixture["id"]): fixture for fixture in raw["fixtures"] if fixture.get("id") is not None
+    }
     previous: dict[int, dict[str, Any]] = {}
     for player_id, rows in raw.get("player_history", {}).items():
         valid = sorted(
@@ -111,6 +114,11 @@ def _snapshot_from_history(history: HistoryReplay) -> Snapshot:
         )
         last = previous.get(player_id)
         if last:
+            fixture = fixtures_by_id.get(int(last.get("fixture", 0)))
+            if fixture is not None:
+                player["team"] = int(
+                    fixture["team_h"] if last.get("was_home") else fixture["team_a"]
+                )
             if last.get("value") is not None:
                 player["now_cost"] = int(last["value"])
             player["minutes"] = sum(int(r.get("minutes", 0)) for r in rows)
@@ -130,11 +138,11 @@ def _snapshot_from_history(history: HistoryReplay) -> Snapshot:
             player["expected_assists_per_90"] = str(
                 sum(float(r.get("expected_assists", 0) or 0) for r in rows) / played
             )
-        # Availability is intentionally approximate: use target-GW minutes only to flag whether
-        # a player appeared, and do not feed target points into the projection.
-        played_target = history.minutes_played.get(player_id, 0) > 0
-        player["status"] = "a" if played_target else "u"
-        player["chance_of_playing_next_round"] = 100 if played_target else 0
+        # Do not feed target-GW availability or points into the pre-deadline Plan. Historical
+        # minutes remain available separately to the deterministic scorer as approximate
+        # availability after the Plan has been produced.
+        player["status"] = "a"
+        player["chance_of_playing_next_round"] = 100
         elements.append(player)
     bootstrap["elements"] = elements
     now = datetime.now(UTC)
@@ -166,11 +174,52 @@ def _team_from_history(history: HistoryReplay) -> Team:
     for gw in range(1, history.gameweek):
         count = sum(1 for transfer in all_transfers if int(transfer.get("event", 0)) == gw)
         free_transfers = max(1, min(cap, free_transfers - count + 1))
+    elements = {int(player["id"]): player for player in raw["bootstrap"]["elements"]}
+    player_history = raw.get("player_history", {})
+    selling_prices = {
+        int(pick["element"]): _historical_selling_price(
+            int(pick["element"]),
+            history.gameweek,
+            elements,
+            player_history,
+            all_transfers,
+        )
+        for pick in picks
+    }
     return Team(
-        tuple(OwnedPlayer(int(p["element"]), int(p["selling_price"])) for p in picks),
+        tuple(OwnedPlayer(int(p["element"]), selling_prices[int(p["element"])]) for p in picks),
         int(prior_row.get("bank", 0)),
         free_transfers,
     )
+
+
+def _historical_selling_price(
+    player_id: int,
+    gameweek: int,
+    elements: dict[int, dict[str, Any]],
+    player_history: dict[int, list[dict[str, Any]]],
+    transfers: list[dict[str, Any]],
+) -> int:
+    """Reconstruct the historical FPL sell price; public picks omit ``selling_price``."""
+    element = elements.get(player_id, {})
+    start_price = int(element.get("now_cost", 0)) - int(element.get("cost_change_start", 0))
+    price_rows = [
+        row
+        for row in player_history.get(player_id, [])
+        if int(row.get("round", gameweek)) < gameweek and row.get("value") is not None
+    ]
+    current_price = int(price_rows[-1]["value"]) if price_rows else start_price
+    purchases = [
+        row
+        for row in transfers
+        if int(row.get("event", gameweek)) < gameweek
+        and int(row.get("element_in", 0)) == player_id
+        and row.get("element_in_cost") is not None
+    ]
+    purchase_price = int(purchases[-1]["element_in_cost"]) if purchases else start_price
+    if current_price <= purchase_price:
+        return current_price
+    return purchase_price + (current_price - purchase_price) // 2
 
 
 def _preference_adherence(plan: dict[str, Any], prefs: Preferences, gameweek: int) -> float:

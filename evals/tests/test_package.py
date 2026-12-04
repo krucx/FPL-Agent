@@ -106,7 +106,10 @@ def test_history_loader_reads_only_a_finished_gameweek_from_the_current_fpl_seas
                                     "deadline_time": "2026-09-19T10:00:00Z",
                                 }
                             ],
-                            "elements": [{"id": 1, "element_type": 1}],
+                            "elements": [
+                                {"id": 1, "element_type": 1},
+                                {"id": 2, "element_type": 1},
+                            ],
                         }
                     },
                 )()
@@ -116,7 +119,10 @@ def test_history_loader_reads_only_a_finished_gameweek_from_the_current_fpl_seas
                     (),
                     {
                         "body": {
-                            "elements": [{"id": 1, "stats": {"total_points": 7, "minutes": 90}}]
+                            "elements": [
+                                {"id": 1, "stats": {"total_points": 50, "minutes": 90}},
+                                {"id": 2, "stats": {"total_points": 1, "minutes": 90}},
+                            ]
                         }
                     },
                 )()
@@ -127,25 +133,38 @@ def test_history_loader_reads_only_a_finished_gameweek_from_the_current_fpl_seas
                     {
                         "body": {
                             "history": [
-                                {"round": 3, "value": 54},
-                                {"round": 4, "value": 55},
+                                {"round": 3, "value": 54, "total_points": 1},
+                                {"round": 4, "value": 55, "total_points": 50},
                             ]
                         }
                     },
+                )()
+            if path == "/element-summary/2/":
+                return type(
+                    "Response",
+                    (),
+                    {"body": {"history": [{"round": 3, "value": 50, "total_points": 4}]}},
                 )()
             if path == "/fixtures/":
                 return type("Response", (), {"body": [{"event": 4}]})()
             raise AssertionError(path)
 
     client = Client()
-    history = load_gameweek_history(client, 4, cache_dir=tmp_path)
+    history = load_gameweek_history(
+        client,
+        4,
+        cache_dir=tmp_path,
+        candidate_limit_per_position=1,
+        extra_candidate_ids=[1],
+    )
     first_request_count = len(client.requests)
     same_history = load_gameweek_history(client, 4, cache_dir=tmp_path)
 
-    assert history.actual_points == {1: 7}
-    assert history.minutes_played == {1: 90}
+    assert history.actual_points == {1: 50, 2: 1}
+    assert history.minutes_played == {1: 90, 2: 90}
     assert history.season_start_year == history.current_season_start_year == 2026
-    assert history.raw["player_history"][1] == [{"round": 3, "value": 54}]
+    assert history.raw["player_history"][1] == [{"round": 3, "value": 54, "total_points": 1}]
+    assert history.raw["candidate_ids"] == [1, 2]
     assert same_history.gameweek == 4
     assert len(client.requests) == first_request_count
     assert list(tmp_path.glob("*.json"))
@@ -222,6 +241,7 @@ def test_history_replay_runs_recommendation_workflow_with_fake_router_and_select
                 "element_type": position,
                 "team": team,
                 "now_cost": 50,
+                "cost_change_start": 0,
                 "web_name": f"Player{player_id}",
                 "status": "a",
                 "chance_of_playing_next_round": 100,
@@ -234,7 +254,7 @@ def test_history_replay_runs_recommendation_workflow_with_fake_router_and_select
                 "total_points": 10,
             }
         )
-        picks.append({"element": player_id, "selling_price": 50})
+        picks.append({"element": player_id, "position": player_id})
         points[player_id] = player_id
         minutes[player_id] = 90
         position_by_player[player_id] = position
@@ -302,6 +322,15 @@ def test_history_replay_runs_recommendation_workflow_with_fake_router_and_select
             },
             "picks_before_gameweek": {"picks": picks},
             "entry_history_current": [{"event": 1, "bank": 0, "value": 750}],
+            "transfers_before_gameweek": [
+                {
+                    "event": 1,
+                    "element_in": 2,
+                    "element_in_cost": 53,
+                    "element_out": 15,
+                    "element_out_cost": 50,
+                }
+            ],
             "transfers_for_gameweek": [],
         },
     )
@@ -326,6 +355,84 @@ def test_history_replay_runs_recommendation_workflow_with_fake_router_and_select
     assert result.score.replay_label == "approximate availability"
     assert result.score.realised_points > 0
     assert result.preferences == Preferences().model_dump(mode="json")
+
+
+def test_history_team_reconstructs_selling_prices_from_fpl_history_schema():
+    from fpl_evals.runner import HistoryReplay
+    from fpl_evals.workflow import _team_from_history
+
+    elements = [
+        {"id": player_id, "now_cost": 50, "cost_change_start": 0} for player_id in range(1, 16)
+    ]
+    picks = [{"element": player_id, "position": player_id} for player_id in range(1, 16)]
+    history = HistoryReplay(
+        2026,
+        2026,
+        2,
+        {},
+        {},
+        raw={
+            "bootstrap": {"elements": elements, "game_settings": {"transfers_cap": 5}},
+            "picks_before_gameweek": {"picks": picks},
+            "entry_history_current": [{"event": 1, "bank": 0, "value": 750}],
+            "player_history": {
+                1: [{"round": 1, "value": 55}],
+                2: [{"round": 1, "value": 57}],
+            },
+            "transfers_before_gameweek": [{"event": 1, "element_in": 2, "element_in_cost": 53}],
+        },
+    )
+
+    team = _team_from_history(history)
+
+    assert team.players[0].selling_price == 52
+    assert team.players[1].selling_price == 55
+
+
+def test_history_snapshot_uses_the_players_historical_club():
+    from fpl_evals.runner import HistoryReplay
+    from fpl_evals.workflow import _snapshot_from_history
+
+    history = HistoryReplay(
+        2026,
+        2026,
+        2,
+        {},
+        {},
+        raw={
+            "bootstrap": {
+                "events": [{"id": 2, "deadline_time": "2026-08-08T10:00:00Z"}],
+                "elements": [{"id": 1, "team": 99, "element_type": 2}],
+            },
+            "fixtures": [
+                {"id": 11, "event": 1, "team_h": 5, "team_a": 6},
+                {"id": 12, "event": 2, "team_h": 6, "team_a": 5},
+            ],
+            "candidate_ids": [1],
+            "player_history": {1: [{"round": 1, "fixture": 11, "was_home": False}]},
+        },
+    )
+
+    snapshot = _snapshot_from_history(history)
+
+    assert snapshot.bootstrap["elements"][0]["team"] == 6
+    assert snapshot.bootstrap["elements"][0]["status"] == "a"
+    assert snapshot.bootstrap["elements"][0]["chance_of_playing_next_round"] == 100
+
+
+def test_history_candidate_pool_uses_pre_gameweek_points():
+    from fpl_evals.history import _top_candidates_from_history
+
+    candidates = _top_candidates_from_history(
+        {
+            1: [{"round": 1, "total_points": 1}, {"round": 2, "total_points": 2}],
+            2: [{"round": 1, "total_points": 4}, {"round": 2, "total_points": 3}],
+        },
+        {1: 3, 2: 3},
+        limit_per_position=1,
+    )
+
+    assert candidates == [2]
 
 
 def test_fpl_eval_cli_requires_login_without_fetching_history(monkeypatch, capsys):

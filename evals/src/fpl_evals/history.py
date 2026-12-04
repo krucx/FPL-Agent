@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import time
+from collections.abc import Iterable
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -37,7 +38,13 @@ class FplHistorySource:
         self.cache_ttl_s = cache_ttl_s
         self.clock = clock
 
-    def load(self, gameweek: int, *, team_id: int | None = None) -> HistoryReplay:
+    def load(
+        self,
+        gameweek: int,
+        *,
+        team_id: int | None = None,
+        extra_candidate_ids: Iterable[int] = (),
+    ) -> HistoryReplay:
         if gameweek < 1:
             raise ValueError("Gameweek must be positive")
         bootstrap = self._get("/bootstrap-static/")
@@ -54,7 +61,6 @@ class FplHistorySource:
         }
         minutes = {int(item["id"]): int(item["stats"].get("minutes", 0)) for item in live_elements}
         positions = {int(p["id"]): int(p["element_type"]) for p in bootstrap["elements"]}
-        candidate_ids = _top_candidates(live_elements, positions, self.candidate_limit)
         prior_picks = None
         season_history: list[dict[str, Any]] = []
         target_transfers: list[dict[str, Any]] = []
@@ -74,15 +80,21 @@ class FplHistorySource:
             if row and row.get("points") is not None:
                 owner_points = int(row["points"])
 
-        player_ids = sorted(set(candidate_ids) | squad_ids)
-        player_history: dict[int, list[dict[str, Any]]] = {}
-        for player_id in player_ids:
+        # Fetch pre-GW histories before building the candidate pool. Using target-GW scores to
+        # decide which players the optimiser can see leaks the outcome into the recommendation.
+        prior_history: dict[int, list[dict[str, Any]]] = {}
+        for player_id in sorted(positions):
             body = self._get(f"/element-summary/{player_id}/")
-            # `history` is the current season; ignore `history_past` and the target GW to avoid
-            # leaking the outcome being evaluated into the pre-deadline Projection.
-            player_history[player_id] = [
+            # `history` is the current season; ignore target and later rounds.
+            prior_history[player_id] = [
                 row for row in body.get("history", []) if int(row["round"]) < gameweek
             ]
+        candidate_ids = sorted(
+            set(_top_candidates_from_history(prior_history, positions, self.candidate_limit))
+            | {int(player_id) for player_id in extra_candidate_ids}
+        )
+        player_ids = sorted(set(candidate_ids) | squad_ids)
+        player_history = {pid: prior_history.get(pid, []) for pid in player_ids}
         fixtures = self._get("/fixtures/")
         season_year = min(
             datetime.fromisoformat(item["deadline_time"]).year for item in bootstrap["events"]
@@ -134,19 +146,19 @@ class FplHistorySource:
 HistoryReplaySource = FplHistorySource
 
 
-def _top_candidates(
-    live_elements: list[dict[str, Any]],
+def _top_candidates_from_history(
+    player_history: dict[int, list[dict[str, Any]]],
     positions: dict[int, int],
     limit_per_position: int,
 ) -> list[int]:
     grouped: dict[int, list[tuple[int, int]]] = {}
-    for item in live_elements:
-        player_id = int(item["id"])
-        position = positions.get(player_id)
-        if position is None:
+    for player_id, rows in player_history.items():
+        position = positions.get(int(player_id))
+        if position is None or not rows:
             continue
-        points = int(item.get("stats", {}).get("total_points", 0))
-        grouped.setdefault(position, []).append((player_id, points))
+        recent = rows[-3:]
+        points = sum(int(row.get("total_points", 0)) for row in recent)
+        grouped.setdefault(position, []).append((int(player_id), points))
     return [
         player_id
         for position in sorted(grouped)
@@ -163,10 +175,11 @@ def load_gameweek_history(
     entry_id: int | None = None,
     cache_dir: Path | None = None,
     candidate_limit_per_position: int = 5,
+    extra_candidate_ids: Iterable[int] = (),
 ) -> HistoryReplay:
     """Compatibility function around the reusable FPL history source."""
     return FplHistorySource(
         client,
         cache_dir=cache_dir,
         candidate_limit_per_position=candidate_limit_per_position,
-    ).load(gameweek, team_id=entry_id)
+    ).load(gameweek, team_id=entry_id, extra_candidate_ids=extra_candidate_ids)

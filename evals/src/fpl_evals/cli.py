@@ -90,11 +90,16 @@ def main(
         saved_preferences = AgentStore(args.data_dir / "agent.db").load_preferences()
         api = client or FplClient()
         api.set_tracer(tracer)
+        preference_player_ids = {bet.player_id for bet in saved_preferences.conviction_bets}
         history = HistoryReplaySource(
             api,
             cache_dir=args.data_dir / "eval-cache",
             candidate_limit_per_position=4,
-        ).load(args.gameweek, team_id=team_id)
+        ).load(
+            args.gameweek,
+            team_id=team_id,
+            extra_candidate_ids=preference_player_ids,
+        )
         engine = WorkflowReplayEngine(preferences=saved_preferences, tracer=tracer)
         selected_router_factory = router_factory or _router_factory(args.data_dir, tracer=tracer)
         result = run_evaluation(

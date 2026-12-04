@@ -10,18 +10,38 @@ const currentXI = [
   p(110, "Haaland", "FWD"),
 ];
 const incoming = p(115, "Palmer", "MID", { price: 105, projected_points: 7.7 });
+const currentBench = [p(111, "Flekken", "GK"), p(112, "Lewis", "DEF"), p(113, "Gordon", "MID"), p(114, "Watkins", "FWD")];
+const swapIn = p(116, "Bowen", "MID", { price: 55, projected_points: 6.8 });
+const fixturePlayers = [...currentXI, ...currentBench, incoming, swapIn];
+const searchIndex = {
+  gameweek: 14,
+  snapshot_time: "2026-12-04T11:00:00Z",
+  players: fixturePlayers.map((player) => ({
+    id: player.id,
+    web_name: player.name,
+    full_name: player.name,
+    club_name: player.club,
+    club_code: player.club,
+    position: ({ GK: "Goalkeeper", DEF: "Defender", MID: "Midfielder", FWD: "Forward" } as const)[player.position],
+    price: player.price / 10,
+    availability: "Available",
+    photo_url: null,
+    badge_url: null,
+    projected_points: player.projected_points,
+  })),
+};
 const screenshotReview = {
   ...review,
   current_team: {
     xi: currentXI,
-    bench: [p(111, "Flekken", "GK"), p(112, "Lewis", "DEF"), p(113, "Gordon", "MID"), p(114, "Watkins", "FWD")],
+    bench: currentBench,
     captain: 110, vice_captain: 106, bank: 5, free_transfers: 1,
   },
   plan: {
     ...review.plan,
     transfers: [{ out: currentXI[6]!, in: incoming, points_diff: 3.5 }],
     xi: currentXI.map((player) => player.id === 106 ? incoming : player),
-    bench: [p(111, "Flekken", "GK"), p(112, "Lewis", "DEF"), p(113, "Gordon", "MID"), p(114, "Watkins", "FWD")],
+    bench: currentBench,
     captain: currentXI[10]!, vice_captain: incoming,
     bank_after: 0, hit_cost: 0, hits: 0,
     projected_points: 61.3, keep_points: 57.8, net_gain: 3.5, warnings: [],
@@ -29,6 +49,20 @@ const screenshotReview = {
 };
 
 test("team comparison updates after a swap, works by keyboard, and has accessible desktop and phone views", async ({ page }) => {
+  await page.route("**/api/review", (route) => route.fulfill({ json: screenshotReview }));
+  await page.route("**/api/players", (route) => route.fulfill({ json: searchIndex }));
+  await page.route("**/api/plans/plan1/edit", async (route) => {
+    const { swap } = route.request().postDataJSON() as { swap: { out: number; in: number } };
+    const out = fixturePlayers.find((player) => player.id === swap.out)!;
+    const inn = fixturePlayers.find((player) => player.id === swap.in)!;
+    const plan = {
+      ...screenshotReview.plan,
+      id: "plan2",
+      transfers: [...screenshotReview.plan.transfers, { out, in: inn, points_diff: 2.1 }],
+      xi: screenshotReview.plan.xi.map((player) => player.id === out.id ? inn : player),
+    };
+    await route.fulfill({ json: plan });
+  });
   await page.goto("/");
   const retry = page.getByRole("button", { name: "Retry" });
   if (await retry.isVisible().catch(() => false)) {
@@ -43,18 +77,19 @@ test("team comparison updates after a swap, works by keyboard, and has accessibl
   const proposed = page.getByRole("region", { name: "Proposed team" });
   await expect(current).toBeVisible();
   await expect(proposed).toBeVisible();
-  const playerOut = await current.locator(".card strong").last().innerText();
+  const playerOut = "Rice";
   const proposedBeforeSwap = await proposed.locator(".card strong").allTextContents();
   await page.getByText("Edit this Plan").click();
   const out = page.getByRole("combobox", { name: "Swap out" });
   await out.fill(playerOut);
   await page.getByRole("option", { name: new RegExp(playerOut) }).click();
   const incoming = page.getByRole("combobox", { name: "Swap in" });
-  await incoming.fill("FWD");
+  await incoming.fill("Bowen");
   await page.locator('[role="option"]:not([aria-disabled="true"])').first().click();
   await page.getByRole("button", { name: /Re-optimise with this swap/ }).click();
   await expect.poll(() => proposed.locator(".card strong").allTextContents()).not.toEqual(proposedBeforeSwap);
   await expect(proposed.getByText(playerOut, { exact: true })).toHaveCount(0);
+  await expect(proposed.getByText("Bowen", { exact: true })).toBeVisible();
   await expect(current.getByText(playerOut, { exact: true })).toBeVisible();
   await expectNoSeriousA11yIssues(page);
 

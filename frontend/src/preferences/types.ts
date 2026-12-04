@@ -1,0 +1,83 @@
+// Shapes of the workflow API (backend: fpl_agent.workflow).
+
+export type BetKind = "lock" | "ban";
+
+export interface ConvictionBet {
+  player_id: number;
+  kind: BetKind;
+  until_gw: number | null;
+}
+
+export interface FormationBound {
+  position: number;
+  min: number;
+  max: number;
+}
+
+export interface Preferences {
+  strategy: string;
+  presets: string[];
+  conviction_bets: ConvictionBet[];
+  formation: FormationBound[];
+  hit_policy: { margin: number | null; max_hits: number | null };
+  horizon: number;
+}
+
+export interface Preset {
+  key: string;
+  label: string;
+  description: string;
+  rules: Record<string, number>;
+}
+
+export interface Position {
+  id: number;
+  name: string;
+  short: string;
+  min_play: number;
+  max_play: number;
+}
+
+export interface PlayerOption {
+  id: number;
+  name: string;
+  team: string;
+  position: number;
+}
+
+export interface Options {
+  gameweek: number | null;
+  positions: Position[];
+  players: PlayerOption[];
+}
+
+export interface SolverRules {
+  risk_aversion: number;
+  hit_margin: number;
+  max_hits: number;
+  free_transfer_value: number;
+  horizon: number;
+  formation: Record<string, [number, number]>;
+  locks: number[];
+  bans: number[];
+}
+
+export interface Run {
+  run_id: string;
+  status: "running" | "done" | "failed";
+  started_at: string;
+  gameweek: number | null;
+  plan: Record<string, unknown> | null;
+  rules: SolverRules | null;
+  explanation: { summary: string; risks: string[]; source: "llm" | "deterministic" } | null;
+  notices: string[];
+  lessons_applied: string[];
+  failure: {
+    stage: string;
+    message: string;
+    manual_fallback: { text: string; url: string };
+  } | null;
+  llm_calls: number;
+  finished_at: string | null;
+  elapsed_s: number | null;
+}

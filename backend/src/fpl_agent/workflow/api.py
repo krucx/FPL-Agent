@@ -1,0 +1,61 @@
+"""Workflow endpoints: read and save Preferences, start a Run on demand, read a Run."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import APIRouter, HTTPException, Request
+
+from fpl_agent.workflow.preferences import Preferences
+from fpl_agent.workflow.service import InvalidPreferences, RunInProgress, WorkflowService
+
+workflow_router = APIRouter()
+
+__all__ = ["WorkflowService", "workflow_router"]
+
+
+def _svc(request: Request) -> WorkflowService:
+    svc: WorkflowService = request.app.state.workflow
+    return svc
+
+
+@workflow_router.get("/preferences")
+def get_preferences(request: Request) -> dict[str, Any]:
+    return _svc(request).preferences()
+
+
+@workflow_router.put("/preferences")
+def put_preferences(prefs: Preferences, request: Request) -> dict[str, Any]:
+    try:
+        return _svc(request).save_preferences(prefs)
+    except InvalidPreferences as e:
+        raise HTTPException(422, str(e)) from e
+
+
+@workflow_router.get("/preferences/options")
+def preference_options(request: Request) -> dict[str, Any]:
+    return _svc(request).options()
+
+
+@workflow_router.post("/runs", status_code=202)
+def start_run(request: Request) -> dict[str, str]:
+    try:
+        return {"run_id": _svc(request).start_run()}
+    except RunInProgress as e:
+        raise HTTPException(409, f"Run {e} is still in progress") from e
+
+
+@workflow_router.get("/runs/latest")
+def latest_run(request: Request) -> dict[str, Any]:
+    run = _svc(request).latest_run()
+    if run is None:
+        raise HTTPException(404, "no Run yet")
+    return run
+
+
+@workflow_router.get("/runs/{run_id}")
+def get_run(run_id: str, request: Request) -> dict[str, Any]:
+    run = _svc(request).get_run(run_id)
+    if run is None:
+        raise HTTPException(404, "unknown Run")
+    return run

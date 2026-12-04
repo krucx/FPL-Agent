@@ -31,3 +31,16 @@ approval and shows the manual checklist; it does not write to FPL.
 `make check` includes a headless-Chromium end-to-end test of the approval flow
 (`frontend/e2e`); `make install` fetches the browser. On Ubuntu CI run
 `npx playwright install --with-deps chromium` first (CI does).
+
+## Preferences and the Recommendation workflow
+
+The Preferences page (`/preferences`) holds your strategy (free text and presets), Conviction
+bets (Lock or Ban, optionally until a Gameweek), formation limits, Hit policy and Horizon, saved
+in `data/agent.db`. **Run now** (or `cd backend && uv run fpl-agent --data-dir ../data run`)
+fetches the Snapshot, has the LLM turn the strategy text into solver rules (schema-checked and
+grounded), applies Lessons, optimises and explains the Plan through the grounding validator.
+If the LLM fails, the run still finishes: the last good rules plus presets, or a plain summary,
+with a notice. Any other failure shows the step and the manual fallback. LLM calls go to Claude
+Code, then Codex; put a router config in `data/llm.json` to change that. Runs are checkpointed in
+SQLite, so one cut off by a restart carries on when the app starts. The review page uses the
+latest Run's rules. Nothing is written to FPL.

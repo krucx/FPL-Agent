@@ -12,6 +12,7 @@ test("review, approve, record the approval and show the manual checklist", async
 
   await page.getByRole("button", { name: "Approve" }).click();
   await expect(page.getByRole("alert").getByText(/Doubtful: P99/)).toBeVisible();
+  await expect(page.getByRole("alert").getByText(/Fallback used: the latest Run failed/)).toBeVisible();
   await expect(page.getByText("Plan is still valid.")).toBeVisible();
   await page.getByRole("button", { name: "Confirm approval" }).click();
 

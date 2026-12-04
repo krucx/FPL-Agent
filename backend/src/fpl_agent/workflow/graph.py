@@ -1,0 +1,396 @@
+"""The Recommendation workflow (LangGraph): fetch the Snapshot, interpret the owner's
+Preferences, project, load Lessons, optimise, explain.
+
+State is checkpointed in SQLite after every node, so a Run stopped part-way (a pause, a crash, a
+restart) continues with `resume`. Every failure ends the Run in an owner-visible failure state
+with the manual fallback; an LLM failure never does (it falls back to deterministic output and
+adds a notice). No FPL write happens here.
+"""
+
+from __future__ import annotations
+
+import json
+import operator
+import sqlite3
+import time
+import uuid
+from collections.abc import Callable
+from dataclasses import asdict
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Annotated, Any, TypedDict
+
+from langgraph.checkpoint.sqlite import SqliteSaver
+from langgraph.graph import END, START, StateGraph
+from langgraph.graph.state import CompiledStateGraph
+
+from fpl_agent.fpl_client import FplApiError, FplClient
+from fpl_agent.llm.backends import redact
+from fpl_agent.llm.router import Router
+from fpl_agent.plan import LocksClashError, OwnedPlayer, Plan, Projection, Team, Transfer
+from fpl_agent.plan.optimiser import make_plan
+from fpl_agent.plan.projections import project
+from fpl_agent.snapshot import (
+    Snapshot,
+    SnapshotStore,
+    StaleSnapshotError,
+    build_snapshot,
+    validate,
+)
+from fpl_agent.workflow.explain import explain_plan
+from fpl_agent.workflow.interpret import LastGood, interpret_preferences
+from fpl_agent.workflow.lessons import apply_lessons
+from fpl_agent.workflow.preferences import to_plan_rules
+from fpl_agent.workflow.store import AgentStore, Run
+
+FPL_TRANSFERS_URL = "https://fantasy.premierleague.com/transfers"
+MANUAL_FALLBACK = {
+    "text": (
+        "Nothing was changed on your FPL team. You can still make this Gameweek's transfers, "
+        "captain and bench order by hand on the FPL site before the Deadline."
+    ),
+    "url": FPL_TRANSFERS_URL,
+}
+TIME_BUDGET_S = 300.0  # target: a Run finishes within 5 minutes
+LLM_RESERVE_S = 120.0  # no LLM call starts later than this before the budget ends
+NODES = ("fetch", "interpret", "project", "lessons", "optimise", "explain")
+
+
+class State(TypedDict, total=False):
+    run_id: str
+    started_at: str
+    snapshot_path: str
+    gameweek: int
+    team: dict[str, Any]
+    rules: dict[str, Any]
+    projections: dict[str, Any]
+    lessons_applied: list[str]
+    plan: dict[str, Any]
+    explanation: dict[str, Any]
+    notices: Annotated[list[str], operator.add]
+    llm_calls: Annotated[int, operator.add]
+    failure: dict[str, Any] | None
+
+
+SnapshotSource = Callable[[], Snapshot]
+TeamSource = Callable[[Snapshot], Team]
+
+
+def live_snapshot(client: FplClient | None = None) -> SnapshotSource:
+    """Fetch the next-GW Snapshot from the FPL API and refuse a stale or inconsistent one."""
+
+    def fetch() -> Snapshot:
+        snap = build_snapshot(client or FplClient())
+        problems = validate(snap, now=datetime.now(UTC))
+        if problems:
+            raise StaleSnapshotError(problems)
+        return snap
+
+    return fetch
+
+
+class RecommendationWorkflow:
+    def __init__(
+        self,
+        *,
+        store: AgentStore,
+        snapshots: SnapshotStore,
+        fetch_snapshot: SnapshotSource,
+        fetch_team: TeamSource,
+        router_factory: Callable[[], Router],
+        fetch_attempts: int = 3,
+        retry_delay_s: float = 10.0,
+        time_budget_s: float = TIME_BUDGET_S,
+        llm_reserve_s: float = LLM_RESERVE_S,
+        sleep: Callable[[float], None] = time.sleep,
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        interrupt_before: tuple[str, ...] = (),
+    ) -> None:
+        self.store, self.snapshots = store, snapshots
+        self._fetch_snapshot, self._fetch_team = fetch_snapshot, fetch_team
+        self._router_factory = router_factory
+        self._attempts, self._delay, self._sleep = fetch_attempts, retry_delay_s, sleep
+        self._budget, self._reserve, self._now = time_budget_s, llm_reserve_s, now
+        self._routers: dict[str, Router] = {}
+        self._snaps: dict[str, Snapshot] = {}
+        self._conn = sqlite3.connect(store.path, check_same_thread=False)
+        self.graph = self._build(list(interrupt_before))
+
+    def close(self) -> None:
+        self._conn.close()
+
+    # ---- running ------------------------------------------------------------------------
+
+    def run(self, run_id: str | None = None) -> Run:
+        run_id = run_id or new_run_id()
+        started = self._now().isoformat()
+        self.store.save_run(Run(run_id, "running", started))
+        return self._drive(run_id, {"run_id": run_id, "started_at": started})
+
+    def resume(self, run_id: str) -> Run:
+        """Continue a Run from its last checkpoint (after a pause or a restart), provided the
+        FPL data it was working from is still current."""
+        values = self.graph.get_state({"configurable": {"thread_id": run_id}}).values
+        if values.get("snapshot_path") and not values.get("failure"):
+            problems = validate(self._snap(values), now=self._now())
+            if problems:
+                run = self._failed(
+                    run_id,
+                    values["started_at"],
+                    "resume",
+                    "The paused Run's FPL data is no longer current ("
+                    + "; ".join(problems)
+                    + "); start a new Run.",
+                )
+                self.store.save_run(run)
+                return run
+        return self._drive(run_id, None)
+
+    def _drive(self, run_id: str, inp: State | None) -> Run:
+        cfg: Any = {"configurable": {"thread_id": run_id}}
+        if inp is not None or self.graph.get_state(cfg).values:
+            try:
+                self.graph.invoke(inp, cfg)
+            except Exception as e:  # outside any step (e.g. the checkpointer): still owner-visible
+                known = self.store.get_run(run_id)
+                started = known.started_at if known else self._now().isoformat()
+                message = f"The Run stopped unexpectedly: {type(e).__name__}: {redact(str(e))}"
+                run = self._failed(run_id, started, "run", message)
+                self.store.save_run(run)
+                return run
+            finally:
+                self._routers.pop(run_id, None)
+        snapshot = self.graph.get_state(cfg)
+        if not snapshot.values:  # cut off before the first checkpoint: nothing to resume
+            run = self._lost(run_id)
+        else:
+            run = self._to_run(snapshot.values, finished=not snapshot.next)
+        self.store.save_run(run)
+        return run
+
+    def _lost(self, run_id: str) -> Run:
+        known = self.store.get_run(run_id)
+        started = known.started_at if known else self._now().isoformat()
+        return self._failed(
+            run_id,
+            started,
+            "start",
+            "The Run stopped before its first step finished; start a new Run.",
+        )
+
+    def _failed(self, run_id: str, started: str, stage: str, message: str) -> Run:
+        state = {"run_id": run_id, "started_at": started, "failure": failure_state(stage, message)}
+        return self._to_run(state, finished=True)
+
+    def _to_run(self, s: dict[str, Any], *, finished: bool) -> Run:
+        failure = s.get("failure")
+        run = Run(
+            run_id=s["run_id"],
+            status="failed" if failure else ("done" if finished else "running"),
+            started_at=s["started_at"],
+            gameweek=s.get("gameweek"),
+            plan=s.get("plan"),
+            rules=s.get("rules"),
+            explanation=s.get("explanation"),
+            notices=list(s.get("notices", [])),
+            lessons_applied=list(s.get("lessons_applied", [])),
+            failure=failure,
+            llm_calls=s.get("llm_calls", 0),
+        )
+        if run.status != "running":
+            end = self._now()
+            run.finished_at = end.isoformat()
+            run.elapsed_s = (end - datetime.fromisoformat(run.started_at)).total_seconds()
+        return run
+
+    # ---- the graph ----------------------------------------------------------------------
+
+    def _build(self, interrupt_before: list[str]) -> CompiledStateGraph[Any, Any, Any, Any]:
+        g = StateGraph(State)
+        steps: dict[str, Callable[[State], State]] = {
+            "fetch": self._fetch,
+            "interpret": self._interpret,
+            "project": self._project,
+            "lessons": self._lessons,
+            "optimise": self._optimise,
+            "explain": self._explain,
+        }
+        for name, fn in steps.items():
+            g.add_node(name, _guarded(name, fn))  # type: ignore[call-overload]  # stub overloads
+        g.add_edge(START, NODES[0])
+        for a, b in zip(NODES, (*NODES[1:], END), strict=True):
+            g.add_conditional_edges(a, _next_unless_failed(b), [b, END] if b != END else [END])
+        return g.compile(checkpointer=SqliteSaver(self._conn), interrupt_before=interrupt_before)
+
+    def _fetch(self, s: State) -> State:
+        last: Exception | None = None
+        for attempt in range(self._attempts):
+            if attempt:
+                self._sleep(self._delay)
+            try:
+                snap = self._fetch_snapshot()
+                break
+            except (FplApiError, StaleSnapshotError) as e:
+                last = e
+        else:
+            raise _Failure(
+                f"Could not get current FPL data after {self._attempts} tries: {redact(str(last))}"
+            )
+        team = self._fetch_team(snap)
+        path = self.snapshots.save(snap)
+        self._snaps[str(path)] = snap
+        return {"snapshot_path": str(path), "gameweek": snap.gameweek, "team": _team_doc(team)}
+
+    def _interpret(self, s: State) -> State:
+        snap = self._snap(s)
+        router = self._router(s)
+        before = _calls(router)
+        prefs = self.store.load_preferences()
+        result = interpret_preferences(prefs, snap, router, last_good=self.store.load_last_good())
+        if result.output is not None:
+            last = LastGood(result.output, prefs.strategy, s["started_at"], snap.gameweek)
+            self.store.save_last_good(last)
+        calls = _calls(router) - before
+        return {"rules": result.rules, "notices": result.notices, "llm_calls": calls}
+
+    def _project(self, s: State) -> State:
+        rules = to_plan_rules(s["rules"])
+        proj = project(self._snap(s), rules.horizon, rules.risk_aversion)
+        return {"projections": _proj_doc(proj)}
+
+    def _lessons(self, s: State) -> State:
+        proj, used = apply_lessons(
+            _proj_from(s["projections"]), self.store.load_lessons(), self._snap(s)
+        )
+        return {"projections": _proj_doc(proj), "lessons_applied": used}
+
+    def _optimise(self, s: State) -> State:
+        try:
+            plan = make_plan(
+                self._snap(s),
+                _team_from(s["team"]),
+                to_plan_rules(s["rules"]),
+                projections=_proj_from(s["projections"]),
+            )
+        except LocksClashError as e:
+            raise _Failure(
+                "These Locks and Bans cannot all hold: "
+                + "; ".join(e.clashing)
+                + ". Change them in Preferences and run again."
+            ) from e
+        return {"plan": plan_doc(plan)}
+
+    def _explain(self, s: State) -> State:
+        plan = plan_from_doc(s["plan"])
+        router = self._router(s)
+        before = _calls(router)
+        explanation, notice = explain_plan(plan, self._snap(s), router)
+        return {
+            "explanation": explanation,
+            "notices": [notice] if notice else [],
+            "llm_calls": _calls(router) - before,
+        }
+
+    # ---- helpers ------------------------------------------------------------------------
+
+    def _snap(self, s: State | dict[str, Any]) -> Snapshot:
+        path = s["snapshot_path"]
+        if path not in self._snaps:
+            self._snaps[path] = SnapshotStore.load(Path(path))
+        return self._snaps[path]
+
+    def _router(self, s: State) -> Router | None:
+        """The Run's router, or None when too little of the time budget is left for the LLM."""
+        elapsed = (self._now() - datetime.fromisoformat(s["started_at"])).total_seconds()
+        if elapsed > self._budget - self._reserve:
+            return None
+        run_id = s["run_id"]
+        if run_id not in self._routers:
+            self._routers[run_id] = self._router_factory()
+        return self._routers[run_id]
+
+
+def _calls(router: Router | None) -> int:
+    return len(router.records) if router else 0
+
+
+def failure_state(stage: str, message: str) -> dict[str, Any]:
+    return {"stage": stage, "message": message, "manual_fallback": MANUAL_FALLBACK}
+
+
+def new_run_id() -> str:
+    return uuid.uuid4().hex[:12]
+
+
+class _Failure(Exception):
+    """A failure with a message already fit for the owner."""
+
+
+def _guarded(stage: str, fn: Callable[[State], State]) -> Callable[[State], State]:
+    def node(state: State) -> State:
+        try:
+            return fn(state)
+        except _Failure as e:
+            message = str(e)
+        except Exception as e:  # every failure becomes an owner-visible state
+            message = f"The {stage} step failed: {type(e).__name__}: {redact(str(e))}"
+        return {"failure": failure_state(stage, message)}
+
+    return node
+
+
+def _next_unless_failed(nxt: str) -> Callable[[State], str]:
+    def route(s: State) -> str:
+        return END if s.get("failure") else nxt
+
+    return route
+
+
+# ---- JSON-able forms for the checkpoint and the run record ------------------------------
+
+
+def plan_doc(plan: Plan) -> dict[str, Any]:
+    doc: dict[str, Any] = json.loads(json.dumps(asdict(plan)))
+    return doc
+
+
+def plan_from_doc(doc: dict[str, Any]) -> Plan:
+    return Plan(
+        **{
+            **doc,
+            "transfers": tuple(Transfer(**t) for t in doc["transfers"]),
+            "starting_xi": tuple(doc["starting_xi"]),
+            "bench": tuple(doc["bench"]),
+            "warnings": tuple(doc["warnings"]),
+            "names": {int(k): v for k, v in doc["names"].items()},
+        }
+    )
+
+
+def _team_doc(team: Team) -> dict[str, Any]:
+    return {
+        "bank": team.bank,
+        "free_transfers": team.free_transfers,
+        "players": [{"id": p.player_id, "selling_price": p.selling_price} for p in team.players],
+    }
+
+
+def _team_from(doc: dict[str, Any]) -> Team:
+    players = tuple(OwnedPlayer(p["id"], p["selling_price"]) for p in doc["players"])
+    return Team(players, doc["bank"], doc["free_transfers"])
+
+
+def _proj_doc(proj: dict[int, Projection]) -> dict[str, Any]:
+    return {
+        str(pid): {"by_gameweek": {str(g): v for g, v in p.by_gameweek.items()}, "chance": p.chance}
+        for pid, p in proj.items()
+    }
+
+
+def _proj_from(doc: dict[str, Any]) -> dict[int, Projection]:
+    return {
+        int(pid): Projection(
+            int(pid), {int(g): v for g, v in p["by_gameweek"].items()}, p["chance"]
+        )
+        for pid, p in doc.items()
+    }

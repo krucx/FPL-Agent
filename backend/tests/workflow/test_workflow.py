@@ -1,0 +1,239 @@
+"""Integration tests: the Recommendation workflow end to end with a stubbed LLM."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+from wf_support import GOOD_EXPLANATION, NO_OPINION, league_snapshot, reply, router_factory
+
+from fpl_agent.fpl_client import FplApiError
+from fpl_agent.llm.backends import BackendError
+from fpl_agent.snapshot import Snapshot, SnapshotStore
+from fpl_agent.workflow import (
+    AgentStore,
+    ConvictionBet,
+    Lesson,
+    Preferences,
+    RecommendationWorkflow,
+    Run,
+)
+from plan_helpers import team
+
+
+def make_workflow(tmp_path: Path, script: list[object], **kw: Any) -> RecommendationWorkflow:
+    snap = kw.pop("snap", None) or league_snapshot()
+    opts: dict[str, Any] = {
+        "store": AgentStore(tmp_path / "agent.db"),
+        "snapshots": SnapshotStore(tmp_path),
+        "fetch_snapshot": lambda: snap,
+        "fetch_team": lambda _snap: team(),
+        "router_factory": router_factory(script, **kw.pop("router", {})),
+    }
+    opts.update(kw)
+    return RecommendationWorkflow(**opts)
+
+
+def test_runs_from_fetch_to_an_explained_plan(tmp_path: Path) -> None:
+    store = AgentStore(tmp_path / "agent.db")
+    store.save_preferences(Preferences(strategy="play it safe"))
+    wf = make_workflow(
+        tmp_path,
+        [reply({**NO_OPINION, "risk_aversion": 1.0}), reply(GOOD_EXPLANATION)],
+        store=store,
+    )
+
+    run = wf.run()
+
+    assert run.status == "done"
+    assert run.failure is None
+    assert run.gameweek == 14
+    assert run.plan is not None and run.plan["gameweek"] == 14
+    assert run.rules is not None and run.rules["risk_aversion"] == 1.0
+    assert run.explanation == {**GOOD_EXPLANATION, "source": "llm"}
+    assert run.notices == []
+    assert run.llm_calls == 2
+    assert store.get_run(run.run_id) == run
+    # the run's Snapshot is kept for audit
+    assert SnapshotStore(tmp_path).gameweeks() == [14]
+
+
+def test_no_strategy_text_means_no_interpretation_call(tmp_path: Path) -> None:
+    wf = make_workflow(tmp_path, [reply(GOOD_EXPLANATION)])
+
+    run = wf.run()
+
+    assert run.status == "done"
+    assert run.llm_calls == 1
+
+
+def test_a_run_finishes_well_within_five_minutes(tmp_path: Path) -> None:
+    run = make_workflow(tmp_path, [reply(GOOD_EXPLANATION)]).run()
+
+    assert run.elapsed_s is not None and run.elapsed_s < 300
+
+
+@pytest.mark.parametrize("cap", [0, 1])
+def test_call_cap_stops_llm_use_cleanly_and_still_gives_a_plan(tmp_path: Path, cap: int) -> None:
+    store = AgentStore(tmp_path / "agent.db")
+    store.save_preferences(Preferences(strategy="play it safe"))
+    wf = make_workflow(
+        tmp_path,
+        [reply({**NO_OPINION, "risk_aversion": 1.0}), reply(GOOD_EXPLANATION)],
+        store=store,
+        router={"call_cap": cap},
+    )
+
+    run = wf.run()
+
+    assert run.status == "done"
+    assert run.llm_calls == cap
+    assert run.plan is not None
+    assert run.explanation is not None and run.explanation["source"] == "deterministic"
+    assert any("call cap" in n for n in run.notices)
+
+
+def test_lessons_load_from_the_store_and_apply(tmp_path: Path) -> None:
+    store = AgentStore(tmp_path / "agent.db")
+    assert store.load_lessons() == []  # empty until the Retrospective writes some
+    store.save_lesson(
+        Lesson(
+            id="mid-rotation",
+            scope="position",
+            target=3,
+            factor=-0.1,
+            evidence_gws=4,
+            expires_gw=20,
+        )
+    )
+    run = make_workflow(tmp_path, [reply(GOOD_EXPLANATION)], store=store).run()
+
+    assert run.status == "done"
+    assert run.lessons_applied == ["mid-rotation"]
+
+
+def test_interpretation_failure_still_gives_a_plan_and_tells_the_owner(tmp_path: Path) -> None:
+    store = AgentStore(tmp_path / "agent.db")
+    store.save_preferences(Preferences(strategy="play it safe", presets=("safe",)))
+    wf = make_workflow(tmp_path, [BackendError("down"), reply(GOOD_EXPLANATION)], store=store)
+
+    run = wf.run()
+
+    assert run.status == "done"
+    assert run.rules is not None and run.rules["risk_aversion"] == 1.0  # the preset
+    assert len(run.notices) == 1 and "could not be interpreted" in run.notices[0]
+
+
+def test_fetch_failure_retries_then_fails_with_the_manual_fallback(tmp_path: Path) -> None:
+    sleeps: list[float] = []
+
+    def down() -> Snapshot:
+        raise FplApiError("FPL API unreachable: ConnectError")
+
+    wf = make_workflow(tmp_path, [], fetch_snapshot=down, sleep=sleeps.append, retry_delay_s=5)
+
+    run = wf.run()
+
+    assert run.status == "failed"
+    assert run.failure is not None
+    assert run.failure["stage"] == "fetch"
+    assert "3 tries" in run.failure["message"]
+    assert run.failure["manual_fallback"]["url"].startswith("https://fantasy.premierleague.com")
+    assert sleeps == [5, 5]
+    assert run.plan is None
+    assert AgentStore(tmp_path / "agent.db").latest_run() == run
+
+
+def test_clashing_locks_fail_with_the_clash_named(tmp_path: Path) -> None:
+    store = AgentStore(tmp_path / "agent.db")
+    # four Locks from one club break the three-per-club rule
+    bets = tuple(ConvictionBet(player_id=p, kind="lock") for p in (12, 13, 15, 16))
+    store.save_preferences(Preferences(conviction_bets=bets))
+
+    run = make_workflow(tmp_path, [], store=store).run()
+
+    assert run.status == "failed"
+    assert run.failure is not None and run.failure["stage"] == "optimise"
+    assert "cannot all hold" in run.failure["message"]
+    assert "manual_fallback" in run.failure
+
+
+def test_an_unexpected_error_is_an_owner_visible_failure(tmp_path: Path) -> None:
+    def broken(_snap: Snapshot) -> Any:
+        raise RuntimeError("team file missing")
+
+    run = make_workflow(tmp_path, [], fetch_team=broken).run()
+
+    assert run.status == "failed"
+    assert run.failure is not None and "team file missing" in run.failure["message"]
+
+
+def test_a_paused_run_survives_a_restart(tmp_path: Path) -> None:
+    first = make_workflow(tmp_path, [], interrupt_before=("optimise",))
+    paused = first.run()
+    first.close()
+    assert paused.status == "running"
+    assert AgentStore(tmp_path / "agent.db").unfinished_runs() == [paused.run_id]
+
+    # a new process: fresh workflow object over the same files
+    second = make_workflow(tmp_path, [reply(GOOD_EXPLANATION)])
+    run = second.resume(paused.run_id)
+
+    assert run.status == "done"
+    assert run.run_id == paused.run_id
+    assert run.plan is not None
+
+
+def test_no_llm_call_starts_once_the_time_budget_is_nearly_spent(tmp_path: Path) -> None:
+    store = AgentStore(tmp_path / "agent.db")
+    store.save_preferences(Preferences(strategy="play it safe"))
+    t = [datetime(2026, 12, 4, 12, 0, tzinfo=UTC)]
+
+    def now() -> datetime:
+        t[0] += timedelta(minutes=4)  # every look at the clock costs four minutes
+        return t[0]
+
+    run = make_workflow(tmp_path, [], store=store, now=now).run()
+
+    assert run.status == "done", run.failure
+    assert run.llm_calls == 0
+    assert run.explanation is not None and run.explanation["source"] == "deterministic"
+
+
+def test_the_cli_report_shows_the_failure_and_the_manual_fallback(tmp_path: Path) -> None:
+    from fpl_agent.workflow.cli import report
+
+    def down() -> Snapshot:
+        raise FplApiError("FPL API unreachable")
+
+    run = make_workflow(tmp_path, [], fetch_snapshot=down, sleep=lambda _s: None).run()
+    text = report(run)
+
+    assert "failed at fetch" in text
+    assert "https://fantasy.premierleague.com/transfers" in text
+
+
+def test_a_run_cut_off_before_its_first_checkpoint_fails_cleanly(tmp_path: Path) -> None:
+    store = AgentStore(tmp_path / "agent.db")
+    store.save_run(Run("lost", "running", "2026-12-04T12:00:00+00:00"))
+
+    run = make_workflow(tmp_path, [], store=store).resume("lost")
+
+    assert run.status == "failed"
+    assert run.failure is not None and "manual_fallback" in run.failure
+    assert store.unfinished_runs() == []
+
+
+def test_a_paused_run_on_out_of_date_data_is_not_resumed(tmp_path: Path) -> None:
+    first = make_workflow(tmp_path, [], interrupt_before=("optimise",))
+    paused = first.run()
+    first.close()
+
+    after_deadline = datetime(2026, 12, 6, 12, 0, tzinfo=UTC)
+    run = make_workflow(tmp_path, [], now=lambda: after_deadline).resume(paused.run_id)
+
+    assert run.status == "failed"
+    assert run.failure is not None and run.failure["stage"] == "resume"
+    assert "Deadline" in run.failure["message"]

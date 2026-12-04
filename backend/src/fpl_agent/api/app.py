@@ -3,16 +3,33 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Any
 
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
+from starlette.exceptions import HTTPException
 from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.responses import Response
 
 from fpl_agent.api.review import review_router
 from fpl_agent.review.service import ReviewService
+from fpl_agent.workflow.api import workflow_router
+from fpl_agent.workflow.service import WorkflowService
 
 LOCAL_HOSTS = ["localhost", "127.0.0.1", "[::1]", "testserver"]
 FRONTEND_DIST = Path(__file__).resolve().parents[4] / "frontend" / "dist"
+
+
+class SpaFiles(StaticFiles):
+    """The built page; an unknown path that is not an API call gets index.html (client routes)."""
+
+    async def get_response(self, path: str, scope: Any) -> Response:
+        try:
+            return await super().get_response(path, scope)
+        except HTTPException as e:
+            if e.status_code != 404 or path.startswith("api/"):
+                raise
+            return await super().get_response("index.html", scope)
 
 
 def create_app(
@@ -23,8 +40,18 @@ def create_app(
 ) -> FastAPI:
     app = FastAPI(title="FPL Agent", docs_url=None, redoc_url=None)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=LOCAL_HOSTS)
-    app.state.review = ReviewService(Path(data_dir), fallbacks=fallbacks)
+    workflow = WorkflowService(Path(data_dir))
+    # the review's Plan follows the owner's Preferences, as the latest Run interpreted them
+    static = list(fallbacks or [])
+    app.state.review = ReviewService(
+        Path(data_dir),
+        rules=workflow.current_rules,
+        fallbacks=lambda: static + workflow.fallbacks_used(),
+    )
     app.include_router(review_router, prefix="/api")
+    app.state.workflow = workflow
+    app.state.workflow.resume_unfinished()  # a Run cut off by a restart carries on
+    app.include_router(workflow_router, prefix="/api")
     if frontend_dist is not None and frontend_dist.is_dir():
-        app.mount("/", StaticFiles(directory=frontend_dist, html=True), name="frontend")
+        app.mount("/", SpaFiles(directory=frontend_dist, html=True), name="frontend")
     return app

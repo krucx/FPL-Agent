@@ -14,5 +14,6 @@ test("shows the shell and sends the root path to the review", async () => {
   );
   expect(screen.getByText("FPL Agent")).toBeTruthy();
   expect(screen.getByRole("link", { name: "Review" })).toBeTruthy();
+  expect(screen.getByRole("link", { name: "Preferences" })).toBeTruthy();
   expect(await screen.findByRole("status")).toBeTruthy(); // review is loading
 });

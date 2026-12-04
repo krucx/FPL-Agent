@@ -28,6 +28,7 @@ _ALLOWED = [
         r"^/entry/\d+/$",
         r"^/entry/\d+/history/$",
         r"^/entry/\d+/event/\d+/picks/$",
+        r"^/entry/\d+/transfers/$",
     )
 ]
 

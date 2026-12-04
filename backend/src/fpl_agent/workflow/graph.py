@@ -16,7 +16,7 @@ import time
 import uuid
 from collections.abc import Callable
 from dataclasses import asdict
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Any, TypedDict
 
@@ -32,6 +32,7 @@ from fpl_agent.llm.router import Router
 from fpl_agent.plan import LocksClashError, OwnedPlayer, Plan, Projection, Team, Transfer
 from fpl_agent.plan.optimiser import make_plan
 from fpl_agent.plan.projections import project
+from fpl_agent.shortlist import Reaction, apply_reactions, build_shortlist, reason_cards
 from fpl_agent.snapshot import (
     Snapshot,
     SnapshotStore,
@@ -56,7 +57,7 @@ MANUAL_FALLBACK = {
 }
 TIME_BUDGET_S = 300.0  # target: a Run finishes within 5 minutes
 LLM_RESERVE_S = 120.0  # no LLM call starts later than this before the budget ends
-NODES = ("fetch", "interpret", "project", "lessons", "optimise", "explain")
+NODES = ("fetch", "interpret", "project", "lessons", "shortlist", "swipe", "optimise", "explain")
 
 
 class State(TypedDict, total=False):
@@ -68,6 +69,9 @@ class State(TypedDict, total=False):
     rules: dict[str, Any]
     projections: dict[str, Any]
     lessons_applied: list[str]
+    shortlist: list[dict[str, Any]]
+    reactions: list[dict[str, Any]]
+    waiting_for_swipes: bool
     plan: dict[str, Any]
     explanation: dict[str, Any]
     notices: Annotated[list[str], operator.add]
@@ -117,6 +121,8 @@ class RecommendationWorkflow:
         interrupt_before: tuple[str, ...] = (),
         tracer: Tracer | None = None,
         prompt_version: str | None = None,
+        review_swipes: bool = False,
+        swipe_cutoff_hours: float = 4.0,
     ) -> None:
         self.store, self.snapshots = store, snapshots
         self._fetch_snapshot, self._fetch_team = fetch_snapshot, fetch_team
@@ -125,10 +131,12 @@ class RecommendationWorkflow:
         self._budget, self._reserve, self._now = time_budget_s, llm_reserve_s, now
         self._tracer = tracer or trace.get_tracer("fpl_agent.workflow")
         self._prompt_version = prompt_version
+        self._swipe_cutoff_hours = swipe_cutoff_hours
+        self._review_swipes = review_swipes
         self._routers: dict[str, Router] = {}
         self._snaps: dict[str, Snapshot] = {}
         self._conn = sqlite3.connect(store.path, check_same_thread=False)
-        self.graph = self._build(list(interrupt_before))
+        self.graph = self._build(list(interrupt_before) + (["swipe"] if review_swipes else []))
 
     def close(self) -> None:
         self._conn.close()
@@ -171,19 +179,24 @@ class RecommendationWorkflow:
             "recommendation.run.resume", context=parent_context
         ) as span:
             values = self.graph.get_state({"configurable": {"thread_id": run_id}}).values
+            problems = []
             if values.get("snapshot_path") and not values.get("failure"):
-                problems = validate(self._snap(values), now=self._now())
-                if problems:
-                    run = self._failed(
-                        run_id,
-                        values["started_at"],
-                        "resume",
-                        "The paused Run's FPL data is no longer current ("
-                        + "; ".join(problems)
-                        + "); start a new Run.",
-                    )
+                snap = self._snap(values)
+                if values.get("waiting_for_swipes"):
+                    deadline = snap.rules.next_deadline
+                    if deadline is not None and deadline <= self._now():
+                        problems = [f"Deadline for Gameweek {values['gameweek']} has passed"]
                 else:
-                    run = self._drive(run_id, None)
+                    problems = validate(snap, now=self._now())
+            if problems:
+                run = self._failed(
+                    run_id,
+                    values["started_at"],
+                    "resume",
+                    "The paused Run's FPL data is no longer current ("
+                    + "; ".join(problems)
+                    + "); start a new Run.",
+                )
             else:
                 run = self._drive(run_id, None)
             context = span.get_span_context()
@@ -196,6 +209,38 @@ class RecommendationWorkflow:
             span.set_attribute("run.llm_calls", run.llm_calls)
             self.store.save_run(run)
             return run
+
+    def submit_swipes(self, run_id: str, reactions: list[Reaction]) -> Run:
+        self.save_swipes(run_id, reactions)
+        return self.resume(run_id)
+
+    def save_swipes(self, run_id: str, reactions: list[Reaction]) -> Run:
+        cfg: Any = {"configurable": {"thread_id": run_id}}
+        state = self.graph.get_state(cfg)
+        if state.next != ("swipe",):
+            raise ValueError("this Run is not waiting for Swipe review")
+        snap = self._snap(state.values)
+        team = _team_from(state.values["team"])
+        apply_reactions(snap, team, reactions, self.store.load_preferences())
+        current = {r["player_id"]: r for r in state.values.get("reactions", [])}
+        current.update({r.player_id: {"player_id": r.player_id, "kind": r.kind} for r in reactions})
+        self.graph.update_state(cfg, {"reactions": list(current.values())})
+        values = self.graph.get_state(cfg).values
+        self.store.save_swipes(
+            run_id,
+            values["gameweek"],
+            values.get("shortlist", []),
+            values.get("reactions", []),
+        )
+        return self._to_run(values, finished=False)
+
+    def swipe_cutoff(self, run_id: str) -> datetime | None:
+        cfg: Any = {"configurable": {"thread_id": run_id}}
+        state = self.graph.get_state(cfg)
+        if state.next != ("swipe",) or not state.values.get("snapshot_path"):
+            return None
+        deadline = self._snap(state.values).rules.next_deadline
+        return None if deadline is None else deadline - timedelta(hours=self._swipe_cutoff_hours)
 
     def _drive(self, run_id: str, inp: State | None) -> Run:
         cfg: Any = {"configurable": {"thread_id": run_id}}
@@ -237,7 +282,15 @@ class RecommendationWorkflow:
         failure = s.get("failure")
         run = Run(
             run_id=s["run_id"],
-            status="failed" if failure else ("done" if finished else "running"),
+            status=(
+                "failed"
+                if failure
+                else "paused"
+                if s.get("waiting_for_swipes")
+                else "done"
+                if finished
+                else "running"
+            ),
             started_at=s["started_at"],
             gameweek=s.get("gameweek"),
             plan=s.get("plan"),
@@ -246,10 +299,12 @@ class RecommendationWorkflow:
             explanation=s.get("explanation"),
             notices=list(s.get("notices", [])),
             lessons_applied=list(s.get("lessons_applied", [])),
+            shortlist=list(s.get("shortlist", [])),
+            swipes=list(s.get("reactions", [])),
             failure=failure,
             llm_calls=s.get("llm_calls", 0),
         )
-        if run.status != "running":
+        if run.status in ("done", "failed"):
             end = self._now()
             run.finished_at = end.isoformat()
             run.elapsed_s = (end - datetime.fromisoformat(run.started_at)).total_seconds()
@@ -277,6 +332,8 @@ class RecommendationWorkflow:
             "interpret": self._interpret,
             "project": self._project,
             "lessons": self._lessons,
+            "shortlist": self._shortlist,
+            "swipe": self._swipe,
             "optimise": self._optimise,
             "explain": self._explain,
         }
@@ -357,9 +414,53 @@ class RecommendationWorkflow:
             raise _Failure(
                 "These Locks and Bans cannot all hold: "
                 + "; ".join(e.clashing)
-                + ". Change them in Preferences and run again."
+                + ". Which Lock or Ban would you like to change in Preferences?"
             ) from e
         return {"plan": plan_doc(plan)}
+
+    def _shortlist(self, s: State) -> State:
+        router = self._router(s)
+        before = _calls(router)
+        snap = self._snap(s)
+        projections = _proj_from(s["projections"])
+        cards = build_shortlist(
+            snap,
+            _team_from(s["team"]),
+            projected_points={
+                pid: p.by_gameweek.get(snap.gameweek, 0.0) for pid, p in projections.items()
+            },
+        )
+        notice = None
+        if self._review_swipes:
+            cards, notice = reason_cards(cards, self._snap(s), router)
+        return {
+            "shortlist": cards,
+            "waiting_for_swipes": True,
+            "notices": [
+                "Shortlist reasons use deterministic facts because the LLM could not be used "
+                f"({notice})."
+            ]
+            if notice
+            else [],
+            "llm_calls": _calls(router) - before,
+        }
+
+    def _swipe(self, s: State) -> State:
+        rules, prefs = apply_reactions(
+            self._snap(s),
+            _team_from(s["team"]),
+            [Reaction(**r) for r in s.get("reactions", [])],
+            self.store.load_preferences(),
+        )
+        merged = dict(s["rules"])
+        merged["accepted"] = sorted(set(merged.get("accepted", [])) | set(rules["accepted"]))
+        merged["locks"] = sorted(set(merged["locks"]) | set(rules["locks"]))
+        merged["bans"] = sorted(set(merged["bans"]) | set(rules["bans"]))
+        merged["start_preferences"] = sorted(
+            set(merged.get("start_preferences", [])) | set(rules["start_preferences"])
+        )
+        self.store.save_preferences(prefs)
+        return {"rules": merged, "waiting_for_swipes": False}
 
     def _explain(self, s: State) -> State:
         plan = plan_from_doc(s["plan"])

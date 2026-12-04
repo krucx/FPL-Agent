@@ -82,7 +82,7 @@ class _Context:
     # ---- model ----------------------------------------------------------------------------
 
     def candidates(self, locks: frozenset[int]) -> list[int]:
-        keep = set(self.owned) | set(locks)
+        keep = set(self.owned) | set(locks) | set(self.rules.accepted)
         for pos in self.positions:
             pool = sorted(
                 (i for i, p in self.players.items() if p["element_type"] == pos and i not in keep),
@@ -122,8 +122,12 @@ class _Context:
         for k, pid in enumerate(ids):
             pr = self.proj[pid].by_gameweek
             cost[S(k)] -= BENCH_WEIGHT * sum(pr.values()) / max(G, 1) - TIE_BREAK * pid
+            if pid in self.rules.accepted:
+                cost[S(k)] -= 0.25  # small owner preference; feasibility and projections dominate
             for g, gw in enumerate(self.gws):
                 cost[X(k, g)] -= pr[gw]
+                if g == 0 and pid in self.rules.start_preferences:
+                    cost[X(k, g)] -= 0.5
                 cost[C(k, g)] -= pr[gw]
         free_value = (
             0.0 if self.team.free_transfers >= self.max_free else self.rules.free_transfer_value

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -75,6 +76,7 @@ def create_app(
         app.state.retrospectives.start_auto()
         app.router.on_shutdown.append(app.state.retrospectives.stop_auto)
     app.state.workflow.resume_unfinished()  # a Run cut off by a restart carries on
+    app.state.workflow.continue_overdue_swipes(datetime.now(UTC))
     app.include_router(workflow_router, prefix="/api")
     app.include_router(retro_router, prefix="/api")
     if frontend_dist is not None and frontend_dist.is_dir():

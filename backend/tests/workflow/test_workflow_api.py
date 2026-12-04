@@ -26,6 +26,7 @@ def client_for(tmp_path: Path, script: list[object] | None = None) -> TestClient
         fetch_team=lambda _s: team(),
         router_factory=router_factory(script or []),
         background=False,  # run inline so tests see the finished Run
+        review_swipes=False,
     )
     app = FastAPI()
     app.state.workflow = svc
@@ -146,6 +147,26 @@ def test_metrics_api_aggregates_run_and_outcome_metrics(tmp_path: Path) -> None:
     assert metrics["grounding_rejections"] == 1
     assert metrics["projected_against_actual"][0]["difference"] == 4
     assert metrics["agent_points_against_overrides"] == [3]
+
+
+def test_swipes_pause_can_be_continued_at_injected_cutoff(tmp_path: Path) -> None:
+    from datetime import UTC, datetime
+
+    snap = league_snapshot()
+    svc = WorkflowService(
+        tmp_path,
+        fetch_snapshot=lambda: snap,
+        fetch_team=lambda _s: team(),
+        router_factory=router_factory([reply(GOOD_EXPLANATION)]),
+        background=False,
+        now=lambda: datetime(2026, 12, 5, 7, tzinfo=UTC),
+    )
+    paused = svc.workflow.run()
+    assert paused.status == "paused" and paused.shortlist
+
+    assert svc.continue_overdue_swipes() == [paused.run_id]
+    assert svc.get_run(paused.run_id)["status"] == "done"  # type: ignore[index]
+    assert svc.continue_overdue_swipes() == []
 
 
 def test_no_runs_yet_is_a_404(client: TestClient) -> None:

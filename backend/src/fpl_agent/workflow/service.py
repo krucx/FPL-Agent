@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import threading
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +23,7 @@ from fpl_agent.llm.router import Router
 from fpl_agent.plan import PlanRules, Team
 from fpl_agent.plan.cli import load_team
 from fpl_agent.retro import RETRO_NODE
+from fpl_agent.shortlist import REASON_NODE, Reaction
 from fpl_agent.snapshot import Snapshot, SnapshotStore
 from fpl_agent.workflow.explain import NODE as EXPLAIN_NODE
 from fpl_agent.workflow.graph import (
@@ -39,6 +41,7 @@ DEFAULT_CHAIN = [{"provider": "claude"}, {"provider": "codex"}]
 DEFAULT_LLM_CONFIG: dict[str, Any] = {
     "nodes": {
         INTERPRET_NODE: DEFAULT_CHAIN,
+        REASON_NODE: DEFAULT_CHAIN,
         EXPLAIN_NODE: DEFAULT_CHAIN,
         RETRO_NODE: DEFAULT_CHAIN,
     },
@@ -86,24 +89,32 @@ class WorkflowService:
         router_factory: Callable[[], Router] | None = None,
         tracer: Tracer | None = None,
         background: bool = True,
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        swipe_cutoff_hours: float = 4.0,
+        review_swipes: bool = True,
     ) -> None:
         self.data_dir = Path(data_dir)
         self._tracer = tracer or trace.get_tracer("fpl_agent.workflow")
         self.store = AgentStore(self.data_dir / "agent.db")
         self.snapshots = SnapshotStore(self.data_dir)
-        self.router_factory = router_factory or default_router_factory(self.data_dir)
+        self.router_factory = router_factory or default_router_factory(
+            self.data_dir, tracer=self._tracer
+        )
         self.workflow = RecommendationWorkflow(
             store=self.store,
             snapshots=self.snapshots,
             fetch_snapshot=fetch_snapshot or live_snapshot(tracer=self._tracer),
             fetch_team=fetch_team or team_file(self.data_dir / "team.json"),
-            router_factory=router_factory
-            or default_router_factory(self.data_dir, tracer=self._tracer),
+            router_factory=self.router_factory,
             tracer=self._tracer,
+            review_swipes=review_swipes,
+            swipe_cutoff_hours=swipe_cutoff_hours,
+            now=now,
         )
         self._background = background
         self._lock = threading.Lock()
         self._active: str | None = None
+        self._now = now
 
     # ---- Preferences --------------------------------------------------------------------
 
@@ -214,9 +225,45 @@ class WorkflowService:
             with self._lock:
                 self._active = None
 
+    def submit_swipes(self, run_id: str, reactions: list[Reaction]) -> dict[str, Any]:
+        run = self.workflow.submit_swipes(run_id, reactions)
+        self.store.save_run(run)
+        return run.to_dict()
+
+    def save_swipes(self, run_id: str, reactions: list[Reaction]) -> dict[str, Any]:
+        run = self.workflow.save_swipes(run_id, reactions)
+        self.store.save_run(run)
+        return run.to_dict()
+
+    def continue_swipe(self, run_id: str) -> dict[str, Any]:
+        return self.submit_swipes(run_id, [])
+
+    def continue_overdue_swipes(self, now: datetime | None = None) -> list[str]:
+        """Resume Swipe Runs past their Snapshot-based cutoff; safe to call repeatedly."""
+        now = now or self._now()
+        if now.tzinfo is None:
+            raise ValueError("now must include a timezone")
+        continued: list[str] = []
+        for run_id in self.store.unfinished_runs():
+            cutoff = self.workflow.swipe_cutoff(run_id)
+            if cutoff is not None and cutoff <= now:
+                with self._lock:
+                    if self._active is not None:
+                        break
+                    self._active = run_id
+                try:
+                    self.workflow.resume(run_id)
+                    continued.append(run_id)
+                finally:
+                    with self._lock:
+                        self._active = None
+        return continued
+
     def resume_unfinished(self) -> None:
         """After a restart, finish any Run that was cut off part-way (one Run at a time)."""
-        pending = self.store.unfinished_runs()
+        pending = [
+            rid for rid in self.store.unfinished_runs() if self.workflow.swipe_cutoff(rid) is None
+        ]
         with self._lock:
             if not pending or self._active is not None:
                 return

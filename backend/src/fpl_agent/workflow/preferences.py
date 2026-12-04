@@ -111,7 +111,14 @@ KNOBS = ("risk_aversion", "hit_margin", "max_hits", "free_transfer_value")
 def base_rules(prefs: Preferences) -> Rules:
     d = PlanRules()
     rules: Rules = {k: getattr(d, k) for k in KNOBS}
-    rules.update(horizon=prefs.horizon, formation={}, locks=[], bans=[])
+    rules.update(
+        horizon=prefs.horizon,
+        formation={},
+        locks=[],
+        bans=[],
+        accepted=[],
+        start_preferences=[],
+    )
     for key in prefs.presets:
         rules.update(PRESETS[key].rules)
     return rules
@@ -150,4 +157,6 @@ def to_plan_rules(rules: Rules) -> PlanRules:
         locks=frozenset(rules["locks"]),
         bans=frozenset(rules["bans"]),
         formation={int(p): (lo, hi) for p, (lo, hi) in rules["formation"].items()},
+        accepted=frozenset(rules.get("accepted", [])),
+        start_preferences=frozenset(rules.get("start_preferences", [])),
     )

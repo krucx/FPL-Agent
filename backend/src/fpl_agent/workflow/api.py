@@ -2,14 +2,54 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel, Field
 
+from fpl_agent.shortlist import Reaction
 from fpl_agent.workflow.preferences import Preferences
 from fpl_agent.workflow.service import InvalidPreferences, RunInProgress, WorkflowService
 
 workflow_router = APIRouter()
+
+
+class SwipeItem(BaseModel):
+    player_id: int
+    kind: Literal["accept", "reject", "skip", "lock", "start", "no_preference"]
+
+
+class SwipeBody(BaseModel):
+    reactions: list[SwipeItem] = Field(default_factory=list)
+
+
+@workflow_router.put("/runs/{run_id}/swipes")
+def save_swipes(run_id: str, body: SwipeBody, request: Request) -> dict[str, Any]:
+    try:
+        return _svc(request).save_swipes(
+            run_id, [Reaction(r.player_id, r.kind) for r in body.reactions]
+        )
+    except ValueError as e:
+        raise HTTPException(409, str(e)) from e
+
+
+@workflow_router.post("/runs/{run_id}/swipes")
+def submit_swipes(run_id: str, body: SwipeBody, request: Request) -> dict[str, Any]:
+    try:
+        return _svc(request).submit_swipes(
+            run_id, [Reaction(r.player_id, r.kind) for r in body.reactions]
+        )
+    except ValueError as e:
+        raise HTTPException(409, str(e)) from e
+
+
+@workflow_router.post("/runs/{run_id}/continue")
+def continue_run(run_id: str, request: Request) -> dict[str, Any]:
+    try:
+        return _svc(request).continue_swipe(run_id)
+    except ValueError as e:
+        raise HTTPException(409, str(e)) from e
+
 
 __all__ = ["WorkflowService", "workflow_router"]
 

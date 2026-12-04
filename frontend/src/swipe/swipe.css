@@ -1,0 +1,5 @@
+.swipe { max-width: 46rem; margin: 2rem auto; padding: 1rem; }
+.swipe-card { border: 1px solid #ccd3da; border-radius: 1rem; padding: 1.5rem; min-height: 15rem; box-shadow: 0 8px 24px #172b4d12; touch-action: none; }
+.swipe-card small { color: #667085; font-weight: 400; }
+.swipe-actions { display: flex; flex-wrap: wrap; gap: .6rem; margin: 1rem 0; }
+.swipe-actions button { flex: 1 1 8rem; min-height: 2.8rem; }

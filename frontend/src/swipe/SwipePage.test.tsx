@@ -1,0 +1,46 @@
+import { fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { SwipePage } from "./SwipePage";
+
+const run = {
+  run_id: "run-1",
+  status: "running",
+  plan: null,
+  swipes: [],
+  shortlist: [
+    { player_id: 101, name: "Target", team: "ARS", position: 3, price: 7.2, form: 5.1, xgi: 3.2, availability: "Available", reason: "form 5.1; available status.", category: "transfer", fixtures: [{ opponent: "CHE", difficulty: 3, home: true }] },
+    { player_id: 102, name: "Bench", team: "LIV", position: 2, price: 5.0, form: 1, xgi: 0.2, availability: "Available", reason: "form 1; consider starting him.", category: "bench", fixtures: [] },
+  ],
+};
+
+let bodies: unknown[];
+beforeEach(() => {
+  bodies = [];
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === "/api/runs/latest") return new Response(JSON.stringify(run));
+    if (url === "/api/runs/run-1/swipes" && init?.method === "PUT") {
+      bodies.push(JSON.parse(init.body as string));
+      return new Response(JSON.stringify({ ...run, swipes: bodies.at(-1) && (bodies.at(-1) as { reactions: unknown[] }).reactions }));
+    }
+    if (url === "/api/runs/run-1/continue") return new Response(JSON.stringify({ ...run, status: "done", plan: {} }));
+    return new Response("{}", { status: 404 });
+  }));
+});
+afterEach(() => vi.unstubAllGlobals());
+
+test("buttons and keyboard save transfer and bench Swipes before Continue", async () => {
+  const user = userEvent.setup();
+  render(<SwipePage />);
+  expect(await screen.findByText(/£7.2m/)).toBeTruthy();
+  await user.click(screen.getByRole("button", { name: /Accept/ }));
+  expect(await screen.findByText("Should he start?")).toBeTruthy();
+  fireEvent.keyDown(window, { key: "ArrowRight" });
+  await screen.findByText("Review complete");
+  expect(bodies).toEqual([
+    { reactions: [{ player_id: 101, kind: "accept" }] },
+    { reactions: [{ player_id: 101, kind: "accept" }, { player_id: 102, kind: "start" }] },
+  ]);
+  await user.click(screen.getByRole("button", { name: "Continue to Plan" }));
+  expect(await screen.findByText("Your Plan is ready.")).toBeTruthy();
+});

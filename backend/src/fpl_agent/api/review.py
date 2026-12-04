@@ -7,6 +7,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
+from fpl_agent.applier import ApplyError
 from fpl_agent.plan import LocksClashError
 from fpl_agent.review.service import (
     ChipError,
@@ -41,6 +42,8 @@ def open_review(request: Request) -> dict[str, Any]:
         return _svc(request).review()
     except NoSnapshotError as e:
         raise HTTPException(503, str(e)) from e
+    except ApplyError as e:
+        raise HTTPException(503, str(e)) from e
     except LocksClashError as e:
         raise HTTPException(409, {"clashing": e.clashing}) from e
 
@@ -52,6 +55,8 @@ def check_plan(plan_id: str, request: Request) -> dict[str, Any]:
     except UnknownPlanError as e:
         raise HTTPException(404, "unknown plan") from e
     except NoSnapshotError as e:
+        raise HTTPException(503, str(e)) from e
+    except ApplyError as e:
         raise HTTPException(503, str(e)) from e
     except LocksClashError as e:
         raise HTTPException(409, {"clashing": e.clashing}) from e

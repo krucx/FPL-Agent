@@ -56,6 +56,8 @@ export function ReviewPage() {
       <ApproveScreen
         plan={plan}
         chip={review.chips.recommended}
+        dryRun={review.dry_run}
+        transfersWriteVerified={review.transfers_write_verified}
         onUpdatedPlan={(updated) => {
           setPlan(updated);
           setApproving(false);

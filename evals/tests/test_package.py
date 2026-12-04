@@ -323,9 +323,12 @@ def test_history_replay_runs_recommendation_workflow_with_fake_router_and_select
     assert result.preferences == Preferences().model_dump(mode="json")
 
 
-def test_fpl_eval_cli_requires_team_id_without_fetching_history(monkeypatch, capsys):
-    from fpl_evals.cli import main
+def test_fpl_eval_cli_requires_login_without_fetching_history(monkeypatch, capsys):
+    from fpl_evals import cli
 
     monkeypatch.delenv("FPL_TEAM_ID", raising=False)
-    assert main(["replay", "--gameweek", "2", "--prompt-version", "v1", "--model", "fake"])
-    assert "FPL_TEAM_ID" in capsys.readouterr().err
+    monkeypatch.setattr(
+        cli, "resolve_team_id", lambda: (_ for _ in ()).throw(ValueError("run make fpl-login"))
+    )
+    assert cli.main(["replay", "--gameweek", "2", "--prompt-version", "v1", "--model", "fake"])
+    assert "make fpl-login" in capsys.readouterr().err

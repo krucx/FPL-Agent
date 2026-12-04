@@ -6,6 +6,25 @@ from pathlib import Path
 import httpx
 import pytest
 
+
+@pytest.fixture(autouse=True)
+def never_read_real_keychain(monkeypatch):
+    """Application tests always see a missing fake token store, never the user's Keychain."""
+    from fpl_agent.api import app as app_module
+    from fpl_agent.applier import MissingCredentials
+    from fpl_agent.workflow import service as workflow_service
+
+    class EmptyTokenStore:
+        def get(self):
+            raise MissingCredentials("test has no FPL credentials")
+
+        def set(self, _token):
+            raise AssertionError("tests must not persist FPL credentials")
+
+    monkeypatch.setattr(app_module, "KeychainTokenStore", EmptyTokenStore)
+    monkeypatch.setattr(workflow_service, "KeychainTokenStore", EmptyTokenStore)
+
+
 FIXTURES = Path(__file__).parent / "fixtures"
 NOW = datetime(2026, 12, 4, 12, 0, tzinfo=UTC)  # GW14 deadline is 2026-12-05T11:00Z
 

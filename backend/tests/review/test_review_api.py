@@ -6,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from fpl_agent.api import create_app
+from fpl_agent.applier import ApplyOutcome
 from fpl_agent.snapshot import SnapshotStore
 from plan_helpers import GW, OWNED_IDS, fixtures, owned_players, player, snapshot, universe
 
@@ -49,6 +50,8 @@ def test_review_shows_current_team_on_a_pitch(client):
         assert key in first
     assert team["captain"] == 10 and team["vice_captain"] == 20
     assert team["bank"] == 0
+    assert body["dry_run"] is True
+    assert body["transfers_write_verified"] is False
 
 
 def test_availability_flags_come_from_fpl_status(tmp_path):
@@ -208,6 +211,29 @@ def test_approve_refuses_a_stale_plan_and_records_nothing(tmp_path):
 
 def test_approve_unknown_plan_is_404(client):
     assert client.post("/api/plans/nope/approve").status_code == 404
+
+
+def test_apply_failure_is_returned_with_manual_checklist_and_event(tmp_path):
+    class FailingApplier:
+        def apply(self, _plan, *, team, chip=None):
+            return ApplyOutcome(False, "FPL read-back differs from the approved Plan.")
+
+    write_data(tmp_path)
+    client = TestClient(
+        create_app(tmp_path, plan_applier=FailingApplier()),
+        base_url="http://localhost",  # type: ignore[arg-type]
+    )
+    plan_id = open_review(client)["plan"]["id"]
+
+    response = client.post(f"/api/plans/{plan_id}/approve")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["apply"]["success"] is False
+    assert "read-back" in body["checklist"]["apply"]["message"]
+    assert body["checklist"]["fpl_url"] == "https://fantasy.premierleague.com/transfers"
+    event = json.loads((tmp_path / "apply-events.jsonl").read_text().splitlines()[0])
+    assert event["success"] is False and event["gameweek"] == GW
 
 
 def test_edit_swap_bans_the_player_out_and_locks_the_player_in(client):

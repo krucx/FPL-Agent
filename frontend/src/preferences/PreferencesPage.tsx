@@ -106,6 +106,17 @@ export function PreferencesPage({ pollMs = 2000 }: { pollMs?: number }) {
 
         <fieldset>
           <legend>Hit policy and Horizon</legend>
+          <label>
+            <input
+              type="checkbox"
+              checked={prefs.auto_apply_unapproved}
+              onChange={(e) => update({ auto_apply_unapproved: e.target.checked })}
+            />
+            Auto-apply an unapproved Plan shortly before the Deadline
+          </label>
+          <p className="hint">
+            Off by default. This never applies a Plan with a Hit or Chip. FPL transfers remain manual until their request format is verified.
+          </p>
           <div className="row">
             <label>
               Hit margin (points)

@@ -19,6 +19,7 @@ dependencies = [
 
 [project.scripts]
 fpl-agent = "fpl_agent.cli:main"
+fpl-login = "fpl_agent.applier:login_main"
 
 [dependency-groups]
 dev = [

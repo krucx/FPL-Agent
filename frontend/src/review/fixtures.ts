@@ -13,6 +13,8 @@ const bench = [p(5, "Flekken", "GK"), p(6, "Bench Def", "DEF")];
 export const review: Review = {
   gameweek: 14,
   deadline: "2026-12-05T11:00:00Z",
+  dry_run: true,
+  transfers_write_verified: false,
   current_team: { xi, bench, captain: 4, vice_captain: 3, bank: 5, free_transfers: 1 },
   fixture_grid: {
     gameweeks: [14, 15],

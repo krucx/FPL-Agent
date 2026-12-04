@@ -1,5 +1,5 @@
 # One command runs everything: `make check`
-.PHONY: check test lint install backend frontend evals infra
+.PHONY: check test lint install backend frontend evals infra fpl-login
 
 check: lint test
 
@@ -27,3 +27,6 @@ snapshot:
 
 health:
 	cd backend && uv run fpl-agent --data-dir ../data health
+
+fpl-login:
+	cd backend && uv run fpl-login

@@ -61,6 +61,7 @@ class Preferences(BaseModel):
     formation: tuple[FormationBound, ...] = ()
     hit_policy: HitPolicy = HitPolicy()
     horizon: int = Field(default=PlanRules.horizon, ge=1, le=10)
+    auto_apply_unapproved: bool = False
 
     @model_validator(mode="after")
     def _known_presets(self) -> Preferences:

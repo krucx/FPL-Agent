@@ -1,0 +1,354 @@
+import json
+
+import httpx
+import pytest
+
+from fpl_agent.applier import (
+    AuthSession,
+    FplAccountReader,
+    InvalidGrant,
+    PlanApplier,
+    SignedInTeam,
+    import_clipboard_token,
+    oidc_credentials_from_clipboard,
+    transfer_payload,
+    used_chips_from_my_team,
+)
+from fpl_agent.plan import OwnedPlayer, Plan, Team, Transfer
+
+
+class MemoryTokenStore:
+    def __init__(self, token: str = "old-token") -> None:
+        self.token = token
+
+    def get(self) -> str:
+        return self.token
+
+    def set(self, token: str) -> None:
+        self.token = token
+
+
+def test_oidc_credentials_are_extracted_from_the_clipboard_json():
+    clipboard = (
+        "oidc.user:https://account.premierleague.com/as:client-123 "
+        '{"refresh_token":"rotate-me","client_id":"json-client"}'
+    )
+
+    assert oidc_credentials_from_clipboard(clipboard) == ("rotate-me", "client-123")
+
+
+def test_oidc_credentials_accept_client_id_from_json_when_clipboard_has_no_key():
+    assert oidc_credentials_from_clipboard(
+        '{"refresh_token":"rotate-me","client_id":"json-client"}'
+    ) == ("rotate-me", "json-client")
+
+
+def test_clipboard_import_exchanges_full_json_and_saves_rotated_token():
+    requests: list[httpx.Request] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if request.url.path.endswith("openid-configuration"):
+            return httpx.Response(200, json={"token_endpoint": "https://issuer.test/token"})
+        return httpx.Response(200, json={"access_token": "access", "refresh_token": "rotated"})
+
+    store = MemoryTokenStore()
+    with httpx.Client(transport=httpx.MockTransport(respond)) as http:
+        import_clipboard_token(
+            clipboard=lambda: '{"refresh_token":"copied","client_id":"web-client"}',
+            store=store,
+            authority="https://issuer.test",
+            http=http,
+        )
+
+    assert store.token == "rotated"
+    assert b"client_id=web-client" in requests[1].content
+    assert b"refresh_token=copied" in requests[1].content
+
+
+def test_refresh_uses_discovery_and_persists_rotated_token_before_returning_access():
+    requests: list[httpx.Request] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if request.url.path.endswith("openid-configuration"):
+            return httpx.Response(200, json={"token_endpoint": "https://issuer.test/token"})
+        return httpx.Response(200, json={"access_token": "access", "refresh_token": "rotated"})
+
+    store = MemoryTokenStore()
+    with httpx.Client(transport=httpx.MockTransport(respond)) as http:
+        token = AuthSession(
+            store, authority="https://issuer.test", client_id="client", http=http
+        ).access_token()
+
+    assert token == "access"
+    assert store.token == "rotated"
+    assert requests[1].url == "https://issuer.test/token"
+    assert requests[1].content == (
+        b"grant_type=refresh_token&client_id=client&refresh_token=old-token"
+    )
+
+
+def test_invalid_grant_tells_owner_to_rerun_login():
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("openid-configuration"):
+            return httpx.Response(200, json={"token_endpoint": "https://issuer.test/token"})
+        return httpx.Response(400, json={"error": "invalid_grant"})
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as http:
+        session = AuthSession(MemoryTokenStore(), authority="https://issuer.test", http=http)
+        with pytest.raises(InvalidGrant, match="run `make fpl-login`"):
+            session.access_token()
+
+
+def test_signed_in_account_entry_drives_my_team_read_and_used_chips():
+    paths: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        paths.append(request.url.path)
+        if request.url.path.endswith("openid-configuration"):
+            return httpx.Response(200, json={"token_endpoint": "https://issuer.test/token"})
+        if request.url.path == "/token":
+            return httpx.Response(200, json={"access_token": "access", "refresh_token": "rotated"})
+        if request.url.path == "/api/me/":
+            return httpx.Response(200, json={"player": {"entry": 789}})
+        return httpx.Response(
+            200,
+            json={
+                "chips": [
+                    {"name": "wildcard", "status_for_entry": "played", "event": 5},
+                    {"name": "bboost", "status_for_entry": "available", "event": None},
+                ]
+            },
+        )
+
+    store = MemoryTokenStore()
+    with httpx.Client(transport=httpx.MockTransport(respond)) as http:
+        team = FplAccountReader(
+            store,
+            authority="https://issuer.test",
+            client_id="client",
+            base_url="https://fpl.test/api",
+            http=http,
+        ).my_team()
+
+    assert team.entry_id == 789
+    assert paths[-2:] == ["/api/me/", "/api/my-team/789/"]
+    assert [(chip.name, chip.event) for chip in used_chips_from_my_team(team)] == [("wildcard", 5)]
+
+
+def test_signed_in_my_team_supplies_bank_selling_prices_and_captain():
+    team = SignedInTeam(
+        789,
+        {
+            "picks": [
+                {"element": 17, "selling_price": 62, "is_captain": True},
+                {"element": 18, "selling_price": 51, "is_vice_captain": True},
+            ],
+            "transfers": {"bank": 8, "limit": 2},
+        },
+    )
+
+    current, captain, vice = team.as_review_team()
+
+    assert [(player.player_id, player.selling_price) for player in current.players] == [
+        (17, 62),
+        (18, 51),
+    ]
+    assert (current.bank, current.free_transfers, captain, vice) == (8, 2, 17, 18)
+
+
+def test_plan_apply_saves_picks_then_reads_back_and_confirms_match():
+    team_doc = {
+        "picks": [
+            {
+                "element": player,
+                "position": pos,
+                "selling_price": 50,
+                "is_captain": player == 1,
+                "is_vice_captain": player == 2,
+            }
+            for pos, player in enumerate(range(1, 16), start=1)
+        ],
+        "transfers": {"bank": 8, "value": 1000, "limit": 2},
+        "chips": [],
+    }
+    writes: list[object] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("openid-configuration"):
+            return httpx.Response(200, json={"token_endpoint": "https://issuer.test/token"})
+        if request.url.path == "/token":
+            return httpx.Response(200, json={"access_token": "access", "refresh_token": "rotated"})
+        if request.method == "GET" and request.url.path == "/api/me/":
+            return httpx.Response(200, json={"player": {"entry": 789}})
+        if request.method == "GET":
+            return httpx.Response(200, json=team_doc)
+        writes.append(json.loads(request.read()))
+        return httpx.Response(202, json={})
+
+    plan = Plan(
+        gameweek=15,
+        horizon=5,
+        transfers=(),
+        starting_xi=tuple(range(1, 12)),
+        bench=(12, 13, 14, 15),
+        captain=1,
+        vice_captain=2,
+        hits=0,
+        hit_cost=0,
+        free_transfers_used=0,
+        free_transfers_next=3,
+        banking="roll",
+        bank_after=8,
+        projected_points=10,
+        keep_points=10,
+        net_gain=0,
+        warnings=(),
+        names={i: str(i) for i in range(1, 16)},
+    )
+    with httpx.Client(transport=httpx.MockTransport(respond)) as http:
+        applier = PlanApplier(
+            FplAccountReader(MemoryTokenStore(), authority="https://issuer.test", http=http),
+            dry_run=False,
+        )
+        outcome = applier.apply(
+            plan,
+            team=Team(tuple(OwnedPlayer(i, 50) for i in range(1, 16)), 8, 2),
+        )
+
+    assert outcome.success
+    assert writes == [
+        {
+            "chip": None,
+            "picks": [
+                {
+                    "element": player,
+                    "position": position,
+                    "is_captain": player == 1,
+                    "is_vice_captain": player == 2,
+                }
+                for position, player in enumerate(range(1, 16), start=1)
+            ],
+        }
+    ]
+
+
+def test_transfer_payload_uses_spike_prices_and_separate_endpoint_shape():
+    plan = Plan(
+        gameweek=15,
+        horizon=5,
+        transfers=(Transfer(3, "out", 56, 18, "in", 61, 2),),
+        starting_xi=tuple(range(1, 12)),
+        bench=(12, 13, 14, 18),
+        captain=1,
+        vice_captain=2,
+        hits=0,
+        hit_cost=0,
+        free_transfers_used=1,
+        free_transfers_next=1,
+        banking="use",
+        bank_after=3,
+        projected_points=10,
+        keep_points=10,
+        net_gain=0,
+        warnings=(),
+        names={},
+    )
+
+    assert transfer_payload(789, plan, Team((OwnedPlayer(3, 56),), 0, 1)) == {
+        "chip": None,
+        "entry": 789,
+        "event": 15,
+        "transfers": [
+            {
+                "element_in": 18,
+                "element_out": 3,
+                "purchase_price": 61,
+                "selling_price": 56,
+            }
+        ],
+    }
+
+
+def test_dry_run_does_not_read_or_write_private_fpl_endpoints():
+    class NeverReadReader:
+        def my_team(self, _team_id=None):
+            raise AssertionError("dry-run called the signed-in reader")
+
+        def save_picks(self, _team_id, _payload):
+            raise AssertionError("dry-run attempted a write")
+
+    outcome = PlanApplier(NeverReadReader()).apply(None, team=None)  # type: ignore[arg-type]
+
+    assert not outcome.success
+    assert not outcome.record_event
+    assert "Dry run" in outcome.message
+
+
+def test_unverified_transfer_path_writes_only_picks_and_keeps_transfers_manual():
+    current = SignedInTeam(
+        789,
+        {
+            "picks": [
+                {
+                    "element": player_id,
+                    "position": position,
+                    "selling_price": 50,
+                    "is_captain": player_id == 1,
+                    "is_vice_captain": player_id == 2,
+                }
+                for position, player_id in enumerate(range(1, 16), start=1)
+            ],
+            "transfers": {"bank": 8, "limit": 2},
+        },
+    )
+
+    class FakeReader:
+        def __init__(self) -> None:
+            self.picks_saved = False
+
+        def my_team(self, _team_id: int | None = None) -> SignedInTeam:
+            return current
+
+        def save_picks(self, _team_id: int, _payload: dict) -> None:
+            self.picks_saved = True
+
+    class FakeTransferWriter:
+        called = False
+
+        def write(self, _team_id: int, _plan: Plan, _team: Team) -> None:
+            self.called = True
+
+    plan = Plan(
+        gameweek=15,
+        horizon=5,
+        transfers=(Transfer(3, "out", 50, 18, "in", 55, 1),),
+        starting_xi=tuple(range(1, 12)),
+        bench=(12, 13, 14, 18),
+        captain=1,
+        vice_captain=2,
+        hits=0,
+        hit_cost=0,
+        free_transfers_used=1,
+        free_transfers_next=1,
+        banking="use",
+        bank_after=3,
+        projected_points=10,
+        keep_points=10,
+        net_gain=0,
+        warnings=(),
+        names={},
+    )
+    reader = FakeReader()
+    writer = FakeTransferWriter()
+    outcome = PlanApplier(
+        reader,  # type: ignore[arg-type]
+        dry_run=False,
+        transfers_write_verified=False,
+        transfer_writer=writer,
+    ).apply(plan, team=Team(tuple(OwnedPlayer(i, 50) for i in range(1, 16)), 8, 2))
+
+    assert not outcome.success
+    assert "read-back" in outcome.message
+    assert not writer.called and reader.picks_saved

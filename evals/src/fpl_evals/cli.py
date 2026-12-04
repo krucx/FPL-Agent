@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from fpl_agent.applier import ApplyError, FplAccountReader, KeychainTokenStore
 from fpl_agent.fpl_client import FplClient
 from fpl_agent.llm.router import NodeConfig, ProviderChoice, Router, RouterConfig
 from fpl_agent.telemetry import setup_tracing
@@ -39,11 +40,9 @@ def main(
     if args.command != "replay":
         parser.error("expected replay")
     try:
-        team_id = int(os.environ["FPL_TEAM_ID"])
-        if team_id < 1:
-            raise ValueError
-    except (KeyError, ValueError):
-        print("error: set FPL_TEAM_ID to your FPL entry id", file=sys.stderr)
+        team_id = resolve_team_id()
+    except (ApplyError, ValueError) as error:
+        print(f"error: {error}", file=sys.stderr)
         return 2
     try:
         provider = setup_tracing()
@@ -74,6 +73,16 @@ def main(
             provider.shutdown()
     print(json.dumps(result.to_dict(), indent=2))
     return 0 if result.passed else 1
+
+
+def resolve_team_id() -> int:
+    """Use the optional override, otherwise resolve player.entry from signed-in `/api/me/`."""
+    override = os.getenv("FPL_TEAM_ID")
+    if override:
+        if not override.isdigit() or int(override) < 1:
+            raise ValueError("FPL_TEAM_ID must be a positive team id")
+        return int(override)
+    return FplAccountReader(KeychainTokenStore()).my_team().entry_id
 
 
 def _router_factory(data_dir: Path, *, tracer):

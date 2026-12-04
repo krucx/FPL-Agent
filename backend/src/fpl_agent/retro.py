@@ -11,6 +11,7 @@ from dataclasses import asdict, is_dataclass
 from pathlib import Path
 from typing import Any, Protocol, cast
 
+from fpl_agent.applier import LOGIN_HINT, InvalidGrant
 from fpl_agent.fpl_client import FplClient, FplResponse
 from fpl_agent.llm.grounding import check_grounding
 from fpl_agent.shortlist.store import list_swipes
@@ -54,17 +55,10 @@ class ShortlistSwipeSource:
 
 
 def team_id(data_dir: Path | None = None) -> int:
-    """Resolve the public FPL entry id from the environment or the local .env file."""
+    """Use the optional team id override when no signed-in identity provider is configured."""
     value = os.environ.get("FPL_TEAM_ID")
-    if not value and data_dir is not None:
-        env_file = data_dir.parent / ".env"
-        if env_file.exists():
-            for line in env_file.read_text().splitlines():
-                if line.startswith("FPL_TEAM_ID="):
-                    value = line.split("=", 1)[1].strip().strip("\"'")
-                    break
     if not value or not value.isdigit():
-        raise ValueError("Set FPL_TEAM_ID to your public FPL team id")
+        raise ValueError("Sign in with `make fpl-login` or set FPL_TEAM_ID as an override")
     return int(value)
 
 
@@ -329,12 +323,14 @@ class RetrospectiveService:
         *,
         client: FplClient | None = None,
         entry_id: int | None = None,
+        entry_id_provider: Any = None,
         router_factory: Any = None,
         swipe_source: SwipeSource | None = None,
     ):
         self.data_dir = Path(data_dir)
         self.client = client or FplClient()
         self.entry_id = entry_id
+        self.entry_id_provider = entry_id_provider
         self.router_factory = router_factory
         self.swipe_source = swipe_source or ShortlistSwipeSource(self.data_dir / "agent.db")
         self._auto_stop = threading.Event()
@@ -365,10 +361,13 @@ class RetrospectiveService:
                     status_path.unlink(missing_ok=True)
                 except Exception as e:
                     self.data_dir.mkdir(parents=True, exist_ok=True)
+                    message = (
+                        f"Automatic Retrospective needs a fresh FPL sign-in; {LOGIN_HINT}."
+                        if isinstance(e, InvalidGrant)
+                        else f"Automatic Retrospective failed ({type(e).__name__})."
+                    )
                     (self.data_dir / "retrospective-status.json").write_text(
-                        json.dumps(
-                            {"error": f"Automatic Retrospective failed ({type(e).__name__})."}
-                        )
+                        json.dumps({"error": message})
                     )
                 self._auto_stop.wait(interval_s)
 
@@ -386,7 +385,11 @@ class RetrospectiveService:
         event = next((e for e in boot.get("events", []) if e["id"] == gameweek), None)
         if not event or not event.get("finished") or not event.get("data_checked"):
             raise ValueError("Gameweek points are not final")
-        eid = self.entry_id or team_id(self.data_dir)
+        eid = self.entry_id or (
+            self.entry_id_provider()
+            if self.entry_id_provider is not None
+            else team_id(self.data_dir)
+        )
         picks = self.client.get(f"/entry/{eid}/event/{gameweek}/picks/").body
         history = self.client.get(f"/entry/{eid}/history/").body
         transfers = self.client.get(f"/entry/{eid}/transfers/").body

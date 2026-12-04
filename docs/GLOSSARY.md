@@ -80,6 +80,20 @@ _Avoid_: Penalty, cost
 A once-per-window special play FPL offers (Wildcard, Free Hit, Bench Boost, Triple Captain, or any the season adds).
 _Avoid_: Booster, power-up
 
+### Interface
+
+**Settings**:
+The one place where everything configurable lives, in two groups: Preferences and Agent and app (reminders, automation, AI, Lessons, appearance, connection status).
+_Avoid_: Options, config
+
+**Preferences**:
+The group within Settings that shapes the Plan: strategy and presets, Conviction bets, formation, hit policy and Horizon.
+_Avoid_: Rules (those are what Preferences become after interpretation)
+
+**Players index**:
+The searchable list of every player, built from the latest Snapshot and labelled with that Snapshot's Gameweek and time.
+_Avoid_: Player cache, player database
+
 ### Decisions and learning
 
 **Approval**:

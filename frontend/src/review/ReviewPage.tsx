@@ -56,6 +56,10 @@ export function ReviewPage() {
       <ApproveScreen
         plan={plan}
         chip={review.chips.recommended}
+        onUpdatedPlan={(updated) => {
+          setPlan(updated);
+          setApproving(false);
+        }}
         onBack={() => {
           setApproving(false);
         }}

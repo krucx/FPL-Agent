@@ -105,6 +105,62 @@ def test_check_fails_when_a_target_price_rises(tmp_path):
     write_data(tmp_path, risen)
     r = client.post(f"/api/plans/{plan_id}/check").json()
     assert r["valid"] is False and any("P99" in x and "price" in x for x in r["reasons"])
+    assert r["plan_changed"] is True
+    assert r["replacement"]["id"] != plan_id
+    assert r["diff"]["before"]["id"] == plan_id
+    assert r["diff"]["after"]["id"] == r["replacement"]["id"]
+    schedule_state = json.loads((tmp_path / "schedule.json").read_text())[str(GW)]
+    assert schedule_state["plan_changed"] is True
+
+
+def test_check_refetches_data_at_the_boundary(tmp_path):
+    write_data(tmp_path)
+    current = [snapshot(owned_players(universe()) + [STAR])]
+    client = TestClient(
+        create_app(tmp_path, fetch_snapshot=lambda: current[0]), base_url="http://localhost"
+    )
+    plan_id = open_review(client)["plan"]["id"]
+    changed = [
+        dict(p, now_cost=p["now_cost"] + 5) if p["id"] == 99 else p
+        for p in owned_players(universe()) + [STAR]
+    ]
+    current[0] = snapshot(changed)
+
+    result = client.post(f"/api/plans/{plan_id}/check").json()
+
+    assert result["valid"] is False
+    assert result["replacement"]["id"] != plan_id
+
+
+def test_check_does_not_stale_a_plan_when_availability_improves(tmp_path):
+    players = owned_players(universe()) + [dict(STAR, status="d", chance_of_playing_next_round=50)]
+    write_data(tmp_path, players)
+    client = TestClient(create_app(tmp_path), base_url="http://localhost")
+    plan_id = open_review(client)["plan"]["id"]
+    improved = [
+        dict(p, status="a", chance_of_playing_next_round=100) if p["id"] == 99 else p
+        for p in players
+    ]
+    write_data(tmp_path, improved)
+
+    result = client.post(f"/api/plans/{plan_id}/check").json()
+
+    assert result == {"valid": True, "reasons": []}
+
+
+def test_check_ignores_chance_only_change_when_status_is_unchanged(tmp_path):
+    players = owned_players(universe()) + [dict(STAR, status="d", chance_of_playing_next_round=50)]
+    write_data(tmp_path, players)
+    client = TestClient(create_app(tmp_path), base_url="http://localhost")
+    plan_id = open_review(client)["plan"]["id"]
+    changed_chance = [
+        dict(p, chance_of_playing_next_round=90) if p["id"] == 99 else p for p in players
+    ]
+    write_data(tmp_path, changed_chance)
+
+    result = client.post(f"/api/plans/{plan_id}/check").json()
+
+    assert result == {"valid": True, "reasons": []}
 
 
 def test_check_fails_when_a_player_in_the_plan_is_flagged(tmp_path):

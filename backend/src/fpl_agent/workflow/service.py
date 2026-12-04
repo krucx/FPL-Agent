@@ -207,20 +207,20 @@ class WorkflowService:
 
     # ---- Runs ---------------------------------------------------------------------------
 
-    def start_run(self) -> str:
+    def start_run(self, *, rules_override: dict[str, Any] | None = None) -> str:
         with self._lock:
             if self._active is not None:
                 raise RunInProgress(self._active)
             run_id = self._active = new_run_id()
         if self._background:
-            threading.Thread(target=self._run, args=(run_id,), daemon=True).start()
+            threading.Thread(target=self._run, args=(run_id, rules_override), daemon=True).start()
         else:
-            self._run(run_id)
+            self._run(run_id, rules_override)
         return run_id
 
-    def _run(self, run_id: str) -> None:
+    def _run(self, run_id: str, rules_override: dict[str, Any] | None = None) -> None:
         try:
-            self.workflow.run(run_id)
+            self.workflow.run(run_id, rules_override=rules_override)
         finally:
             with self._lock:
                 self._active = None

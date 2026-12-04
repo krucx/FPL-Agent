@@ -16,6 +16,7 @@ HOST = "127.0.0.1"  # never configurable: the page is for this Mac only
 def add_parser(sub: Any) -> None:
     p = sub.add_parser("serve", help="serve the review page on localhost")
     p.add_argument("--port", type=int, default=8000)
+    p.add_argument("--scheduled", action="store_true", help="run scheduled Plans and notifications")
     p.add_argument("--data-dir", type=Path, default=argparse.SUPPRESS)
 
 
@@ -24,5 +25,13 @@ def _run(app: Any, host: str, port: int) -> None:
 
 
 def run(args: argparse.Namespace) -> int:
-    _run(create_app(args.data_dir), HOST, args.port)
+    _run(
+        create_app(
+            args.data_dir,
+            schedule_enabled=args.scheduled,
+            review_url=f"http://{HOST}:{args.port}/review",
+        ),
+        HOST,
+        args.port,
+    )
     return 0

@@ -48,12 +48,13 @@ def open_review(request: Request) -> dict[str, Any]:
 @review_router.post("/plans/{plan_id}/check")
 def check_plan(plan_id: str, request: Request) -> dict[str, Any]:
     try:
-        reasons = _svc(request).check(plan_id)
+        return _svc(request).check_and_refresh(plan_id)
     except UnknownPlanError as e:
         raise HTTPException(404, "unknown plan") from e
     except NoSnapshotError as e:
         raise HTTPException(503, str(e)) from e
-    return {"valid": not reasons, "reasons": reasons}
+    except LocksClashError as e:
+        raise HTTPException(409, {"clashing": e.clashing}) from e
 
 
 @review_router.post("/plans/{plan_id}/edit")

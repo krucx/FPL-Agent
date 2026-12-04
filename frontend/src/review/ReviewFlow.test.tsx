@@ -78,8 +78,14 @@ test("approve opens warnings and a validity check, then shows the manual checkli
 });
 
 test("a stale plan blocks approval and says why", async () => {
+  const replacement = { ...review.plan, id: "plan2" };
   routes["POST /api/plans/plan1/check"] = () => ({
-    json: { valid: false, reasons: ["Palmer price changed from 10.5m to 10.6m"] },
+    json: {
+      valid: false,
+      reasons: ["Palmer price changed from 10.5m to 10.6m"],
+      plan_changed: true,
+      replacement,
+    },
   });
   const user = userEvent.setup();
   render(<ReviewPage />);
@@ -88,6 +94,13 @@ test("a stale plan blocks approval and says why", async () => {
   const confirm = screen.getByRole("button", { name: "Confirm approval" }) as HTMLButtonElement;
   expect(confirm.disabled).toBe(true);
   expect(calls.some((c) => c.path.endsWith("/approve"))).toBe(false);
+  await user.click(screen.getByRole("button", { name: "Review updated Plan" }));
+  expect(await screen.findByRole("heading", { name: "Proposed Plan for GW14" })).toBeTruthy();
+  routes["POST /api/plans/plan2/check"] = () => ({ json: { valid: true, reasons: [] } });
+  await user.click(screen.getByRole("button", { name: "Approve" }));
+  expect(await screen.findByText("Plan is still valid.")).toBeTruthy();
+  expect((screen.getByRole("button", { name: "Confirm approval" }) as HTMLButtonElement).disabled).toBe(false);
+  expect(calls.some((c) => c.path === "POST /api/plans/plan2/check")).toBe(true);
 });
 
 test("approve that finds the plan stale (409) shows the reasons instead of the checklist", async () => {

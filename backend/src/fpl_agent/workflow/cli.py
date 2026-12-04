@@ -24,7 +24,7 @@ def add_parser(sub: Any) -> None:
 
 def run(args: argparse.Namespace) -> int:
     team = team_file(args.team) if args.team else None
-    provider = setup_tracing(args.data_dir)
+    provider = setup_tracing()
     try:
         svc = WorkflowService(
             args.data_dir,

@@ -41,7 +41,7 @@ def create_app(
     fallbacks: list[str] | None = None,
     frontend_dist: Path | None = FRONTEND_DIST,
 ) -> FastAPI:
-    provider = setup_tracing(Path(data_dir))
+    provider = setup_tracing()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:

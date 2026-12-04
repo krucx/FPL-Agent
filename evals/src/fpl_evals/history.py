@@ -1,69 +1,171 @@
-"""Load current-season FPL API history for one completed Gameweek."""
+"""Current-season FPL history source with a local, non-Snapshot response cache."""
 
 from __future__ import annotations
 
+import hashlib
+import json
+import os
+import time
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 from fpl_agent.fpl_client import FplClient
 
 from fpl_evals.runner import HistoryReplay
 
+CACHE_TTL_S = 24 * 60 * 60
+
+
+class FplHistorySource:
+    """Read finished current-season history, caching each FPL response under ``data/eval-cache``."""
+
+    def __init__(
+        self,
+        client: FplClient,
+        *,
+        cache_dir: Path | None = None,
+        candidate_limit_per_position: int = 5,
+        cache_ttl_s: float = CACHE_TTL_S,
+        clock: Any = time.time,
+    ) -> None:
+        if candidate_limit_per_position < 1:
+            raise ValueError("candidate_limit_per_position must be positive")
+        self.client = client
+        self.cache_dir = Path(cache_dir) if cache_dir else None
+        self.candidate_limit = candidate_limit_per_position
+        self.cache_ttl_s = cache_ttl_s
+        self.clock = clock
+
+    def load(self, gameweek: int, *, team_id: int | None = None) -> HistoryReplay:
+        if gameweek < 1:
+            raise ValueError("Gameweek must be positive")
+        bootstrap = self._get("/bootstrap-static/")
+        event = next((e for e in bootstrap["events"] if e.get("id") == gameweek), None)
+        if event is None:
+            raise ValueError("Gameweek is not in the current season returned by FPL")
+        if not event.get("finished") or not event.get("data_checked", True):
+            raise ValueError("Gameweek history is not final yet")
+
+        live = self._get(f"/event/{gameweek}/live/")
+        live_elements = live.get("elements", [])
+        actual_points = {
+            int(item["id"]): int(item["stats"].get("total_points", 0)) for item in live_elements
+        }
+        minutes = {int(item["id"]): int(item["stats"].get("minutes", 0)) for item in live_elements}
+        positions = {int(p["id"]): int(p["element_type"]) for p in bootstrap["elements"]}
+        candidate_ids = _top_candidates(live_elements, positions, self.candidate_limit)
+        prior_picks = target_picks = None
+        season_history: list[dict[str, Any]] = []
+        target_transfers: list[dict[str, Any]] = []
+        owner_points = None
+        squad_ids: set[int] = set()
+        if team_id is not None:
+            if gameweek == 1:
+                raise ValueError("Gameweek 1 has no prior squad in current-season FPL history")
+            season_history = self._get(f"/entry/{team_id}/history/").get("current", [])
+            transfers = self._get(f"/entry/{team_id}/transfers/")
+            target_transfers = [t for t in transfers if int(t.get("event", 0)) == gameweek]
+            prior_picks = self._get(f"/entry/{team_id}/event/{gameweek - 1}/picks/")
+            target_picks = self._get(f"/entry/{team_id}/event/{gameweek}/picks/")
+            squad_ids = {int(p["element"]) for p in prior_picks.get("picks", [])}
+            row = next((e for e in season_history if int(e.get("event", 0)) == gameweek), None)
+            if row and row.get("points") is not None:
+                owner_points = int(row["points"])
+
+        player_ids = sorted(set(candidate_ids) | squad_ids)
+        player_history: dict[int, list[dict[str, Any]]] = {}
+        for player_id in player_ids:
+            body = self._get(f"/element-summary/{player_id}/")
+            # `history` is the current season; ignore `history_past` and the target GW to avoid
+            # leaking the outcome being evaluated into the pre-deadline Projection.
+            player_history[player_id] = [
+                row for row in body.get("history", []) if int(row["round"]) < gameweek
+            ]
+        fixtures = self._get("/fixtures/")
+        season_year = min(
+            datetime.fromisoformat(item["deadline_time"]).year for item in bootstrap["events"]
+        )
+        return HistoryReplay(
+            season_year,
+            season_year,
+            gameweek,
+            actual_points,
+            minutes,
+            raw={
+                "bootstrap": bootstrap,
+                "fixtures": fixtures,
+                "event_live": live,
+                "player_history": player_history,
+                "position_by_player": positions,
+                "candidate_ids": candidate_ids,
+                "entry_history_current": season_history,
+                "transfers_for_gameweek": target_transfers,
+                "picks_before_gameweek": prior_picks,
+                "picks_for_gameweek": target_picks,
+            },
+            owner_override_points=owner_points,
+        )
+
+    def _get(self, path: str) -> Any:
+        if self.cache_dir is None:
+            return self.client.get(path).body
+        self.cache_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.cache_dir.chmod(0o700)
+        key = hashlib.sha256(path.encode()).hexdigest()
+        cache_path = self.cache_dir / f"{key}.json"
+        if cache_path.exists():
+            try:
+                cached = json.loads(cache_path.read_text())
+                if self.clock() - cached["cached_at"] < self.cache_ttl_s:
+                    return cached["body"]
+            except (OSError, KeyError, TypeError, json.JSONDecodeError):
+                pass
+        body = self.client.get(path).body
+        temporary = cache_path.with_suffix(".tmp")
+        temporary.write_text(json.dumps({"cached_at": self.clock(), "body": body}))
+        temporary.chmod(0o600)
+        os.replace(temporary, cache_path)
+        return body
+
+
+# The replay source's public name describes its role; keep the FPL-specific spelling too.
+HistoryReplaySource = FplHistorySource
+
+
+def _top_candidates(
+    live_elements: list[dict[str, Any]],
+    positions: dict[int, int],
+    limit_per_position: int,
+) -> list[int]:
+    grouped: dict[int, list[tuple[int, int]]] = {}
+    for item in live_elements:
+        player_id = int(item["id"])
+        position = positions.get(player_id)
+        if position is None:
+            continue
+        points = int(item.get("stats", {}).get("total_points", 0))
+        grouped.setdefault(position, []).append((player_id, points))
+    return [
+        player_id
+        for position in sorted(grouped)
+        for player_id, _points in sorted(grouped[position], key=lambda item: (-item[1], item[0]))[
+            :limit_per_position
+        ]
+    ]
+
 
 def load_gameweek_history(
-    client: FplClient, gameweek: int, *, entry_id: int | None = None
+    client: FplClient,
+    gameweek: int,
+    *,
+    entry_id: int | None = None,
+    cache_dir: Path | None = None,
+    candidate_limit_per_position: int = 5,
 ) -> HistoryReplay:
-    """Read the current season's event and player history; never use Snapshots or prior seasons.
-
-    FPL publishes each player's season history through ``element-summary``. We keep only rows
-    through the requested event, while the event's live endpoint supplies realised points and
-    minutes. Minutes are the explicit approximation for historical availability.
-    """
-    if gameweek < 1:
-        raise ValueError("Gameweek must be positive")
-    bootstrap = client.get("/bootstrap-static/").body
-    event = next((e for e in bootstrap["events"] if e.get("id") == gameweek), None)
-    if event is None:
-        raise ValueError("Gameweek is not in the current season returned by FPL")
-    if not event.get("finished") or not event.get("data_checked", True):
-        raise ValueError("Gameweek history is not final yet")
-    live = client.get(f"/event/{gameweek}/live/").body
-    live_elements = live.get("elements", [])
-    actual_points = {
-        int(item["id"]): int(item["stats"].get("total_points", 0)) for item in live_elements
-    }
-    minutes = {int(item["id"]): int(item["stats"].get("minutes", 0)) for item in live_elements}
-    player_history: dict[int, list[dict[str, Any]]] = {}
-    for player in bootstrap["elements"]:
-        player_id = int(player["id"])
-        body = client.get(f"/element-summary/{player_id}/").body
-        # FPL's `history` array is this season; `history_past` and target-GW outcomes are ignored.
-        player_history[player_id] = [
-            row for row in body.get("history", []) if int(row["round"]) < gameweek
-        ]
-    fixtures = client.get("/fixtures/").body
-    entry_picks = None
-    owner_points = None
-    if entry_id is not None:
-        entry_picks = client.get(f"/entry/{entry_id}/event/{gameweek}/picks/").body
-        entry_history = entry_picks.get("entry_history", {})
-        if entry_history.get("points") is not None:
-            owner_points = int(entry_history["points"])
-    season_year = min(
-        datetime.fromisoformat(item["deadline_time"]).year for item in bootstrap["events"]
-    )
-    return HistoryReplay(
-        season_year,
-        season_year,
-        gameweek,
-        actual_points,
-        minutes,
-        raw={
-            "bootstrap": bootstrap,
-            "fixtures": fixtures,
-            "event_live": live,
-            "player_history": player_history,
-            "entry_picks": entry_picks,
-        },
-        owner_override_points=owner_points,
-    )
+    """Compatibility function around the reusable FPL history source."""
+    return FplHistorySource(
+        client,
+        cache_dir=cache_dir,
+        candidate_limit_per_position=candidate_limit_per_position,
+    ).load(gameweek, team_id=entry_id)

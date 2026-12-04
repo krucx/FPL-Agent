@@ -10,15 +10,15 @@ from __future__ import annotations
 import base64
 import logging
 import os
-from pathlib import Path
+from urllib.parse import urlsplit
 
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SpanExporter
+from opentelemetry.sdk.trace.sampling import ALWAYS_OFF
 
 
 def setup_tracing(
-    data_dir: Path,
     *,
     enabled: bool | None = None,
     exporter: SpanExporter | None = None,
@@ -28,9 +28,11 @@ def setup_tracing(
     ``exporter`` is the seam used by tests. Production export targets Langfuse's OTLP/HTTP
     endpoint and obtains the auth credentials only from the process environment.
     """
-    del data_dir  # retained for a backwards-compatible call shape; traces are not written here
     active = enabled if enabled is not None else os.getenv("FPL_OBSERVABILITY_ENABLED") == "1"
-    provider = TracerProvider(resource=Resource.create({"service.name": "fpl-agent"}))
+    provider = TracerProvider(
+        resource=Resource.create({"service.name": "fpl-agent"}),
+        sampler=None if active else ALWAYS_OFF,
+    )
     if not active:
         return provider
     root_logger = logging.getLogger()
@@ -57,6 +59,8 @@ def setup_tracing(
             "LANGFUSE_OTLP_ENDPOINT",
             "http://localhost:3000/api/public/otel/v1/traces",
         )
+        if not _is_local_http_url(endpoint):
+            raise RuntimeError("Langfuse OTLP endpoint must use localhost or a loopback address")
         auth = base64.b64encode(f"{public_key}:{secret_key}".encode()).decode()
         exporter = OTLPSpanExporter(
             endpoint=endpoint,
@@ -79,7 +83,19 @@ def trace_url(trace_id: str | None) -> str | None:
     if not trace_id or not project_id:
         return None
     host = os.getenv("LANGFUSE_HOST", "http://localhost:3000").rstrip("/")
+    if not _is_local_http_url(host):
+        return None
     return f"{host}/project/{project_id}/traces/{trace_id}"
+
+
+def _is_local_http_url(value: str) -> bool:
+    parsed = urlsplit(value)
+    return (
+        parsed.scheme in {"http", "https"}
+        and parsed.hostname in {"localhost", "127.0.0.1", "::1"}
+        and parsed.username is None
+        and parsed.password is None
+    )
 
 
 class TraceContextLogFilter(logging.Filter):

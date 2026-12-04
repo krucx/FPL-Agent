@@ -141,7 +141,7 @@ class RecommendationWorkflow:
             span.set_attribute("run.id", run_id)
             result = self._drive(run_id, {"run_id": run_id, "started_at": started})
             context = span.get_span_context()
-            if context.is_valid:
+            if span.is_recording() and context.is_valid:
                 result.trace_id = f"{context.trace_id:032x}"
                 result.trace_span_id = f"{context.span_id:016x}"
                 result.trace_url = trace_url(result.trace_id)
@@ -185,7 +185,7 @@ class RecommendationWorkflow:
             else:
                 run = self._drive(run_id, None)
             context = span.get_span_context()
-            if context.is_valid:
+            if span.is_recording() and context.is_valid:
                 run.trace_id = f"{context.trace_id:032x}"
                 run.trace_span_id = f"{context.span_id:016x}"
                 run.trace_url = trace_url(run.trace_id)

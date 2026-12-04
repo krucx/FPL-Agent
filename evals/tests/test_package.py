@@ -79,11 +79,15 @@ def test_eval_replay_uses_router_model_prompt_and_default_cap():
     assert result.score.judge_explanation_score == 0.8
 
 
-def test_history_loader_reads_only_a_finished_gameweek_from_the_current_fpl_season():
+def test_history_loader_reads_only_a_finished_gameweek_from_the_current_fpl_season(tmp_path):
     from fpl_evals.history import load_gameweek_history
 
     class Client:
+        def __init__(self):
+            self.requests = []
+
         def get(self, path):
+            self.requests.append(path)
             if path == "/bootstrap-static/":
                 return type(
                     "Response",
@@ -97,7 +101,7 @@ def test_history_loader_reads_only_a_finished_gameweek_from_the_current_fpl_seas
                                     "deadline_time": "2026-09-19T10:00:00Z",
                                 }
                             ],
-                            "elements": [{"id": 1}],
+                            "elements": [{"id": 1, "element_type": 1}],
                         }
                     },
                 )()
@@ -128,12 +132,18 @@ def test_history_loader_reads_only_a_finished_gameweek_from_the_current_fpl_seas
                 return type("Response", (), {"body": [{"event": 4}]})()
             raise AssertionError(path)
 
-    history = load_gameweek_history(Client(), 4)
+    client = Client()
+    history = load_gameweek_history(client, 4, cache_dir=tmp_path)
+    first_request_count = len(client.requests)
+    same_history = load_gameweek_history(client, 4, cache_dir=tmp_path)
 
     assert history.actual_points == {1: 7}
     assert history.minutes_played == {1: 90}
     assert history.season_start_year == history.current_season_start_year == 2026
     assert history.raw["player_history"][1] == [{"round": 3, "value": 54}]
+    assert same_history.gameweek == 4
+    assert len(client.requests) == first_request_count
+    assert list(tmp_path.glob("*.json"))
 
 
 def test_evaluation_rejects_prior_seasons():

@@ -47,7 +47,7 @@ def main(
 
     client = client or FplClient()
     clock = now or datetime.now(UTC)
-    provider = setup_tracing(args.data_dir)
+    provider = setup_tracing()
     tracer = provider.get_tracer("fpl_agent")
     try:
         if args.cmd == "health":

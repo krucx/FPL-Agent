@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import tempfile
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -13,6 +15,22 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from fpl_agent.workflow.service import DEFAULT_LLM_CONFIG
 
 settings_router = APIRouter()
+
+
+def _write_json(path: Path, value: dict[str, Any]) -> None:
+    """Replace settings files atomically so concurrent readers never see truncation."""
+    with tempfile.NamedTemporaryFile(
+        mode="w",
+        encoding="utf-8",
+        dir=path.parent,
+        prefix=f".{path.name}.",
+        suffix=".tmp",
+        delete=False,
+    ) as temporary:
+        json.dump(value, temporary, indent=2)
+        temporary.write("\n")
+        temporary_path = Path(temporary.name)
+    os.replace(temporary_path, path)
 
 
 class Settings(BaseModel):
@@ -117,7 +135,7 @@ def put_settings(body: Settings, request: Request) -> dict[str, Any]:
     scheduler_path = directory / "scheduler.json"
     scheduler = json.loads(scheduler_path.read_text()) if scheduler_path.exists() else {}
     scheduler["reminder_minutes"] = body.reminder_minutes
-    scheduler_path.write_text(json.dumps(scheduler, indent=2) + "\n")
+    _write_json(scheduler_path, scheduler)
     llm_path = directory / "llm.json"
     llm = (
         json.loads(llm_path.read_text())
@@ -129,11 +147,11 @@ def put_settings(body: Settings, request: Request) -> dict[str, Any]:
         by_provider = {item["provider"]: item for item in chain}
         chain[:] = [by_provider[name] for name in body.backend_order if name in by_provider]
     llm.update(call_cap=body.call_cap, retry_cap=body.retry_cap)
-    llm_path.write_text(json.dumps(llm, indent=2) + "\n")
+    _write_json(llm_path, llm)
     apply_path = directory / "apply-settings.json"
     apply = json.loads(apply_path.read_text()) if apply_path.exists() else {}
     apply["dry_run"] = body.dry_run
-    apply_path.write_text(json.dumps(apply, indent=2) + "\n")
+    _write_json(apply_path, apply)
     request.app.state.applier.dry_run = body.dry_run
     request.app.state.review._dry_run = body.dry_run
     prefs = workflow.store.load_preferences().model_copy(

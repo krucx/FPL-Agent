@@ -18,7 +18,10 @@ test("swipe is keyboard accessible, checkpointed, responsive, and captures U3 sc
   await page.route("**/api/runs/swipe-e2e/continue", (route) => route.fulfill({ json: { ...run, plan: {} } }));
   await page.goto("/swipe");
   await expect(page.getByRole("heading", { name: "Shortlist" })).toBeVisible();
+  const swipeSaved = page.waitForResponse((response) => response.url().endsWith("/api/runs/swipe-e2e/swipes") && response.request().method() === "PUT");
+  await page.getByRole("button", { name: "Accept →" }).focus();
   await page.keyboard.press("ArrowRight");
+  await swipeSaved;
   await expect(page.getByRole("heading", { name: "Should he start?" })).toBeVisible();
   await expect(page.getByRole("status")).toContainText("Accept saved, undo?");
   await page.getByRole("button", { name: "Back" }).click();

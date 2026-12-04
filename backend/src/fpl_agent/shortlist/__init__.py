@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Literal
 
 from fpl_agent.llm.grounding import check_grounding
+from fpl_agent.llm.prompts import load_prompt
 from fpl_agent.llm.router import LlmUnavailable, Router
 from fpl_agent.plan import Team
 from fpl_agent.shortlist.store import Swipe as Swipe
@@ -164,7 +165,11 @@ def _reason(
 
 
 def reason_cards(
-    cards: list[dict[str, object]], snap: Snapshot, router: Router | None
+    cards: list[dict[str, object]],
+    snap: Snapshot,
+    router: Router | None,
+    *,
+    prompt_version: str | None = None,
 ) -> tuple[list[dict[str, object]], str | None]:
     """Ask once for grounded one-line reasons; use deterministic card reasons on any failure."""
     if not cards:
@@ -210,11 +215,15 @@ def reason_cards(
         return issues
 
     try:
+        prompt = load_prompt("shortlist-reasons", prompt_version)
+        user_prompt, system_prompt = prompt.render({"facts": str(facts)})
         result = router.call(
             REASON_NODE,
-            f"Write one short grounded reason per card, in order. Use only these facts: {facts}",
-            prompt_version="shortlist-reasons-v1",
-            system="Explain each FPL card in one concise sentence. Use only the supplied facts.",
+            user_prompt,
+            prompt_version=f"{prompt.name}-{prompt.version}",
+            prompt_name=prompt.name,
+            grounding_retry_template=prompt.grounding_retry_template,
+            system=system_prompt,
             schema=REASON_SCHEMA,
             validator=validate_reasons,
         )

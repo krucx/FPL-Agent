@@ -15,7 +15,7 @@ import os
 import sqlite3
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -127,6 +127,7 @@ class RecommendationWorkflow:
         interrupt_before: tuple[str, ...] = (),
         tracer: Tracer | None = None,
         prompt_version: str | None = None,
+        prompt_versions: Mapping[str, str] | None = None,
         review_swipes: bool = False,
         swipe_cutoff_hours: float = 4.0,
     ) -> None:
@@ -137,6 +138,7 @@ class RecommendationWorkflow:
         self._budget, self._reserve, self._now = time_budget_s, llm_reserve_s, now
         self._tracer = tracer or trace.get_tracer("fpl_agent.workflow")
         self._prompt_version = prompt_version
+        self._prompt_versions = dict(prompt_versions) if prompt_versions is not None else None
         self._swipe_cutoff_hours = swipe_cutoff_hours
         self._review_swipes = review_swipes
         self._routers: dict[str, Router] = {}
@@ -454,7 +456,11 @@ class RecommendationWorkflow:
             snap,
             router,
             last_good=self.store.load_last_good(),
-            **({"prompt_version": self._prompt_version} if self._prompt_version else {}),
+            **(
+                {"prompt_version": self._prompt_version_for("interpret")}
+                if self._prompt_version_for("interpret")
+                else {}
+            ),
         )
         if result.output is not None:
             last = LastGood(result.output, prefs.strategy, s["started_at"], snap.gameweek)
@@ -514,7 +520,12 @@ class RecommendationWorkflow:
         )
         notice = None
         if self._review_swipes:
-            cards, notice = reason_cards(cards, self._snap(s), router)
+            cards, notice = reason_cards(
+                cards,
+                self._snap(s),
+                router,
+                prompt_version=self._prompt_version_for("shortlist-reasons"),
+            )
         return {
             "shortlist": cards,
             "waiting_for_swipes": True,
@@ -553,7 +564,11 @@ class RecommendationWorkflow:
             plan,
             self._snap(s),
             router,
-            **({"prompt_version": self._prompt_version} if self._prompt_version else {}),
+            **(
+                {"prompt_version": self._prompt_version_for("explain")}
+                if self._prompt_version_for("explain")
+                else {}
+            ),
         )
         latency, rejections = _router_metrics(router, record_before)
         return {
@@ -586,6 +601,17 @@ class RecommendationWorkflow:
         if run_id not in self._routers:
             self._routers[run_id] = self._router_factory()
         return self._routers[run_id]
+
+    def _prompt_version_for(self, name: str) -> str | None:
+        if self._prompt_versions is not None:
+            return self._prompt_versions.get(name)
+        if (
+            self._prompt_version
+            and "-" in self._prompt_version
+            and not self._prompt_version.startswith(f"{name}-")
+        ):
+            return None
+        return self._prompt_version
 
 
 def _calls(router: Router | None) -> int:

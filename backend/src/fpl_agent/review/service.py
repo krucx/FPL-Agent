@@ -15,8 +15,17 @@ from pathlib import Path
 from typing import Any
 
 from fpl_agent.applier import ApplyOutcome, PlanApplier
-from fpl_agent.chips import UsedChip, advise, load_used_chips, may_auto_apply
-from fpl_agent.plan import LocksClashError, OwnedPlayer, Plan, PlanRules, Team, make_plan, project
+from fpl_agent.chips import ChipReport, UsedChip, advise, load_used_chips, may_auto_apply
+from fpl_agent.plan import (
+    LocksClashError,
+    OwnedPlayer,
+    Plan,
+    PlanRules,
+    Projection,
+    Team,
+    make_plan,
+    project,
+)
 from fpl_agent.review.checklist import build_checklist
 from fpl_agent.review.view import Squad, current_team_view, fixture_grid, plan_view, swap_candidates
 from fpl_agent.snapshot import Snapshot, SnapshotStore
@@ -109,7 +118,7 @@ class ReviewService:
         rules = self._rules()
         plan = make_plan(snap, team, rules)
         sq = Squad(snap, project(snap, rules.horizon, rules.risk_aversion))
-        chips = advise(snap, team, used_chips, proj=sq.proj)
+        chips = self._chip_advice(snap, team, used_chips, sq.proj)
         record = _Record(
             plan,
             rules,
@@ -157,7 +166,7 @@ class ReviewService:
         squad = Squad(latest, project(latest, rec.rules.horizon, rec.rules.risk_aversion))
         if rec.captain_override is not None:
             plan = self._with_captain(squad, plan, rec.captain_override, strict=False)
-        chips = advise(latest, team, used_chips, proj=squad.proj)
+        chips = self._chip_advice(latest, team, used_chips, squad.proj)
         replacement = _Record(
             plan,
             rec.rules,
@@ -184,6 +193,20 @@ class ReviewService:
             "replacement": new_view,
             "diff": {"before": old_view, "after": new_view},
         }
+
+    @staticmethod
+    def _chip_advice(
+        snap: Snapshot, team: Team, used: list[UsedChip], proj: dict[int, Projection]
+    ) -> ChipReport:
+        try:
+            return advise(snap, team, used, proj=proj)
+        except Exception as exc:
+            return ChipReport(
+                (),
+                (),
+                None,
+                (f"Chip advice is unavailable due to an internal error ({type(exc).__name__}).",),
+            )
 
     def _mark_schedule_plan_changed(self, gameweek: int) -> None:
         """Make an old approval stop satisfying the scheduler after a stale Plan is replaced."""

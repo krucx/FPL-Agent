@@ -63,6 +63,9 @@ NODES = ("fetch", "interpret", "project", "lessons", "shortlist", "swipe", "opti
 class State(TypedDict, total=False):
     run_id: str
     started_at: str
+    budget_started_at: str
+    budget_elapsed_s: float
+    paused_at: str
     snapshot_path: str
     gameweek: int
     team: dict[str, Any]
@@ -150,7 +153,12 @@ class RecommendationWorkflow:
         run_id = run_id or new_run_id()
         started = self._now().isoformat()
         self.store.save_run(Run(run_id, "running", started))
-        inp: State = {"run_id": run_id, "started_at": started}
+        inp: State = {
+            "run_id": run_id,
+            "started_at": started,
+            "budget_started_at": started,
+            "budget_elapsed_s": 0.0,
+        }
         if rules_override is not None:
             inp["rules_override"] = rules_override
         with self._tracer.start_as_current_span("recommendation.run") as span:
@@ -204,6 +212,20 @@ class RecommendationWorkflow:
                     + "); start a new Run.",
                 )
             else:
+                if values.get("waiting_for_swipes"):
+                    now = self._now()
+                    paused_at = datetime.fromisoformat(values.get("paused_at", now.isoformat()))
+                    segment_start = datetime.fromisoformat(
+                        values.get("budget_started_at", values["started_at"])
+                    )
+                    self.graph.update_state(
+                        {"configurable": {"thread_id": run_id}},
+                        {
+                            "budget_elapsed_s": values.get("budget_elapsed_s", 0.0)
+                            + (paused_at - segment_start).total_seconds(),
+                            "budget_started_at": now.isoformat(),
+                        },
+                    )
                 run = self._drive(run_id, None)
             context = span.get_span_context()
             if span.is_recording() and context.is_valid:
@@ -444,6 +466,7 @@ class RecommendationWorkflow:
         return {
             "shortlist": cards,
             "waiting_for_swipes": True,
+            "paused_at": self._now().isoformat(),
             "notices": [
                 "Shortlist reasons use deterministic facts because the LLM could not be used "
                 f"({notice})."
@@ -500,7 +523,12 @@ class RecommendationWorkflow:
 
     def _router(self, s: State) -> Router | None:
         """The Run's router, or None when too little of the time budget is left for the LLM."""
-        elapsed = (self._now() - datetime.fromisoformat(s["started_at"])).total_seconds()
+        elapsed = (
+            s.get("budget_elapsed_s", 0.0)
+            + (
+                self._now() - datetime.fromisoformat(s.get("budget_started_at", s["started_at"]))
+            ).total_seconds()
+        )
         if elapsed > self._budget - self._reserve:
             return None
         run_id = s["run_id"]

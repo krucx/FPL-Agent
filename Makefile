@@ -1,0 +1,28 @@
+# One command runs everything: `make check`
+.PHONY: check test lint install backend frontend evals infra
+
+check: lint test
+
+install:
+	cd backend && uv sync
+	cd evals && uv sync
+	cd frontend && npm install
+
+lint:
+	cd backend && uv run ruff check . && uv run ruff format --check . && uv run mypy
+	cd evals && uv run ruff check . && uv run ruff format --check .
+	cd frontend && npm run lint
+	./infra/test.sh
+
+test:
+	cd backend && uv run pytest -q
+	cd evals && uv run pytest -q
+	cd frontend && npm test
+	./infra/test.sh
+
+# Fetch, check and store the Snapshot of the next Gameweek (read-only, no sign-in)
+snapshot:
+	cd backend && uv run fpl-agent --data-dir ../data snapshot
+
+health:
+	cd backend && uv run fpl-agent --data-dir ../data health

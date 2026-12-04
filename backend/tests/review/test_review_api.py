@@ -1,6 +1,7 @@
 """The review flow through the HTTP API: open, check, edit, approve. No FPL write anywhere."""
 
 import json
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -56,7 +57,8 @@ def test_review_shows_current_team_on_a_pitch(client):
 
 def test_image_assets_are_fetched_once_then_served_from_the_local_cache(tmp_path, monkeypatch):
     class ImageResponse:
-        content = b"fixture-image"
+        status_code = 200
+        content = (Path(__file__).parents[1] / "fixtures" / "tiny.png").read_bytes()
         headers = {"content-type": "image/png"}
 
         @staticmethod
@@ -69,12 +71,12 @@ def test_image_assets_are_fetched_once_then_served_from_the_local_cache(tmp_path
         requested.append(url)
         return ImageResponse()
 
-    monkeypatch.setattr("fpl_agent.api.app.httpx.get", fetch)
+    monkeypatch.setattr("fpl_agent.image_cache.httpx.get", fetch)
     client = TestClient(create_app(tmp_path), base_url="http://localhost")
     first = client.get("/assets/players/123.png")
     second = client.get("/assets/players/123.png")
 
-    assert first.content == second.content == b"fixture-image"
+    assert first.content == second.content == ImageResponse.content
     assert len(requested) == 1
     assert requested[0].startswith("https://resources.premierleague.com/")
 

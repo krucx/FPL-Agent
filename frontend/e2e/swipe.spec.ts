@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { readFileSync } from "node:fs";
 import { expectNoSeriousA11yIssues } from "./accessibility";
 
 const run = {
@@ -10,6 +11,8 @@ const run = {
 
 test("swipe is keyboard accessible, checkpointed, responsive, and captures U3 screens", async ({ page }) => {
   const saved: unknown[] = [];
+  await page.route("**/api/players", (route) => route.fulfill({ json: { players: Array.from({ length: 700 }, (_, i) => ({ id: i < 2 ? 901 + i : 2000 + i, web_name: `Player ${i}`, full_name: `Player ${i}`, club_name: "Arsenal", club_code: "ARS", position: "Midfielder", price: 5, availability: "Available", photo_url: `/assets/players/${i + 1}.png`, badge_url: "/assets/clubs/1.png" })) } }));
+  await page.route("**/assets/{players,clubs}/**", (route) => route.fulfill({ status: 200, contentType: "image/png", body: readFileSync("../backend/tests/fixtures/tiny.png") }));
   await page.route("**/api/runs/latest", (route) => route.fulfill({ json: run }));
   await page.route("**/api/runs/swipe-e2e/swipes", async (route) => {
     const body = route.request().postDataJSON() as { reactions: unknown[] }; saved.push(body);
@@ -18,6 +21,7 @@ test("swipe is keyboard accessible, checkpointed, responsive, and captures U3 sc
   await page.route("**/api/runs/swipe-e2e/continue", (route) => route.fulfill({ json: { ...run, plan: {} } }));
   await page.goto("/swipe");
   await expect(page.getByRole("heading", { name: "Shortlist" })).toBeVisible();
+  await expect(page.locator(".swipe-player img:not(.player-badge)")).toHaveAttribute("src", "/assets/players/1.png");
   const swipeSaved = page.waitForResponse((response) => response.url().endsWith("/api/runs/swipe-e2e/swipes") && response.request().method() === "PUT");
   await page.getByRole("button", { name: "Accept →" }).focus();
   await page.keyboard.press("ArrowRight");
@@ -35,7 +39,7 @@ test("swipe is keyboard accessible, checkpointed, responsive, and captures U3 sc
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       if (width === 390) expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
       await expectNoSeriousA11yIssues(page);
-      await page.screenshot({ path: `../docs/screenshots/ui/u3/swipe-${theme}-${width}.png`, fullPage: true });
+      await page.screenshot({ path: `../docs/screenshots/ui/polish-p2/swipe-${theme}-${width}.png`, fullPage: true });
     }
   }
 });

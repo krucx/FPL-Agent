@@ -20,14 +20,26 @@ from starlette.responses import Response
 
 from fpl_agent.api.retro import retro_router
 from fpl_agent.api.review import review_router
+from fpl_agent.applier import (
+    CommunityTransferWriter,
+    FplAccountReader,
+    KeychainTokenStore,
+    MissingCredentials,
+    PlanApplier,
+    configured_team_id_override,
+    used_chips_from_my_team,
+)
+from fpl_agent.chips import UsedChip, load_used_chips
 from fpl_agent.notifications import MacOSNotifier
-from fpl_agent.retro import RetrospectiveService, team_id
-from fpl_agent.review.service import ReviewService
+from fpl_agent.plan import Team
+from fpl_agent.retro import RetrospectiveService
+from fpl_agent.review.service import ReviewService, load_team
 from fpl_agent.schedule import REVIEW_URL, Scheduler
+from fpl_agent.snapshot import Snapshot
 from fpl_agent.telemetry import setup_tracing
 from fpl_agent.workflow.api import workflow_router
 from fpl_agent.workflow.graph import SnapshotSource, live_snapshot
-from fpl_agent.workflow.service import WorkflowService
+from fpl_agent.workflow.service import WorkflowService, team_file
 
 LOCAL_HOSTS = ["localhost", "127.0.0.1", "[::1]", "testserver"]
 FRONTEND_DIST = Path(__file__).resolve().parents[4] / "frontend" / "dist"
@@ -51,6 +63,8 @@ def create_app(
     fallbacks: list[str] | None = None,
     frontend_dist: Path | None = FRONTEND_DIST,
     schedule_enabled: bool = False,
+    plan_applier: PlanApplier | None = None,
+    account_reader: FplAccountReader | None = None,
     fetch_snapshot: SnapshotSource | None = None,
     notify: Any | None = None,
     review_url: str = REVIEW_URL,
@@ -69,29 +83,65 @@ def create_app(
     snapshot_source = fetch_snapshot or (
         live_snapshot(tracer=provider.get_tracer("fpl_agent")) if schedule_enabled else None
     )
+    account_reader = account_reader or FplAccountReader(KeychainTokenStore())
+
+    def fetch_current_team(snap: Snapshot) -> Team:
+        try:
+            return account_reader.my_team(_team_id_override()).as_review_team()[0]
+        except MissingCredentials:
+            return team_file(Path(data_dir) / "team.json")(snap)
+
     workflow = WorkflowService(
         Path(data_dir),
         fetch_snapshot=snapshot_source,
+        fetch_team=fetch_current_team,
         tracer=provider.get_tracer("fpl_agent"),
     )
     # the review's Plan follows the owner's Preferences, as the latest Run interpreted them
     static = list(fallbacks or [])
+    apply_settings = _load_apply_settings(Path(data_dir))
+    applier = plan_applier or PlanApplier(
+        account_reader,
+        transfers_write_verified=apply_settings["transfers_write_verified"],
+        transfer_writer=(
+            CommunityTransferWriter(account_reader)
+            if apply_settings["transfers_write_verified"]
+            else None
+        ),
+        team_id_override=_team_id_override(),
+        dry_run=apply_settings["dry_run"],
+        tracer=provider.get_tracer("fpl_agent"),
+    )
+    app.state.applier = applier
+
+    def fetch_account() -> tuple[Team, int | None, int | None, list[UsedChip]]:
+        try:
+            signed_team = account_reader.my_team(_team_id_override())
+            team, captain, vice = signed_team.as_review_team()
+            return team, captain, vice, used_chips_from_my_team(signed_team)
+        except MissingCredentials:
+            team, captain, vice = load_team(Path(data_dir) / "team.json")
+            return team, captain, vice, load_used_chips(Path(data_dir) / "team.json")
+
     app.state.review = ReviewService(
         Path(data_dir),
         rules=workflow.current_rules,
         fallbacks=lambda: static + workflow.fallbacks_used(),
         fetch_snapshot=snapshot_source,
+        fetch_account=fetch_account,
+        applier=applier,
+        dry_run=apply_settings["dry_run"],
+        transfers_write_verified=apply_settings["transfers_write_verified"],
     )
     app.include_router(review_router, prefix="/api")
     app.state.workflow = workflow
     app.state.retrospectives = RetrospectiveService(
-        Path(data_dir), router_factory=workflow.router_factory
+        Path(data_dir),
+        entry_id=_team_id_override(),
+        entry_id_provider=lambda: account_reader.my_team(_team_id_override()).entry_id,
+        router_factory=workflow.router_factory,
     )
-    try:
-        team_id(Path(data_dir))
-    except ValueError:
-        pass
-    else:
+    if _team_id_override() is not None or schedule_enabled:
         app.state.retrospectives.start_auto()
         app.router.on_shutdown.append(app.state.retrospectives.stop_auto)
     app.state.workflow.resume_unfinished()  # a Run cut off by a restart carries on
@@ -110,6 +160,10 @@ def create_app(
             notify=notify or MacOSNotifier(),
             review_url=review_url,
             continue_overdue_swipes=workflow.continue_overdue_swipes,
+            auto_apply_enabled=lambda: bool(
+                workflow.preferences()["preferences"]["auto_apply_unapproved"]
+            ),
+            auto_apply=lambda gameweek, _plan: app.state.review.auto_apply_unapproved(gameweek),
         )
         app.state.scheduler = scheduler
         threading.Thread(target=_scheduler_loop, args=(scheduler,), daemon=True).start()
@@ -162,3 +216,22 @@ def _scheduler_loop(scheduler: Scheduler) -> None:
                 "scheduler tick failed (%s)", type(e).__name__
             )
         time.sleep(60)
+
+
+def _team_id_override() -> int | None:
+    return configured_team_id_override()
+
+
+def _load_apply_settings(data_dir: Path) -> dict[str, bool]:
+    path = data_dir / "apply-settings.json"
+    settings = json.loads(path.read_text()) if path.exists() else {}
+    defaults = {
+        "dry_run": True,
+        "transfers_write_verified": False,
+    }
+    for key, default in defaults.items():
+        value = settings.get(key, default)
+        if not isinstance(value, bool):
+            raise ValueError(f"apply-settings.json {key} must be true or false")
+        defaults[key] = value
+    return defaults

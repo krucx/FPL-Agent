@@ -1,8 +1,8 @@
 """The workflow as the app and the CLI use it: real defaults, one Run at a time.
 
 Defaults: the Snapshot comes from the FPL API; the owner's team (selling prices, bank, free
-transfers) from `team.json` in the data dir until a signed-in reader exists; LLM calls go to
-Claude Code, then Codex (ADR 0002), unless `llm.json` in the data dir says otherwise.
+transfers) comes from signed-in `my-team`, with `team.json` as the missing-login fallback; LLM
+calls go to Claude Code, then Codex (ADR 0002), unless `llm.json` in the data dir says otherwise.
 """
 
 from __future__ import annotations
@@ -17,6 +17,12 @@ from typing import Any
 from opentelemetry import trace
 from opentelemetry.trace import Tracer
 
+from fpl_agent.applier import (
+    FplAccountReader,
+    KeychainTokenStore,
+    MissingCredentials,
+    configured_team_id_override,
+)
 from fpl_agent.llm.backends import Backend, ClaudeCodeBackend, CodexBackend
 from fpl_agent.llm.config import config_from_dict
 from fpl_agent.llm.router import Router
@@ -79,6 +85,20 @@ def team_file(path: Path) -> TeamSource:
     return fetch
 
 
+def signed_team_source(path: Path) -> TeamSource:
+    """Prefer signed-in my-team data, with `team.json` as the missing-login fallback."""
+    reader = FplAccountReader(KeychainTokenStore())
+    fallback = team_file(path)
+
+    def fetch(snap: Snapshot) -> Team:
+        try:
+            return reader.my_team(configured_team_id_override()).as_review_team()[0]
+        except MissingCredentials:
+            return fallback(snap)
+
+    return fetch
+
+
 class WorkflowService:
     def __init__(
         self,
@@ -104,7 +124,7 @@ class WorkflowService:
             store=self.store,
             snapshots=self.snapshots,
             fetch_snapshot=fetch_snapshot or live_snapshot(tracer=self._tracer),
-            fetch_team=fetch_team or team_file(self.data_dir / "team.json"),
+            fetch_team=fetch_team or signed_team_source(self.data_dir / "team.json"),
             router_factory=self.router_factory,
             tracer=self._tracer,
             review_swipes=review_swipes,
@@ -295,9 +315,16 @@ class WorkflowService:
     def metrics_summary(self) -> dict[str, Any]:
         runs = self.store.list_runs()
         durations = [r.elapsed_s for r in runs if r.elapsed_s is not None]
-        applies = [
-            r.metrics["apply_success"] for r in runs if r.metrics.get("apply_success") is not None
-        ]
+        apply_events_path = self.data_dir / "apply-events.jsonl"
+        apply_events = (
+            [
+                json.loads(line)
+                for line in apply_events_path.read_text().splitlines()
+                if line.strip()
+            ]
+            if apply_events_path.exists()
+            else []
+        )
         comparisons = [
             {
                 "run_id": r.run_id,
@@ -323,8 +350,9 @@ class WorkflowService:
             "grounding_rejections": sum(
                 int(r.metrics.get("grounding_rejections", 0)) for r in runs
             ),
-            "apply_success_rate": sum(bool(value) for value in applies) / len(applies)
-            if applies
+            "apply_success_rate": sum(bool(event["success"]) for event in apply_events)
+            / len(apply_events)
+            if apply_events
             else None,
             "projected_against_actual": comparisons,
             "agent_points_against_overrides": overrides,

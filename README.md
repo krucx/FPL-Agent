@@ -16,17 +16,37 @@ Needs `uv` (Python 3.11+) and Node 20+.
 | `make snapshot` | fetch the next Gameweek's FPL data, check it is current, store a Snapshot, print the next Deadline and when it was taken |
 | `make health` | scan: API reachable, next Deadline, chips open; recorded as an OpenTelemetry trace |
 
-Everything is read-only against FPL: no sign-in, no writes. Snapshots and traces go to `data/` (git-ignored); the number of Gameweeks of Snapshots kept is `fpl-agent snapshot --retain N` (default 5). A stale or inconsistent Snapshot is refused with the reasons and nothing is stored.
+Public Snapshot and health requests are read-only. Signed-in private team reads and approved
+applies use the isolated applier; apply is dry-run by default and no write occurs without owner
+approval (or the enabled no-Hit/no-Chip auto-apply setting). Snapshots and traces go to `data/`
+(git-ignored); `fpl-agent snapshot --retain N` keeps five Gameweeks by default. A stale or
+inconsistent Snapshot is refused with the reasons and nothing is stored.
 
 Layout: `backend/` (Python), `frontend/` (React, Vite, TypeScript), `evals/`, `infra/`, `docs/`.
 
 ## Review page (localhost)
 
-`make snapshot`, put your team in `data/team.json` (`bank`, `free_transfers`, optional `captain` and
-`vice_captain`, `players: [{id, selling_price}]` x15), then run `cd backend && uv run fpl-agent
+`make snapshot`, either sign in with `make fpl-login` or put your team in `data/team.json` (`bank`,
+`free_transfers`, optional `captain` and `vice_captain`, `players: [{id, selling_price}]` x15), then run `cd backend && uv run fpl-agent
 --data-dir ../data serve` and, for development, `cd frontend && npm run dev` (proxies `/api`).
-`npm run build` lets `serve` host the page itself. It binds to 127.0.0.1 only. Approve records the
-approval and shows the manual checklist; it does not write to FPL.
+`npm run build` lets `serve` host the page itself. It binds to 127.0.0.1 only. Approve checks the
+Plan again, applies it when live apply is enabled, reads the team back and shows the manual
+checklist if sign-in, apply or read-back fails. In the default dry-run mode, no FPL write is sent.
+
+For signed-in team reads and approved applies, run `make fpl-login` on macOS. It prints the
+FPL DevTools console command, imports the copied `oidc.user` JSON from the clipboard, verifies
+the refresh token and stores only the rotated token in Keychain (`fpl-agent` /
+`fpl-oidc-refresh-token`). No token file is created. The signed-in account supplies the team id
+from `/api/me/`; `FPL_TEAM_ID` is only an optional override.
+
+Apply is dry-run by default. To enable an approved apply locally, create the ignored
+`data/apply-settings.json` with `{"dry_run": false}`. Transfers remain on the manual checklist
+while `transfers_write_verified` is false (the default). Keep it false until an owner-approved
+real transfer has been read back exactly. On that real transfer, verify the request in browser
+DevTools Network → `transfers` → Copy as fetch, remove the authorization header, and compare its
+body with the builder in `backend/src/fpl_agent/applier.py`; only then update the verification
+setting. Auto-apply of unapproved Plans is a Preferences option, off by default, and never applies
+a Plan with a Hit or Chip.
 
 `make check` includes a headless-Chromium end-to-end test of the approval flow
 (`frontend/e2e`); `make install` fetches the browser. On Ubuntu CI run
@@ -43,4 +63,4 @@ If the LLM fails, the run still finishes: the last good rules plus presets, or a
 with a notice. Any other failure shows the step and the manual fallback. LLM calls go to Claude
 Code, then Codex; put a router config in `data/llm.json` to change that. Runs are checkpointed in
 SQLite, so one cut off by a restart carries on when the app starts. The review page uses the
-latest Run's rules. Nothing is written to FPL.
+latest Run's rules.

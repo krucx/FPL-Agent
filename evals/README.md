@@ -32,7 +32,8 @@ valid and there are zero ungrounded claims.
 ## Run a replay
 
 The installed `fpl-eval` command runs the production Recommendation workflow with the saved
-Preferences and the history-backed dry-run adapter. Set `FPL_TEAM_ID` to the FPL entry id first:
+Preferences and the history-backed dry-run adapter. It resolves your FPL entry id from signed-in
+`/api/me/`; run `make fpl-login` first. `FPL_TEAM_ID` is an optional override:
 
 ```sh
 FPL_TEAM_ID=6309720 uv run --project evals fpl-eval replay \

@@ -1,0 +1,505 @@
+"""The only module that signs in to, reads private team data from, or writes to FPL."""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from typing import Any, Protocol
+
+import httpx
+from opentelemetry import trace
+
+from fpl_agent.plan import OwnedPlayer, Team
+
+AUTHORITY = os.getenv("FPL_OIDC_AUTHORITY", "https://account.premierleague.com/as")
+CLIENT_ID = os.getenv("FPL_OIDC_CLIENT_ID", "bfcbaf69-aade-4c1b-8f00-c1cb8a193030")
+KEYCHAIN_SERVICE = "fpl-agent"
+KEYCHAIN_ACCOUNT = "fpl-oidc-refresh-token"
+FPL_API = "https://fantasy.premierleague.com/api"
+LOGIN_HINT = "run `make fpl-login`"
+
+
+def configured_team_id_override() -> int | None:
+    value = os.getenv("FPL_TEAM_ID")
+    if not value:
+        return None
+    if not value.isdigit() or int(value) < 1:
+        raise ValueError("FPL_TEAM_ID must be a positive team id")
+    return int(value)
+
+
+class ApplyError(RuntimeError):
+    """A signed-in operation failed; callers should show the manual fallback."""
+
+
+class InvalidGrant(ApplyError):
+    """The owner must import a fresh browser session through make fpl-login."""
+
+
+class MissingCredentials(ApplyError):
+    """There is no Keychain item, so a caller may use its documented local fallback."""
+
+
+class TokenStore(Protocol):
+    def get(self) -> str: ...
+
+    def set(self, token: str) -> None: ...
+
+
+class KeychainTokenStore:
+    """The macOS Keychain entry is the only persistent token source."""
+
+    def get(self) -> str:
+        try:
+            result = subprocess.run(
+                [
+                    "security",
+                    "find-generic-password",
+                    "-s",
+                    KEYCHAIN_SERVICE,
+                    "-a",
+                    KEYCHAIN_ACCOUNT,
+                    "-w",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+        except (OSError, subprocess.CalledProcessError) as error:
+            raise MissingCredentials("FPL sign-in is missing; " + LOGIN_HINT) from error
+        token = result.stdout.strip()
+        if not token:
+            raise MissingCredentials("FPL sign-in is missing; " + LOGIN_HINT)
+        return token
+
+    def set(self, token: str) -> None:
+        try:
+            subprocess.run(
+                [
+                    "security",
+                    "add-generic-password",
+                    "-U",
+                    "-s",
+                    KEYCHAIN_SERVICE,
+                    "-a",
+                    KEYCHAIN_ACCOUNT,
+                    "-w",
+                    token,
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+            )
+        except (OSError, subprocess.CalledProcessError) as error:
+            raise ApplyError("FPL sign-in could not be saved to Keychain") from error
+
+
+def oidc_credentials_from_clipboard(value: str) -> tuple[str, str]:
+    """Extract refresh_token and client id from an oidc.user key plus its JSON value."""
+    raw = value.strip()
+    key = ""
+    payload = raw
+    if raw.startswith("oidc.user:"):
+        json_start = raw.find("{")
+        if json_start > 0:
+            key = raw[:json_start].strip()
+            payload = raw[json_start:]
+    try:
+        document = json.loads(payload)
+    except json.JSONDecodeError as error:
+        raise ValueError("Clipboard does not contain oidc.user JSON") from error
+    if not isinstance(document, Mapping):
+        raise ValueError("Clipboard does not contain oidc.user JSON")
+    refresh_token = document.get("refresh_token")
+    client_id = document.get("client_id") or document.get("clientId")
+    if key:
+        keyed_client_id = key.rsplit(":", 1)[-1]
+        if keyed_client_id:
+            client_id = keyed_client_id
+    if not isinstance(refresh_token, str) or not refresh_token:
+        raise ValueError("oidc.user JSON has no refresh_token")
+    if not isinstance(client_id, str) or not client_id:
+        client_id = CLIENT_ID
+    return refresh_token, client_id
+
+
+@dataclass(frozen=True)
+class AuthSession:
+    store: TokenStore
+    authority: str = AUTHORITY
+    client_id: str = CLIENT_ID
+    http: httpx.Client | None = None
+
+    def access_token(
+        self, initial_token: str | None = None, *, require_rotation: bool = False
+    ) -> str:
+        client = self.http or httpx.Client(timeout=20)
+        try:
+            discovery = client.get(f"{self.authority.rstrip('/')}/.well-known/openid-configuration")
+            discovery.raise_for_status()
+            token_endpoint = discovery.json()["token_endpoint"]
+            refresh_token = initial_token if initial_token is not None else self.store.get()
+            response = client.post(
+                token_endpoint,
+                data={
+                    "grant_type": "refresh_token",
+                    "client_id": self.client_id,
+                    "refresh_token": refresh_token,
+                },
+            )
+            if response.status_code == 400 and response.json().get("error") == "invalid_grant":
+                raise InvalidGrant("FPL sign-in expired; " + LOGIN_HINT)
+            response.raise_for_status()
+            tokens = response.json()
+            access_token = tokens.get("access_token")
+            rotated = tokens.get("refresh_token")
+            if not isinstance(access_token, str) or not access_token:
+                raise ApplyError("FPL sign-in returned no access token")
+            if require_rotation and (not isinstance(rotated, str) or not rotated):
+                raise ApplyError("FPL sign-in returned no rotated refresh token")
+            if isinstance(rotated, str) and rotated:
+                self.store.set(rotated)
+            return access_token
+        except InvalidGrant:
+            raise
+        except (httpx.HTTPError, KeyError, ValueError, TypeError) as error:
+            raise ApplyError(f"FPL sign-in failed ({type(error).__name__})") from error
+        finally:
+            if self.http is None:
+                client.close()
+
+
+@dataclass(frozen=True)
+class SignedInTeam:
+    entry_id: int
+    document: dict[str, Any]
+
+    @property
+    def used_chips(self) -> list[dict[str, Any]]:
+        return [
+            {"name": chip["name"], "event": chip["event"]}
+            for chip in self.document.get("chips", [])
+            if chip.get("status_for_entry") == "played" and chip.get("event") is not None
+        ]
+
+    def as_review_team(self) -> tuple[Team, int | None, int | None]:
+        picks = self.document["picks"]
+        transfers = self.document["transfers"]
+        return (
+            Team(
+                tuple(OwnedPlayer(int(p["element"]), int(p["selling_price"])) for p in picks),
+                int(transfers["bank"]),
+                int(transfers["limit"]),
+            ),
+            next((int(p["element"]) for p in picks if p.get("is_captain")), None),
+            next((int(p["element"]) for p in picks if p.get("is_vice_captain")), None),
+        )
+
+
+class FplAccountReader:
+    """Reads `/api/me/` and the matching private my-team response with Keychain auth."""
+
+    def __init__(
+        self,
+        store: TokenStore,
+        *,
+        authority: str = AUTHORITY,
+        client_id: str = CLIENT_ID,
+        base_url: str = FPL_API,
+        http: httpx.Client | None = None,
+    ) -> None:
+        self.store = store
+        self.authority = authority
+        self.client_id = client_id
+        self.base_url = base_url.rstrip("/")
+        self.http = http
+
+    def my_team(self, team_id_override: int | None = None) -> SignedInTeam:
+        client = self.http or httpx.Client(timeout=20)
+        try:
+            token = AuthSession(
+                self.store,
+                authority=self.authority,
+                client_id=self.client_id,
+                http=client,
+            ).access_token()
+            headers = {
+                "X-API-Authorization": f"Bearer {token}",
+                "User-Agent": "Mozilla/5.0 (compatible; fpl-agent)",
+            }
+            me = client.get(f"{self.base_url}/me/", headers=headers)
+            me.raise_for_status()
+            entry = me.json().get("player", {}).get("entry")
+            entry_id = team_id_override if team_id_override is not None else entry
+            if isinstance(entry_id, bool) or not isinstance(entry_id, int) or entry_id < 1:
+                raise ApplyError("FPL /api/me/ did not include player.entry")
+            team = client.get(f"{self.base_url}/my-team/{entry_id}/", headers=headers)
+            team.raise_for_status()
+            return SignedInTeam(entry_id, team.json())
+        except ApplyError:
+            raise
+        except (httpx.HTTPError, ValueError, TypeError, KeyError) as error:
+            raise ApplyError(f"FPL team read failed ({type(error).__name__})") from error
+        finally:
+            if self.http is None:
+                client.close()
+
+    def save_picks(self, team_id: int, payload: dict[str, Any]) -> None:
+        client = self.http or httpx.Client(timeout=20)
+        try:
+            token = AuthSession(
+                self.store,
+                authority=self.authority,
+                client_id=self.client_id,
+                http=client,
+            ).access_token()
+            response = client.post(
+                f"{self.base_url}/my-team/{team_id}/",
+                json=payload,
+                headers={
+                    "X-API-Authorization": f"Bearer {token}",
+                    "User-Agent": "Mozilla/5.0 (compatible; fpl-agent)",
+                },
+            )
+            if response.status_code not in {200, 202}:
+                raise ApplyError(f"FPL picks save failed (HTTP {response.status_code})")
+        except ApplyError:
+            raise
+        except (httpx.HTTPError, ValueError, TypeError) as error:
+            raise ApplyError(f"FPL picks save failed ({type(error).__name__})") from error
+        finally:
+            if self.http is None:
+                client.close()
+
+
+def used_chips_from_my_team(team: SignedInTeam) -> list[Any]:
+    """Adapt signed-in chip history to the planner's domain type."""
+    from fpl_agent.chips import UsedChip
+
+    return [UsedChip(str(c["name"]), int(c["event"])) for c in team.used_chips]
+
+
+@dataclass(frozen=True)
+class ApplyOutcome:
+    success: bool
+    message: str
+    transfer_write_verified: bool = False
+    record_event: bool = True
+
+
+class PlanApplier:
+    """Applies the approved lineup through the sole private FPL write boundary."""
+
+    def __init__(
+        self,
+        reader: FplAccountReader,
+        *,
+        transfers_write_verified: bool = False,
+        transfer_writer: TransferWriter | None = None,
+        team_id_override: int | None = None,
+        dry_run: bool = True,
+        tracer: trace.Tracer | None = None,
+    ) -> None:
+        self.reader = reader
+        self.transfers_write_verified = transfers_write_verified
+        self.transfer_writer = transfer_writer
+        self.team_id_override = team_id_override
+        self.dry_run = dry_run
+        self.tracer = tracer or trace.get_tracer("fpl_agent.applier")
+
+    def apply(self, plan: Any, *, team: Any, chip: str | None = None) -> ApplyOutcome:
+        with self.tracer.start_as_current_span("apply.step") as span:
+            try:
+                if self.dry_run:
+                    span.set_attribute("apply.success", False)
+                    span.set_attribute("apply.dry_run", True)
+                    return ApplyOutcome(
+                        False,
+                        "Dry run: no FPL changes were sent.",
+                        record_event=False,
+                    )
+                before = self.reader.my_team(self.team_id_override)
+                current_team, _, _ = before.as_review_team()
+                if not _teams_match(team, current_team):
+                    span.set_attribute("apply.success", False)
+                    return ApplyOutcome(False, "The current FPL team changed since approval.")
+                if plan.transfers and self.transfers_write_verified:
+                    if self.transfer_writer is None:
+                        span.set_attribute("apply.success", False)
+                        return ApplyOutcome(False, "Transfer writer is not configured.")
+                    self.transfer_writer.write(before.entry_id, plan, team)
+                expected = picks_payload(plan, chip=chip)
+                self.reader.save_picks(before.entry_id, expected)
+                after = self.reader.my_team(before.entry_id)
+                if not _readback_matches(before, after, expected["picks"], plan, chip=chip):
+                    span.set_attribute("apply.success", False)
+                    return ApplyOutcome(False, "FPL read-back differs from the approved Plan.")
+                span.set_attribute("apply.success", True)
+                return ApplyOutcome(True, "FPL read-back matches the approved Plan.")
+            except ApplyError as error:
+                span.set_attribute("apply.success", False)
+                return ApplyOutcome(False, str(error))
+
+
+def picks_payload(plan: Any, *, chip: str | None = None) -> dict[str, Any]:
+    picks = [
+        {
+            "element": player_id,
+            "position": position,
+            "is_captain": player_id == plan.captain,
+            "is_vice_captain": player_id == plan.vice_captain,
+        }
+        for position, player_id in enumerate((*plan.starting_xi, *plan.bench), start=1)
+    ]
+    return {"chip": chip, "picks": picks}
+
+
+def _picks_match(expected: list[dict[str, Any]], actual: list[dict[str, Any]]) -> bool:
+    keys = ("element", "position", "is_captain", "is_vice_captain")
+    try:
+        return [tuple(p[key] for key in keys) for p in expected] == [
+            tuple(p[key] for key in keys) for p in actual
+        ]
+    except (KeyError, TypeError):
+        return False
+
+
+def _teams_match(expected: Any, actual: Any) -> bool:
+    return (
+        {(p.player_id, p.selling_price) for p in expected.players}
+        == {(p.player_id, p.selling_price) for p in actual.players}
+        and expected.bank == actual.bank
+        and expected.free_transfers == actual.free_transfers
+    )
+
+
+def _readback_matches(
+    before: SignedInTeam,
+    after: SignedInTeam,
+    expected_picks: list[dict[str, Any]],
+    plan: Any,
+    *,
+    chip: str | None,
+) -> bool:
+    if not _picks_match(expected_picks, after.document.get("picks", [])):
+        return False
+    if int(after.document.get("transfers", {}).get("bank", -1)) != plan.bank_after:
+        return False
+    old_ids = {int(p["element"]) for p in before.document.get("picks", [])}
+    new_ids = {int(p["element"]) for p in after.document.get("picks", [])}
+    if plan.transfers:
+        if old_ids - new_ids != {transfer.out_id for transfer in plan.transfers}:
+            return False
+        if new_ids - old_ids != {transfer.in_id for transfer in plan.transfers}:
+            return False
+    if chip is not None and not any(
+        item.get("name") == chip
+        and item.get("status_for_entry") == "played"
+        and item.get("event") == plan.gameweek
+        for item in after.document.get("chips", [])
+    ):
+        return False
+    return True
+
+
+class TransferWriter(Protocol):
+    def write(self, entry_id: int, plan: Any, team: Any) -> None: ...
+
+
+class CommunityTransferWriter:
+    """Unverified community-documented payload; never enabled by default."""
+
+    def __init__(self, reader: FplAccountReader) -> None:
+        self.reader = reader
+
+    def write(self, entry_id: int, plan: Any, team: Any) -> None:
+        client = self.reader.http or httpx.Client(timeout=20)
+        try:
+            token = AuthSession(
+                self.reader.store,
+                authority=self.reader.authority,
+                client_id=self.reader.client_id,
+                http=client,
+            ).access_token()
+            response = client.post(
+                f"{self.reader.base_url}/transfers/",
+                json=transfer_payload(entry_id, plan, team),
+                headers={
+                    "X-API-Authorization": f"Bearer {token}",
+                    "User-Agent": "Mozilla/5.0 (compatible; fpl-agent)",
+                },
+            )
+            if response.status_code not in {200, 202}:
+                raise ApplyError(f"FPL transfer save failed (HTTP {response.status_code})")
+        except ApplyError:
+            raise
+        except (httpx.HTTPError, ValueError, TypeError) as error:
+            raise ApplyError(f"FPL transfer save failed ({type(error).__name__})") from error
+        finally:
+            if self.reader.http is None:
+                client.close()
+
+
+def transfer_payload(entry_id: int, plan: Any, team: Any) -> dict[str, Any]:
+    owned_prices = {player.player_id: player.selling_price for player in team.players}
+    return {
+        "chip": None,
+        "entry": entry_id,
+        "event": plan.gameweek,
+        "transfers": [
+            {
+                "element_in": transfer.in_id,
+                "element_out": transfer.out_id,
+                "purchase_price": transfer.buy_price,
+                "selling_price": owned_prices[transfer.out_id],
+            }
+            for transfer in plan.transfers
+        ],
+    }
+
+
+def import_clipboard_token(
+    *,
+    clipboard: Callable[[], str],
+    store: TokenStore,
+    authority: str = AUTHORITY,
+    http: httpx.Client | None = None,
+) -> None:
+    """Verify one clipboard refresh token, then persist only the rotated token."""
+    refresh_token, client_id = oidc_credentials_from_clipboard(clipboard())
+    AuthSession(store, authority=authority, client_id=client_id, http=http).access_token(
+        initial_token=refresh_token, require_rotation=True
+    )
+
+
+def run_fpl_login() -> int:
+    """Interactive clipboard bootstrap; no token or oidc.user file is created."""
+    import sys
+
+    print(
+        "Run in fantasy.premierleague.com DevTools Console: "
+        "copy(localStorage.getItem(Object.keys(localStorage).find(k=>k.startsWith("
+        "'oidc.user:'))))"
+    )
+    try:
+        try:
+            clipboard = subprocess.run(
+                ["pbpaste"], check=True, capture_output=True, text=True
+            ).stdout
+        except (OSError, subprocess.CalledProcessError):
+            clipboard = ""
+        if not clipboard.strip():
+            clipboard = input("Paste the copied oidc.user value: ")
+        import_clipboard_token(clipboard=lambda: clipboard, store=KeychainTokenStore())
+    except (ApplyError, ValueError, OSError, subprocess.CalledProcessError, EOFError) as error:
+        print(f"FPL login failed ({type(error).__name__})", file=sys.stderr)
+        return 1
+    print("FPL login succeeded")
+    return 0
+
+
+def login_main() -> None:
+    raise SystemExit(run_fpl_login())

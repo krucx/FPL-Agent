@@ -23,10 +23,11 @@ class FakeSwipeSource:
         return [FakeSwipe()] if gameweek == 13 else []
 
 
-def test_team_id_comes_from_environment_or_local_env(monkeypatch, tmp_path):
+def test_team_id_is_only_an_optional_environment_override(monkeypatch, tmp_path):
     monkeypatch.delenv("FPL_TEAM_ID", raising=False)
     (tmp_path / ".env").write_text("FPL_TEAM_ID=6309720\n")
-    assert team_id(tmp_path / "data") == 6309720
+    with pytest.raises(ValueError, match="make fpl-login"):
+        team_id(tmp_path / "data")
     monkeypatch.setenv("FPL_TEAM_ID", "42")
     assert team_id(tmp_path) == 42
 

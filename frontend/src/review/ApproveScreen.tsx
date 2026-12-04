@@ -14,11 +14,15 @@ type Check =
 export function ApproveScreen({
   plan,
   chip,
+  dryRun,
+  transfersWriteVerified,
   onBack,
   onUpdatedPlan,
 }: {
   plan: Plan;
   chip: ChipAdvice | null;
+  dryRun: boolean;
+  transfersWriteVerified: boolean;
   onBack: () => void;
   onUpdatedPlan: (plan: Plan) => void;
 }) {
@@ -78,6 +82,12 @@ export function ApproveScreen({
     <section aria-label="Approve">
       <h2>Approve the Plan</h2>
       <ul>
+        {dryRun && <li>Dry run is enabled: no FPL changes will be sent.</li>}
+        {plan.transfers.length > 0 && !transfersWriteVerified && (
+          <li>
+            Transfers stay on the manual checklist until FPL&apos;s transfer request is verified.
+          </li>
+        )}
         {plan.transfers.map((t) => (
           <li key={t.in.id}>
             {t.out.name} ({money(t.out.price)}) → {t.in.name} ({money(t.in.price)})

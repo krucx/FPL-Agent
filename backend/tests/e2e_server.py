@@ -11,6 +11,7 @@ from pathlib import Path
 import uvicorn
 
 from fpl_agent.api import create_app
+from fpl_agent.applier import FplAccountReader, MissingCredentials
 from fpl_agent.snapshot import SnapshotStore
 from fpl_agent.workflow import AgentStore, Run
 from plan_helpers import OWNED_IDS, owned_players, player, snapshot, universe
@@ -32,7 +33,20 @@ def main(data_dir: Path, dist: Path, port: int) -> None:
     AgentStore(data_dir / "agent.db").save_run(
         Run("e2e", "failed", "2026-12-04T10:00:00+00:00", failure=failure)
     )
-    uvicorn.run(create_app(data_dir, frontend_dist=dist), host="127.0.0.1", port=port)
+
+    class EmptyTokenStore:
+        def get(self):
+            raise MissingCredentials("E2E uses team.json")
+
+        def set(self, _token):
+            raise AssertionError("E2E must not persist credentials")
+
+    reader = FplAccountReader(EmptyTokenStore())
+    uvicorn.run(
+        create_app(data_dir, frontend_dist=dist, account_reader=reader),
+        host="127.0.0.1",
+        port=port,
+    )
 
 
 if __name__ == "__main__":

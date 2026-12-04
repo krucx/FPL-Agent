@@ -44,6 +44,7 @@ def test_preferences_start_empty_and_list_the_presets(client: TestClient) -> Non
 
     assert body["preferences"]["strategy"] == ""
     assert body["preferences"]["conviction_bets"] == []
+    assert body["preferences"]["auto_apply_unapproved"] is False
     assert {p["key"] for p in body["presets"]} == {"safe", "bank_transfers", "aggressive_hits"}
 
 
@@ -55,6 +56,7 @@ def test_preferences_are_saved_and_read_back(client: TestClient) -> None:
         "formation": [{"position": 4, "min": 1, "max": 2}],
         "hit_policy": {"margin": 4.0, "max_hits": 1},
         "horizon": 5,
+        "auto_apply_unapproved": False,
     }
 
     put = client.put("/api/preferences", json=prefs)
@@ -140,6 +142,7 @@ def test_metrics_api_aggregates_run_and_outcome_metrics(tmp_path: Path) -> None:
         )
     )
     store.save_run_outcome("scored", actual_points=58, owner_override_points=55, apply_success=True)
+    (tmp_path / "apply-events.jsonl").write_text('{"gameweek":14,"success":true}\n')
 
     metrics = client.get("/api/metrics").json()
 

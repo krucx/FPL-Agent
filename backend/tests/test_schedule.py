@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta
 
 from fpl_agent.schedule import Scheduler, plan_stale_reasons
@@ -42,6 +43,68 @@ def test_missed_main_run_starts_on_wake_once_before_deadline(tmp_path, make_clie
     assert runs == ["run"]
     assert [notice["kind"] for notice in notices] == ["plan-ready"]
     assert notices[0]["url"] == "http://127.0.0.1:8000/review"
+
+
+def test_auto_apply_runs_shortly_before_deadline_when_enabled_and_plan_is_safe(
+    tmp_path, make_client
+):
+    snap = build_snapshot(make_client())
+    deadline = snap.rules.next_deadline
+    assert deadline is not None
+    clock = Clock(deadline - timedelta(minutes=4))
+    plan = {"hit_cost": 0, "chip": None}
+    (tmp_path / "schedule.json").write_text(
+        '{"14":{"main_started":true,"main_run_id":"run-1",'
+        '"plan_notified":true,"plan":' + json.dumps(plan) + "}}"
+    )
+    calls: list[int] = []
+    notices: list[dict] = []
+    scheduler = Scheduler(
+        tmp_path,
+        fetch_snapshot=lambda: snap,
+        start_run=lambda: "run-1",
+        latest_run=lambda: {"run_id": "run-1", "status": "done", "gameweek": 14, "plan": plan},
+        approved=lambda _gw, _plan: False,
+        notify=notices.append,
+        now=clock,
+        continue_overdue_swipes=lambda _now: None,
+        auto_apply_enabled=lambda: True,
+        auto_apply=lambda gw, _plan: calls.append(gw) or True,
+    )
+
+    scheduler.tick()
+
+    assert calls == [14]
+    assert any(notice["kind"] == "apply-success" for notice in notices)
+
+
+def test_auto_apply_gate_blocks_hit_plans(tmp_path, make_client):
+    snap = build_snapshot(make_client())
+    deadline = snap.rules.next_deadline
+    assert deadline is not None
+    clock = Clock(deadline - timedelta(minutes=4))
+    plan = {"hit_cost": 4, "chip": None}
+    (tmp_path / "schedule.json").write_text(
+        '{"14":{"main_started":true,"main_run_id":"run-1",'
+        '"plan_notified":true,"plan":' + json.dumps(plan) + "}}"
+    )
+    calls: list[int] = []
+    scheduler = Scheduler(
+        tmp_path,
+        fetch_snapshot=lambda: snap,
+        start_run=lambda: "run-1",
+        latest_run=lambda: {"run_id": "run-1", "status": "done", "gameweek": 14, "plan": plan},
+        approved=lambda _gw, _plan: False,
+        notify=lambda _notice: None,
+        now=clock,
+        continue_overdue_swipes=lambda _now: None,
+        auto_apply_enabled=lambda: True,
+        auto_apply=lambda gw, _plan: calls.append(gw) or True,
+    )
+
+    scheduler.tick()
+
+    assert calls == []
 
 
 def test_scheduled_run_completion_is_not_hidden_by_a_later_run(tmp_path, make_client):

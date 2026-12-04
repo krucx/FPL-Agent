@@ -10,6 +10,7 @@ const EMPTY: Preferences = {
   formation: [],
   hit_policy: { margin: null, max_hits: null },
   horizon: 5,
+  auto_apply_unapproved: false,
 };
 
 const PRESETS = [

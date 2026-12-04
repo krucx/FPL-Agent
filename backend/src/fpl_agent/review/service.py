@@ -14,7 +14,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from fpl_agent.chips import UsedChip, advise, load_used_chips
+from fpl_agent.applier import ApplyOutcome, PlanApplier
+from fpl_agent.chips import UsedChip, advise, load_used_chips, may_auto_apply
 from fpl_agent.plan import LocksClashError, OwnedPlayer, Plan, PlanRules, Team, make_plan, project
 from fpl_agent.review.checklist import build_checklist
 from fpl_agent.review.view import Squad, current_team_view, fixture_grid, plan_view, swap_candidates
@@ -76,6 +77,11 @@ class ReviewService:
         *,
         rules: Callable[[], PlanRules] = PlanRules,
         used_chips: Callable[[], list[UsedChip]] | None = None,
+        fetch_account: Callable[[], tuple[Team, int | None, int | None, list[UsedChip]]]
+        | None = None,
+        applier: PlanApplier | None = None,
+        dry_run: bool = True,
+        transfers_write_verified: bool = False,
         fallbacks: list[str] | Callable[[], list[str]] | None = None,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
         fetch_snapshot: Callable[[], Snapshot] | None = None,
@@ -84,6 +90,10 @@ class ReviewService:
         self._rules = rules
         # The seam for sign-in (#12): the signed-in my-team endpoint can supply used chips.
         self._used_chips = used_chips or (lambda: load_used_chips(self._dir / "team.json"))
+        self._fetch_account = fetch_account
+        self._applier = applier
+        self._dry_run = dry_run
+        self._transfers_write_verified = transfers_write_verified
         static = [] if callable(fallbacks) else list(fallbacks or [])
         self._fallbacks = fallbacks if callable(fallbacks) else lambda: static
         self._now = now
@@ -95,11 +105,11 @@ class ReviewService:
 
     def review(self) -> dict[str, Any]:
         snap = self._latest()
-        team, cap, vice = load_team(self._dir / "team.json")
+        team, cap, vice, used_chips = self._team_data()
         rules = self._rules()
         plan = make_plan(snap, team, rules)
         sq = Squad(snap, project(snap, rules.horizon, rules.risk_aversion))
-        chips = advise(snap, team, self._used_chips(), proj=sq.proj)
+        chips = advise(snap, team, used_chips, proj=sq.proj)
         record = _Record(
             plan,
             rules,
@@ -120,6 +130,8 @@ class ReviewService:
             "plan": view,
             "chips": asdict(chips),
             "swap_candidates": swap_candidates(sq),
+            "dry_run": self._dry_run,
+            "transfers_write_verified": self._transfers_write_verified,
         }
 
     # ---- check, edit, approve -------------------------------------------------------------
@@ -128,29 +140,31 @@ class ReviewService:
         """Reasons the Plan no longer fits the latest FPL data; empty when it is still valid."""
         rec = self._record(plan_id)
         latest = self._latest()
-        return self._check_reasons(rec, latest)
+        current_team, _, _, _ = self._team_data()
+        return self._check_reasons(rec, latest, current_team)
 
     def check_and_refresh(self, plan_id: str) -> dict[str, Any]:
         """Re-check against fresh data and prepare a replacement Plan when the old one is stale."""
         rec = self._record(plan_id)
         latest = self._latest()
-        reasons = self._check_reasons(rec, latest)
+        team, cap, vice, used_chips = self._team_data()
+        reasons = self._check_reasons(rec, latest, team)
         if not reasons:
             return {"valid": True, "reasons": []}
         old_squad = Squad(rec.snap, project(rec.snap, rec.rules.horizon, rec.rules.risk_aversion))
         old_view = self._plan_view(old_squad, rec, store=False)
-        plan = make_plan(latest, rec.team, rec.rules)
+        plan = make_plan(latest, team, rec.rules)
         squad = Squad(latest, project(latest, rec.rules.horizon, rec.rules.risk_aversion))
         if rec.captain_override is not None:
             plan = self._with_captain(squad, plan, rec.captain_override, strict=False)
-        chips = advise(latest, rec.team, self._used_chips(), proj=squad.proj)
+        chips = advise(latest, team, used_chips, proj=squad.proj)
         replacement = _Record(
             plan,
             rec.rules,
             latest,
-            rec.team,
+            team,
             rec.captain_override,
-            self._signature(latest, plan, rec.team),
+            self._signature(latest, plan, team),
             chips.recommended.name if chips.recommended else None,
             chips.warnings,
         )
@@ -185,7 +199,9 @@ class ReviewService:
         temporary.write_text(json.dumps(state, sort_keys=True))
         temporary.replace(path)
 
-    def _check_reasons(self, rec: _Record, latest: Snapshot) -> list[str]:
+    def _check_reasons(
+        self, rec: _Record, latest: Snapshot, current_team: Team | None = None
+    ) -> list[str]:
         reasons: list[str] = []
         if latest.gameweek != rec.snap.gameweek:
             reasons.append(
@@ -194,6 +210,8 @@ class ReviewService:
         deadline = latest.rules.next_deadline
         if deadline is not None and deadline <= self._now():
             reasons.append("the Deadline has passed")
+        if current_team is not None and not _same_team(rec.team, current_team):
+            reasons.append("the current FPL squad, bank, or free transfers changed")
         names = {p["id"]: p for p in latest.bootstrap["elements"]}
         bought = {t.in_id for t in rec.plan.transfers}
         for pid, (status, cost) in rec.signature.items():
@@ -262,7 +280,42 @@ class ReviewService:
         if (plan_id, view["chip"]) not in self._approved:
             self._append_approval(plan_id, rec, view)
             self._approved.add((plan_id, view["chip"]))
-        return {"approved": True, "plan_id": plan_id, "checklist": build_checklist(view)}
+        result = None
+        if self._applier is not None:
+            result = self._applier.apply(rec.plan, team=rec.team, chip=view["chip"])
+            if result.record_event:
+                self._append_apply_event(plan_id, rec, result)
+        checklist = build_checklist(view)
+        if result is not None:
+            checklist["apply"] = {"success": result.success, "message": result.message}
+        return {
+            "approved": True,
+            "plan_id": plan_id,
+            "checklist": checklist,
+            "apply": (
+                None if result is None else {"success": result.success, "message": result.message}
+            ),
+        }
+
+    def auto_apply_unapproved(self, gameweek: int) -> ApplyOutcome:
+        """Rebuild and apply only a fresh no-Hit, no-Chip Plan under the owner's setting."""
+        if self._applier is None:
+            return ApplyOutcome(False, "The FPL applier is unavailable.")
+        review = self.review()
+        if review["gameweek"] != gameweek:
+            return ApplyOutcome(False, "The current Plan is for a different Gameweek.")
+        plan_id = review["plan"]["id"]
+        record = self._record(plan_id)
+        if not may_auto_apply(chip=record.chip, hit_cost=record.plan.hit_cost):
+            return ApplyOutcome(False, "Auto-apply is limited to Plans with no Hit and no Chip.")
+        current_team, _, _, _ = self._team_data()
+        reasons = self._check_reasons(record, self._latest(), current_team)
+        if reasons:
+            return ApplyOutcome(False, "Plan needs a fresh review: " + "; ".join(reasons))
+        result = self._applier.apply(record.plan, team=record.team, chip=None)
+        if result.record_event:
+            self._append_apply_event(plan_id, record, result)
+        return result
 
     # ---- helpers --------------------------------------------------------------------------
 
@@ -275,6 +328,12 @@ class ReviewService:
         if stored_snap is None:
             raise NoSnapshotError("no stored Snapshot; run `fpl-agent snapshot` first")
         return stored_snap
+
+    def _team_data(self) -> tuple[Team, int | None, int | None, list[UsedChip]]:
+        if self._fetch_account is not None:
+            return self._fetch_account()
+        team, captain, vice = load_team(self._dir / "team.json")
+        return team, captain, vice, self._used_chips()
 
     def _record(self, plan_id: str) -> _Record:
         try:
@@ -335,6 +394,18 @@ class ReviewService:
         with (self._dir / "approvals.jsonl").open("a") as f:
             f.write(json.dumps(entry) + "\n")
 
+    def _append_apply_event(self, plan_id: str, rec: _Record, result: ApplyOutcome) -> None:
+        self._dir.mkdir(parents=True, exist_ok=True)
+        entry = {
+            "plan_id": plan_id,
+            "gameweek": rec.snap.gameweek,
+            "applied_at": self._now().isoformat(),
+            "success": result.success,
+            "message": result.message,
+        }
+        with (self._dir / "apply-events.jsonl").open("a") as f:
+            f.write(json.dumps(entry) + "\n")
+
 
 def plan_id_from_doc(plan: dict[str, Any]) -> str:
     """Stable identifier used by the review and approval log for the complete Plan content."""
@@ -344,3 +415,12 @@ def plan_id_from_doc(plan: dict[str, Any]) -> str:
 
 def _plan_id(plan: Plan) -> str:
     return plan_id_from_doc(json.loads(json.dumps(asdict(plan))))
+
+
+def _same_team(left: Team, right: Team) -> bool:
+    return (
+        {(player.player_id, player.selling_price) for player in left.players}
+        == {(player.player_id, player.selling_price) for player in right.players}
+        and left.bank == right.bank
+        and left.free_transfers == right.free_transfers
+    )

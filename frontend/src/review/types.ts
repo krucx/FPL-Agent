@@ -64,6 +64,8 @@ export interface Plan {
 export interface Review {
   gameweek: number;
   deadline: string | null;
+  dry_run: boolean;
+  transfers_write_verified: boolean;
   current_team: CurrentTeam;
   fixture_grid: FixtureGridData;
   plan: Plan;
@@ -74,4 +76,5 @@ export interface Review {
 export interface Checklist {
   fpl_url: string;
   steps: { n: number; text: string }[];
+  apply?: { success: boolean; message: string };
 }

@@ -21,6 +21,7 @@ export interface Preferences {
   formation: FormationBound[];
   hit_policy: { margin: number | null; max_hits: number | null };
   horizon: number;
+  auto_apply_unapproved: boolean;
 }
 
 export interface Preset {

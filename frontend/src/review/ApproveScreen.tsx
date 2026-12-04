@@ -2,11 +2,22 @@ import { useEffect, useState } from "react";
 import { api, ApiError } from "../api";
 import type { Checklist, Plan } from "./types";
 import { money, signed } from "./format";
+import { ChipConfirm } from "../chips/ChipConfirm";
+import type { ChipAdvice } from "../chips/types";
 import { ChecklistView } from "./ChecklistView";
 
 type Check = { state: "checking" } | { state: "valid" } | { state: "stale"; reasons: string[] };
 
-export function ApproveScreen({ plan, onBack }: { plan: Plan; onBack: () => void }) {
+export function ApproveScreen({
+  plan,
+  chip,
+  onBack,
+}: {
+  plan: Plan;
+  chip: ChipAdvice | null;
+  onBack: () => void;
+}) {
+  const [playChip, setPlayChip] = useState(false);
   const [check, setCheck] = useState<Check>({ state: "checking" });
   const [checklist, setChecklist] = useState<Checklist | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -23,7 +34,10 @@ export function ApproveScreen({ plan, onBack }: { plan: Plan; onBack: () => void
 
   async function confirm() {
     try {
-      const r = await api<{ checklist: Checklist }>(`/plans/${plan.id}/approve`, { method: "POST" });
+      const r = await api<{ checklist: Checklist }>(`/plans/${plan.id}/approve`, {
+        method: "POST",
+        body: { play_chip: playChip },
+      });
       setChecklist(r.checklist);
     } catch (e) {
       if (e instanceof ApiError && e.status === 409) {
@@ -62,6 +76,9 @@ export function ApproveScreen({ plan, onBack }: { plan: Plan; onBack: () => void
             ))}
           </ul>
         </div>
+      )}
+      {plan.chip && chip?.name === plan.chip && (
+        <ChipConfirm chip={chip} checked={playChip} onChange={setPlayChip} />
       )}
       {check.state === "checking" && <p role="status">Checking the Plan is still valid…</p>}
       {check.state === "valid" && <p role="status" className="ok">Plan is still valid.</p>}

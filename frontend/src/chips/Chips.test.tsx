@@ -1,0 +1,71 @@
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { ReviewPage } from "../review/ReviewPage";
+import { review } from "../review/fixtures";
+import type { ChipReport } from "./types";
+
+const chips: ChipReport = {
+  slots: [
+    { name: "bboost", label: "Bench Boost", start: 1, stop: 19, number: 1, remaining: 1, status: "held", supported: true },
+    { name: "wildcard", label: "Wildcard", start: 2, stop: 19, number: 1, remaining: 0, status: "used", supported: true },
+    { name: "manager", label: "manager", start: 10, stop: 30, number: 1, remaining: 1, status: "held", supported: false },
+  ],
+  advice: [
+    { name: "bboost", label: "Bench Boost", action: "play", gameweek: 14, value: 25.6, reason: "Your bench is projected 25.6 points this Gameweek." },
+    { name: "manager", label: "manager", action: "unsupported", gameweek: 14, value: null, reason: "FPL lists the manager chip but the agent does not judge it." },
+  ],
+  recommended: { name: "bboost", label: "Bench Boost", action: "play", gameweek: 14, value: 25.6, reason: "Your bench is projected 25.6 points this Gameweek." },
+  warnings: ["Bench Boost expires after Gameweek 19 and is still unused."],
+};
+const withChip = { ...review, chips, plan: { ...review.plan, chip: "bboost" } };
+
+let bodies: unknown[];
+beforeEach(() => {
+  bodies = [];
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    const key = `${init?.method ?? "GET"} ${url}`;
+    if (key === "GET /api/review") return new Response(JSON.stringify(withChip));
+    if (key === "POST /api/plans/plan1/check") return new Response(JSON.stringify({ valid: true, reasons: [] }));
+    if (key === "POST /api/plans/plan1/approve") {
+      bodies.push(init?.body ? JSON.parse(init.body as string) : undefined);
+      return new Response(JSON.stringify({ approved: true, checklist: { fpl_url: "https://x", steps: [{ n: 1, text: "Open" }] } }));
+    }
+    return new Response("{}", { status: 404 });
+  }));
+});
+afterEach(() => vi.unstubAllGlobals());
+
+test("the Plan shows chip windows, the recommendation, the expiry warning and unsupported chips", async () => {
+  render(<ReviewPage />);
+  const panel = await screen.findByRole("region", { name: "Chips" });
+  expect(within(panel).getByText(/Play Bench Boost/)).toBeTruthy();
+  expect(within(panel).getByText(/projected 25\.6 points/)).toBeTruthy();
+  expect(within(panel).getByText(/expires after Gameweek 19 and is still unused/)).toBeTruthy();
+  expect(within(panel).getByText("Wildcard")).toBeTruthy();
+  expect(within(panel).getByText("used")).toBeTruthy();
+  expect(within(panel).getByText("Unsupported")).toBeTruthy();
+});
+
+test("approving does not play the chip unless it is confirmed separately", async () => {
+  const user = userEvent.setup();
+  render(<ReviewPage />);
+  await user.click(await screen.findByRole("button", { name: "Approve" }));
+  await screen.findByText("Plan is still valid.");
+  const box = screen.getByRole("checkbox", { name: /play Bench Boost/i }) as HTMLInputElement;
+  expect(box.checked).toBe(false);
+  await user.click(screen.getByRole("button", { name: "Confirm approval" }));
+  await screen.findByRole("region", { name: "Manual checklist" });
+  expect(bodies).toEqual([{ play_chip: false }]);
+});
+
+test("ticking the chip confirmation plays the chip", async () => {
+  const user = userEvent.setup();
+  render(<ReviewPage />);
+  await user.click(await screen.findByRole("button", { name: "Approve" }));
+  await screen.findByText("Plan is still valid.");
+  await user.click(screen.getByRole("checkbox", { name: /play Bench Boost/i }));
+  await user.click(screen.getByRole("button", { name: "Confirm approval" }));
+  await screen.findByRole("region", { name: "Manual checklist" });
+  expect(bodies).toEqual([{ play_chip: true }]);
+});

@@ -1,0 +1,244 @@
+"""Chip recommendations from the Horizon Projections. Every number is computed here from the
+Snapshot (ADR 0001); the reasons are built from those numbers and nothing else."""
+
+from __future__ import annotations
+
+from collections import Counter
+from collections.abc import Iterable
+
+from fpl_agent.chips.model import (
+    ChipAdvice,
+    ChipReport,
+    ChipRules,
+    ChipSlot,
+    UsedChip,
+    label,
+)
+from fpl_agent.chips.state import build_slots
+from fpl_agent.plan import Projection, Team, project
+from fpl_agent.plan.projections import horizon_gameweeks
+from fpl_agent.snapshot import Snapshot
+
+# When several chips want the same Gameweek only one can be played: the most specific first.
+PRIORITY = ("freehit", "wildcard", "bboost", "3xc")
+
+
+def advise(
+    snap: Snapshot,
+    team: Team,
+    used: Iterable[UsedChip],
+    rules: ChipRules | None = None,
+    *,
+    proj: dict[int, Projection] | None = None,
+) -> ChipReport:
+    rules = rules or ChipRules()
+    gw = snap.gameweek
+    slots = build_slots(snap.rules.chips, used, gw)
+    ctx = _Context(snap, team, proj or project(snap, rules.horizon), rules)
+    advice = [
+        _assess(s, ctx) if s.supported else _unsupported(s, gw) for s in slots if s.status == "held"
+    ]
+    advice = _only_one(advice)
+    recommended = next((a for a in advice if a.action == "play"), None)
+    return ChipReport(tuple(slots), tuple(advice), recommended, tuple(_warnings(slots, gw, rules)))
+
+
+class _Context:
+    def __init__(self, snap: Snapshot, team: Team, proj: dict[int, Projection], r: ChipRules):
+        self.snap, self.proj, self.rules = snap, proj, r
+        self.squad = [o.player_id for o in team.players]
+        self.gws = horizon_gameweeks(snap, r.horizon)
+        self.players = {p["id"]: p for p in snap.bootstrap["elements"]}
+        self.types = {t["id"]: t for t in snap.bootstrap["element_types"]}
+        self.play = snap.rules.squad_play
+        self.fixture_counts: Counter[tuple[int, int]] = Counter()
+        for f in snap.fixtures:
+            for club in (f["team_h"], f["team_a"]):
+                self.fixture_counts[(club, f["event"])] += 1
+
+    def pts(self, pid: int, gw: int) -> float:
+        return self.proj[pid].by_gameweek[gw]
+
+    def xi_bench(self, gw: int) -> tuple[list[int], list[int]]:
+        """Best XI for a Gameweek by Projection, within FPL's formation limits."""
+
+        def key(i: int) -> tuple[float, int]:
+            return (-self.pts(i, gw), i)
+
+        pos = {i: self.players[i]["element_type"] for i in self.squad}
+        chosen: list[int] = []
+        for t, info in self.types.items():
+            chosen += sorted((i for i in self.squad if pos[i] == t), key=key)[
+                : info["squad_min_play"]
+            ]
+        count = {t: sum(1 for i in chosen if pos[i] == t) for t in self.types}
+        for i in sorted((i for i in self.squad if i not in chosen), key=key):
+            if len(chosen) == self.play:
+                break
+            if count[pos[i]] < self.types[pos[i]]["squad_max_play"]:
+                chosen.append(i)
+                count[pos[i]] += 1
+        return chosen, [i for i in self.squad if i not in chosen]
+
+    def bench_points(self, gw: int) -> float:
+        return sum(self.pts(i, gw) for i in self.xi_bench(gw)[1])
+
+    def captain_points(self, gw: int) -> float:
+        return max(self.pts(i, gw) for i in self.squad)
+
+    def holes(self, gw: int) -> int:
+        """Starting slots that would have no one playing: blanks, injuries, suspensions."""
+        return sum(1 for i in self.xi_bench(gw)[0] if self.pts(i, gw) <= 0)
+
+    def doubles(self, gw: int) -> int:
+        return sum(1 for i in self.squad if self.fixture_counts[(self.players[i]["team"], gw)] > 1)
+
+    def blanks(self, gw: int) -> int:
+        return sum(1 for i in self.squad if self.fixture_counts[(self.players[i]["team"], gw)] == 0)
+
+    def note(self, gw: int) -> str:
+        d, b = self.doubles(gw), self.blanks(gw)
+        parts = []
+        if d:
+            parts.append(f"{d} of your players have a double Gameweek")
+        if b:
+            parts.append(f"{b} of your players have no match")
+        return "; ".join(parts)
+
+
+def _assess(s: ChipSlot, ctx: _Context) -> ChipAdvice:
+    gw = ctx.snap.gameweek
+    final = s.stop == gw
+    window = [g for g in ctx.gws if s.start <= g <= s.stop]
+    name, lab = s.name, s.label
+    r = ctx.rules
+
+    def advice(action: str, reason: str, value: float | None) -> ChipAdvice:
+        return ChipAdvice(name, lab, action, gw, reason, value)  # type: ignore[arg-type]
+
+    if name in ("bboost", "3xc"):
+        bench = name == "bboost"
+        fn = ctx.bench_points if bench else ctx.captain_points
+        minimum = r.bench_boost_min_points if bench else r.triple_captain_min_points
+        what = "bench" if bench else "captain"
+        values = {g: fn(g) for g in window}
+        now = values[gw]
+        best_gw = max(values, key=lambda g: (values[g], -g))
+        note = ctx.note(gw)
+        tail = f" ({note})" if note else ""
+        if final:
+            return advice(
+                "play",
+                f"{lab} expires after this Gameweek; your {what} is projected {now:.1f} points"
+                f"{tail}, so play it rather than lose it.",
+                now,
+            )
+        if now >= minimum and values[best_gw] <= now:
+            return advice(
+                "play",
+                f"Your {what} is projected {now:.1f} points this Gameweek, the best of the "
+                f"Horizon{tail}.",
+                now,
+            )
+        if now >= minimum:
+            return advice(
+                "hold",
+                f"Your {what} is projected {now:.1f} points now but {values[best_gw]:.1f} in "
+                f"Gameweek {best_gw}; wait.",
+                now,
+            )
+        return advice(
+            "hold",
+            f"Your {what} is projected {now:.1f} points, under the {minimum:.1f} that makes "
+            f"{lab} worth it.",
+            now,
+        )
+    if name == "freehit":
+        holes = ctx.holes(gw)
+        note = ctx.note(gw)
+        if final:
+            return advice(
+                "play",
+                f"{lab} expires after this Gameweek and {holes} starting places have no "
+                "player to field; play it rather than lose it.",
+                float(holes),
+            )
+        if holes >= r.free_hit_min_holes:
+            return advice(
+                "play",
+                f"{holes} starting places would have no player to field ({note or 'injuries'}); "
+                f"a {lab} fixes the squad for one Gameweek.",
+                float(holes),
+            )
+        return advice(
+            "hold",
+            f"Only {holes} starting places have no player to field, under the "
+            f"{r.free_hit_min_holes} that justify a {lab}.",
+            float(holes),
+        )
+    # wildcard
+    unhealthy = sum(1 for i in ctx.squad if ctx.proj[i].chance < r.unhealthy_below)
+    if final:
+        return advice(
+            "play",
+            f"{lab} expires after this Gameweek; {unhealthy} of your players are unlikely to "
+            "play. Use it rather than lose it.",
+            float(unhealthy),
+        )
+    if unhealthy >= r.wildcard_min_unhealthy:
+        return advice(
+            "play",
+            f"{unhealthy} of your players are unlikely to play, so the squad needs a rebuild.",
+            float(unhealthy),
+        )
+    return advice(
+        "hold",
+        f"{unhealthy} of your players are unlikely to play, under the "
+        f"{r.wildcard_min_unhealthy} that justify a {lab}.",
+        float(unhealthy),
+    )
+
+
+def _unsupported(s: ChipSlot, gw: int) -> ChipAdvice:
+    return ChipAdvice(
+        s.name,
+        s.label,
+        "unsupported",
+        gw,
+        f"FPL lists the {s.name} chip but the agent does not judge it; decide on it yourself.",
+        None,
+    )
+
+
+def _only_one(advice: list[ChipAdvice]) -> list[ChipAdvice]:
+    plays = [a for a in advice if a.action == "play"]
+    if len(plays) < 2:
+        return advice
+    keep = min(plays, key=lambda a: PRIORITY.index(a.name) if a.name in PRIORITY else 99)
+    return [
+        a
+        if a is keep or a.action != "play"
+        else ChipAdvice(
+            a.name,
+            a.label,
+            "hold",
+            a.gameweek,
+            f"{a.reason} Only one chip can be played per Gameweek; {keep.label} is recommended.",
+            a.value,
+        )
+        for a in advice
+    ]
+
+
+def _warnings(slots: list[ChipSlot], gw: int, rules: ChipRules) -> list[str]:
+    out = []
+    for s in slots:
+        if s.status == "held" and s.stop - gw <= rules.expiry_warning_gws:
+            when = "after this Gameweek" if s.stop == gw else f"after Gameweek {s.stop}"
+            out.append(f"{s.label} expires {when} and is still unused.")
+    for name in dict.fromkeys(s.name for s in slots if not s.supported):
+        out.append(
+            f"The {label(name)} chip is listed by FPL but not supported by the agent; "
+            "it never recommends it."
+        )
+    return out

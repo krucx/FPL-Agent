@@ -35,10 +35,12 @@ def test_eval_replay_uses_router_model_prompt_and_default_cap():
     class Backend:
         def complete(self, prompt, *, system, schema, model):
             assert model == "model-b"
-            if schema and schema.get("type") == "number":
+            if schema and schema.get("properties", {}).get("score"):
                 assert "The captain returned eight points" in prompt
                 assert '"gameweek": 4' in prompt
-                return BackendResult("0.8")
+                assert schema["type"] == "object"
+                assert schema["required"] == ["score"]
+                return BackendResult(json.dumps({"score": 0.8}))
             return BackendResult(json.dumps({"ok": True}))
 
     def make_router(*, model, call_cap):
@@ -82,6 +84,8 @@ def test_eval_replay_uses_router_model_prompt_and_default_cap():
     assert result.prompt_name == "explain"
     assert result.score.realised_points == 10
     assert result.score.judge_explanation_score == 0.8
+    assert result.judge_status == "scored"
+    assert [record["node"] for record in result.call_records] == ["eval", "eval_judge"]
 
 
 def test_history_loader_reads_only_a_finished_gameweek_from_the_current_fpl_season(tmp_path):
@@ -444,3 +448,10 @@ def test_fpl_eval_cli_requires_login_without_fetching_history(monkeypatch, capsy
     )
     assert cli.main(["replay", "--gameweek", "2", "--prompt-version", "v1", "--model", "fake"])
     assert "make fpl-login" in capsys.readouterr().err
+
+
+def test_eval_cli_normalizes_documented_claude_model_alias():
+    from fpl_evals.cli import normalize_model
+
+    assert normalize_model("claude-sonnet") == "sonnet"
+    assert normalize_model("sonnet") == "sonnet"

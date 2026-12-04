@@ -52,7 +52,7 @@ Run `make fpl-login`, then select a finished Gameweek from the current season:
 
 ```sh
 FPL_TEAM_ID=6309720 uv run fpl-eval replay --gameweek 12 \
-  --prompt-version explain-v1 --model claude-sonnet --call-cap 40
+  --prompt-version explain-v1 --model sonnet --call-cap 40
 ```
 
 Add `--judge` only for a local rubric call. The judge is optional and excluded from CI. Use
@@ -61,7 +61,7 @@ router node is used when present, otherwise it follows the generator model:
 
 ```sh
 FPL_TEAM_ID=6309720 uv run fpl-eval replay --gameweek 12 \
-  --prompt-version explain-v1 --model claude-sonnet --call-cap 40 --judge \
+  --prompt-version explain-v1 --model sonnet --call-cap 40 --judge \
   --judge-model judge-model-name --estimated-cost-per-call 0.01
 ```
 
@@ -96,18 +96,15 @@ fixtures. Target-GW minutes are used only to mask unrealised points during scori
 prior squad in current-season history and is listed as skipped. A historical template baseline is
 not available unless a template plan is supplied.
 
-The partial paid sample for ticket #89 was run for GWs 3, 8 and 13 with this command shape (one
-session per Gameweek):
+Ticket #89 paid replays use the selected CLI model name `sonnet` (one session per Gameweek):
 
 ```sh
 FPL_TEAM_ID=6309720 uv run fpl-eval --data-dir /path/to/copied/data replay \
   --gameweek 3 --prompt-name explain --prompt-version explain-v1 \
-  --model claude-sonnet --call-cap 40 --judge
+  --model sonnet --call-cap 40 --judge
 ```
 
-The other sampled Gameweeks replace `--gameweek` with `8` or `13`. No per-call monetary cost is
-available for the subscription CLI backends. See [the partial results](../docs/evals/round-3-early-results.md)
-for the observed call counts, scores and limitations.
+The `claude-sonnet` convenience alias is normalized to `sonnet` by the CLI. No per-call monetary cost is available for the subscription CLI backends. See [the round-3 report](../docs/evals/round-3-early-results.md) for observed call counts, scores and limitations.
 
 ## Prompt files
 

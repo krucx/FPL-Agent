@@ -1,0 +1,538 @@
+{
+  "prompt_name": "explain",
+  "prompt_version": "explain-v1",
+  "judge_prompt": "eval-judge-v1",
+  "model": "sonnet",
+  "call_cap_per_session": 40,
+  "cost": "subscription CLI, no per-call price",
+  "gameweeks": [
+    {
+      "gameweek": 1,
+      "status": "skipped",
+      "judge_score": null,
+      "calls": 0,
+      "reason": "GW1 has no prior squad",
+      "cost": "subscription CLI, no per-call price"
+    },
+    {
+      "gameweek": 2,
+      "status": "scored",
+      "judge_score": 0.72,
+      "calls": 2,
+      "call_records": [
+        {
+          "node": "explain_plan",
+          "prompt_name": "explain",
+          "provider": "claude",
+          "model": "sonnet",
+          "prompt_version": "explain-v1",
+          "latency_s": 4.740580874989973,
+          "input_tokens": 2,
+          "output_tokens": 411,
+          "outcome": "ok"
+        },
+        {
+          "node": "eval_judge",
+          "prompt_name": "eval_judge",
+          "provider": "claude",
+          "model": "sonnet",
+          "prompt_version": "eval-judge-v1",
+          "latency_s": 10.34911604199442,
+          "input_tokens": 2,
+          "output_tokens": 1079,
+          "outcome": "ok"
+        }
+      ],
+      "realised_points": 54,
+      "alpha_vs_owner_actual": -16,
+      "prompt_name": "explain",
+      "prompt_version": "explain-v1",
+      "model": "sonnet",
+      "cost": "subscription CLI, no per-call price"
+    },
+    {
+      "gameweek": 3,
+      "status": "scored",
+      "judge_score": 0.55,
+      "calls": 2,
+      "call_records": [
+        {
+          "node": "explain_plan",
+          "prompt_name": "explain",
+          "provider": "claude",
+          "model": "sonnet",
+          "prompt_version": "explain-v1",
+          "latency_s": 4.244116207992192,
+          "input_tokens": 2,
+          "output_tokens": 406,
+          "outcome": "ok"
+        },
+        {
+          "node": "eval_judge",
+          "prompt_name": "eval_judge",
+          "provider": "claude",
+          "model": "sonnet",
+          "prompt_version": "eval-judge-v1",
+          "latency_s": 6.707871249993332,
+          "input_tokens": 2,
+          "output_tokens": 655,
+          "outcome": "ok"
+        }
+      ],
+      "realised_points": 55,
+      "alpha_vs_owner_actual": -20,
+      "prompt_name": "explain",
+      "prompt_version": "explain-v1",
+      "model": "sonnet",
+      "cost": "subscription CLI, no per-call price"
+    },
+    {
+      "gameweek": 4,
+      "status": "scored",
+      "judge_score": 0.6,
+      "calls": 2,
+      "call_records": [
+        {
+          "node": "explain_plan",
+          "prompt_name": "explain",
+          "provider": "claude",
+          "model": "sonnet",
+          "prompt_version": "explain-v1",
+          "latency_s": 4.849102541978937,
+          "input_tokens": 2,
+          "output_tokens": 391,
+          "outcome": "ok"
+        },
+        {
+          "node": "eval_judge",
+          "prompt_name": "eval_judge",
+          "provider": "claude",
+          "model": "sonnet",
+          "prompt_version": "eval-judge-v1",
+          "latency_s": 8.861210374976508,
+          "input_tokens": 2,
+          "output_tokens": 774,
+          "outcome": "ok"
+        }
+      ],
+      "realised_points": 52,
+      "alpha_vs_owner_actual": -13,
+      "prompt_name": "explain",
+      "prompt_version": "explain-v1",
+      "model": "sonnet",
+      "cost": "subscription CLI, no per-call price"
+    },
+    {
+      "gameweek": 5,
+      "status": "scored",
+      "judge_score": 0.55,
+      "calls": 2,
+      "call_records": [
+        {
+          "node": "explain_plan",
+          "prompt_name": "explain",
+          "provider": "claude",
+          "model": "sonnet",
+          "prompt_version": "explain-v1",
+          "latency_s": 5.226764125021873,
+          "input_tokens": 2,
+          "output_tokens": 426,
+          "outcome": "ok"
+        },
+        {
+          "node": "eval_judge",
+          "prompt_name": "eval_judge",
+          "provider": "claude",
+          "model": "sonnet",
+          "prompt_version": "eval-judge-v1",
+          "latency_s": 8.143029166007182,
+          "input_tokens": 2,
+          "output_tokens": 739,
+          "outcome": "ok"
+        }
+      ],
+      "realised_points": 56,
+      "alpha_vs_owner_actual": 1,
+      "prompt_name": "explain",
+      "prompt_version": "explain-v1",
+      "model": "sonnet",
+      "cost": "subscription CLI, no per-call price"
+    },
+    {
+      "gameweek": 6,
+      "status": "scored",
+      "judge_score": 0.55,
+      "calls": 2,
+      "call_records": [
+        {
+          "node": "explain_plan",
+          "prompt_name": "explain",
+          "provider": "claude",
+          "model": "sonnet",
+          "prompt_version": "explain-v1",
+          "latency_s": 5.147385334013961,
+          "input_tokens": 2,
+          "output_tokens": 395,
+          "outcome": "ok"
+        },
+        {
+          "node": "eval_judge",
+          "prompt_name": "eval_judge",
+          "provider": "claude",
+          "model": "sonnet",
+          "prompt_version": "eval-judge-v1",
+          "latency_s": 6.869098832976306,
+          "input_tokens": 2,
+          "output_tokens": 630,
+          "outcome": "ok"
+        }
+      ],
+      "realised_points": 48,
+      "alpha_vs_owner_actual": -21,
+      "prompt_name": "explain",
+      "prompt_version": "explain-v1",
+      "model": "sonnet",
+      "cost": "subscription CLI, no per-call price"
+    },
+    {
+      "gameweek": 7,
+      "status": "scored",
+      "judge_score": 0.45,
+      "calls": 2,
+      "call_records": [
+        {
+          "node": "explain_plan",
+          "prompt_name": "explain",
+          "provider": "claude",
+          "model": "sonnet",
+          "prompt_version": "explain-v1",
+          "latency_s": 4.938585042022169,
+          "input_tokens": 2,
+          "output_tokens": 382,
+          "outcome": "ok"
+        },
+        {
+          "node": "eval_judge",
+          "prompt_name": "eval_judge",
+          "provider": "claude",
+          "model": "sonnet",
+          "prompt_version": "eval-judge-v1",
+          "latency_s": 7.1311384580039885,
+          "input_tokens": 2,
+          "output_tokens": 633,
+          "outcome": "ok"
+        }
+      ],
+      "realised_points": 61,
+      "alpha_vs_owner_actual": -10,
+      "prompt_name": "explain",
+      "prompt_version": "explain-v1",
+      "model": "sonnet",
+      "cost": "subscription CLI, no per-call price"
+    },
+    {
+      "gameweek": 8,
+      "status": "scored",
+      "judge_score": 0.65,
+      "calls": 2,
+      "call_records": [
+        {
+          "node": "explain_plan",
+          "prompt_name": "explain",
+          "provider": "claude",
+          "model": "sonnet",
+          "prompt_version": "explain-v1",
+          "latency_s": 4.619001666025724,
+          "input_tokens": 2,
+          "output_tokens": 401,
+          "outcome": "ok"
+        },
+        {
+          "node": "eval_judge",
+          "prompt_name": "eval_judge",
+          "provider": "claude",
+          "model": "sonnet",
+          "prompt_version": "eval-judge-v1",
+          "latency_s": 6.713501082995208,
+          "input_tokens": 2,
+          "output_tokens": 574,
+          "outcome": "ok"
+        }
+      ],
+      "realised_points": 36,
+      "alpha_vs_owner_actual": -16,
+      "prompt_name": "explain",
+      "prompt_version": "explain-v1",
+      "model": "sonnet",
+      "cost": "subscription CLI, no per-call price"
+    },
+    {
+      "gameweek": 9,
+      "status": "scored",
+      "judge_score": 0.42,
+      "calls": 2,
+      "call_records": [
+        {
+          "node": "explain_plan",
+          "prompt_name": "explain",
+          "provider": "claude",
+          "model": "sonnet",
+          "prompt_version": "explain-v1",
+          "latency_s": 4.7386926249891985,
+          "input_tokens": 2,
+          "output_tokens": 364,
+          "outcome": "ok"
+        },
+        {
+          "node": "eval_judge",
+          "prompt_name": "eval_judge",
+          "provider": "claude",
+          "model": "sonnet",
+          "prompt_version": "eval-judge-v1",
+          "latency_s": 6.099879583023721,
+          "input_tokens": 2,
+          "output_tokens": 544,
+          "outcome": "ok"
+        }
+      ],
+      "realised_points": 59,
+      "alpha_vs_owner_actual": 15,
+      "prompt_name": "explain",
+      "prompt_version": "explain-v1",
+      "model": "sonnet",
+      "cost": "subscription CLI, no per-call price"
+    },
+    {
+      "gameweek": 10,
+      "status": "unavailable",
+      "judge_score": null,
+      "calls": 4,
+      "call_records": [
+        {
+          "node": "explain_plan",
+          "prompt_name": "explain",
+          "provider": "claude",
+          "model": "sonnet",
+          "prompt_version": "explain-v1",
+          "latency_s": 2.1934526250115596,
+          "input_tokens": null,
+          "output_tokens": null,
+          "outcome": "error"
+        },
+        {
+          "node": "explain_plan",
+          "prompt_name": "explain",
+          "provider": "codex",
+          "model": "sonnet",
+          "prompt_version": "explain-v1",
+          "latency_s": 4.765018082980532,
+          "input_tokens": null,
+          "output_tokens": null,
+          "outcome": "error"
+        },
+        {
+          "node": "eval_judge",
+          "prompt_name": "eval_judge",
+          "provider": "claude",
+          "model": "sonnet",
+          "prompt_version": "eval-judge-v1",
+          "latency_s": 1.8769846670038532,
+          "input_tokens": null,
+          "output_tokens": null,
+          "outcome": "error"
+        },
+        {
+          "node": "eval_judge",
+          "prompt_name": "eval_judge",
+          "provider": "codex",
+          "model": "sonnet",
+          "prompt_version": "eval-judge-v1",
+          "latency_s": 4.351046209019842,
+          "input_tokens": null,
+          "output_tokens": null,
+          "outcome": "error"
+        }
+      ],
+      "realised_points": 78,
+      "alpha_vs_owner_actual": 29,
+      "prompt_name": "explain",
+      "prompt_version": "explain-v1",
+      "model": "sonnet",
+      "cost": "subscription CLI, no per-call price"
+    },
+    {
+      "gameweek": 11,
+      "status": "unavailable",
+      "judge_score": null,
+      "calls": 4,
+      "call_records": [
+        {
+          "node": "explain_plan",
+          "prompt_name": "explain",
+          "provider": "claude",
+          "model": "sonnet",
+          "prompt_version": "explain-v1",
+          "latency_s": 1.8557506249926519,
+          "input_tokens": null,
+          "output_tokens": null,
+          "outcome": "error"
+        },
+        {
+          "node": "explain_plan",
+          "prompt_name": "explain",
+          "provider": "codex",
+          "model": "sonnet",
+          "prompt_version": "explain-v1",
+          "latency_s": 5.94550766699831,
+          "input_tokens": null,
+          "output_tokens": null,
+          "outcome": "error"
+        },
+        {
+          "node": "eval_judge",
+          "prompt_name": "eval_judge",
+          "provider": "claude",
+          "model": "sonnet",
+          "prompt_version": "eval-judge-v1",
+          "latency_s": 2.4208722919865977,
+          "input_tokens": null,
+          "output_tokens": null,
+          "outcome": "error"
+        },
+        {
+          "node": "eval_judge",
+          "prompt_name": "eval_judge",
+          "provider": "codex",
+          "model": "sonnet",
+          "prompt_version": "eval-judge-v1",
+          "latency_s": 4.423727334011346,
+          "input_tokens": null,
+          "output_tokens": null,
+          "outcome": "error"
+        }
+      ],
+      "realised_points": 37,
+      "alpha_vs_owner_actual": 2,
+      "prompt_name": "explain",
+      "prompt_version": "explain-v1",
+      "model": "sonnet",
+      "cost": "subscription CLI, no per-call price"
+    },
+    {
+      "gameweek": 12,
+      "status": "unavailable",
+      "judge_score": null,
+      "calls": 4,
+      "call_records": [
+        {
+          "node": "explain_plan",
+          "prompt_name": "explain",
+          "provider": "claude",
+          "model": "sonnet",
+          "prompt_version": "explain-v1",
+          "latency_s": 2.63499399999273,
+          "input_tokens": null,
+          "output_tokens": null,
+          "outcome": "error"
+        },
+        {
+          "node": "explain_plan",
+          "prompt_name": "explain",
+          "provider": "codex",
+          "model": "sonnet",
+          "prompt_version": "explain-v1",
+          "latency_s": 4.679501250007888,
+          "input_tokens": null,
+          "output_tokens": null,
+          "outcome": "error"
+        },
+        {
+          "node": "eval_judge",
+          "prompt_name": "eval_judge",
+          "provider": "claude",
+          "model": "sonnet",
+          "prompt_version": "eval-judge-v1",
+          "latency_s": 2.0131993340037297,
+          "input_tokens": null,
+          "output_tokens": null,
+          "outcome": "error"
+        },
+        {
+          "node": "eval_judge",
+          "prompt_name": "eval_judge",
+          "provider": "codex",
+          "model": "sonnet",
+          "prompt_version": "eval-judge-v1",
+          "latency_s": 4.986370124999667,
+          "input_tokens": null,
+          "output_tokens": null,
+          "outcome": "error"
+        }
+      ],
+      "realised_points": 43,
+      "alpha_vs_owner_actual": -13,
+      "prompt_name": "explain",
+      "prompt_version": "explain-v1",
+      "model": "sonnet",
+      "cost": "subscription CLI, no per-call price"
+    },
+    {
+      "gameweek": 13,
+      "status": "unavailable",
+      "judge_score": null,
+      "calls": 4,
+      "call_records": [
+        {
+          "node": "explain_plan",
+          "prompt_name": "explain",
+          "provider": "claude",
+          "model": "sonnet",
+          "prompt_version": "explain-v1",
+          "latency_s": 2.2698051249899436,
+          "input_tokens": null,
+          "output_tokens": null,
+          "outcome": "error"
+        },
+        {
+          "node": "explain_plan",
+          "prompt_name": "explain",
+          "provider": "codex",
+          "model": "sonnet",
+          "prompt_version": "explain-v1",
+          "latency_s": 5.052741207997315,
+          "input_tokens": null,
+          "output_tokens": null,
+          "outcome": "error"
+        },
+        {
+          "node": "eval_judge",
+          "prompt_name": "eval_judge",
+          "provider": "claude",
+          "model": "sonnet",
+          "prompt_version": "eval-judge-v1",
+          "latency_s": 1.8628297919931356,
+          "input_tokens": null,
+          "output_tokens": null,
+          "outcome": "error"
+        },
+        {
+          "node": "eval_judge",
+          "prompt_name": "eval_judge",
+          "provider": "codex",
+          "model": "sonnet",
+          "prompt_version": "eval-judge-v1",
+          "latency_s": 4.382389166014036,
+          "input_tokens": null,
+          "output_tokens": null,
+          "outcome": "error"
+        }
+      ],
+      "realised_points": 47,
+      "alpha_vs_owner_actual": -1,
+      "prompt_name": "explain",
+      "prompt_version": "explain-v1",
+      "model": "sonnet",
+      "cost": "subscription CLI, no per-call price"
+    }
+  ]
+}

@@ -71,6 +71,9 @@ def main(
         parser.error("expected replay")
     if args.estimated_cost_per_call is not None and args.estimated_cost_per_call < 0:
         parser.error("--estimated-cost-per-call must be non-negative")
+    args.model = normalize_model(args.model)
+    if args.judge_model:
+        args.judge_model = normalize_model(args.judge_model)
     try:
         team_id = resolve_team_id()
     except (ApplyError, ValueError) as error:
@@ -139,6 +142,11 @@ def resolve_team_id() -> int:
             raise ValueError("FPL_TEAM_ID must be a positive team id")
         return int(override)
     return FplAccountReader(KeychainTokenStore()).my_team().entry_id
+
+
+def normalize_model(model: str) -> str:
+    """Map documentation-friendly backend aliases to Claude Code's accepted aliases."""
+    return {"claude-sonnet": "sonnet"}.get(model, model)
 
 
 def _router_factory(data_dir: Path, *, tracer):

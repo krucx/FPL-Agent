@@ -31,9 +31,9 @@ test("Agent and app settings persist safely and work at desktop and phone widths
     for (const theme of ["light", "dark"] as const) {
       for (const width of [1280, 390] as const) {
         await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
-        const settingsResponse = await page.request.get("/api/settings");
-        const current = await settingsResponse.json();
-        await page.request.put("/api/settings", { data: { ...current, theme } });
+        await page.goto("/settings/appearance");
+        await page.getByRole("combobox", { name: "Theme preference" }).selectOption(theme);
+        await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
         await page.goto(`/settings/${section}`);
         await expect(page.getByRole("heading", { name: heading })).toBeVisible();
         await expect(page.locator("html")).toHaveAttribute("data-theme", theme);

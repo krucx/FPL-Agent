@@ -1,5 +1,3 @@
-import json
-
 import pytest
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
@@ -75,19 +73,16 @@ def test_cli_snapshot_retention_option(make_client, tmp_path, now):
     )
 
 
-def test_cli_health_exit_code_and_trace_file(make_client, tmp_path, now, capsys):
+def test_cli_health_is_not_exported_by_default(make_client, tmp_path, now, capsys):
     code = cli.main(["health", "--data-dir", str(tmp_path)], client=make_client(), now=now)
     assert code == 0
     assert "reachable" in capsys.readouterr().out
-    lines = (tmp_path / "traces.jsonl").read_text().splitlines()
-    assert any(json.loads(line)["name"] == "health.scan" for line in lines)
+    assert not (tmp_path / "traces.jsonl").exists()
 
 
-def test_traces_contain_no_credentials(make_client, tmp_path, now):
+def test_snapshot_does_not_write_trace_data_by_default(make_client, tmp_path, now):
     cli.main(["snapshot", "--data-dir", str(tmp_path)], client=make_client(), now=now)
-    text = (tmp_path / "traces.jsonl").read_text().lower()
-    for needle in ("cookie", "authorization", "password", "token"):
-        assert needle not in text
+    assert not (tmp_path / "traces.jsonl").exists()
 
 
 def test_scan_malformed_payload_is_reachable_but_unhealthy(make_client, routes, now, spans):

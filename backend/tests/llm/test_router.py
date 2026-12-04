@@ -61,6 +61,33 @@ def test_first_provider_answers_and_call_is_recorded(fake: Callable[..., FakeBac
     assert "hi" not in repr(rec)  # prompts are not trace data
 
 
+def test_llm_call_is_inside_its_trace_span(fake: Callable[..., FakeBackend]) -> None:
+    from opentelemetry import trace
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    class SpanAwareBackend(FakeBackend):
+        def complete(self, prompt, *, system, schema, model):
+            self.called_in_span = trace.get_current_span().is_recording()
+            return BackendResult('{"n": 1}')
+
+    backend = SpanAwareBackend("fake", [])
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    config = RouterConfig({"explain": NodeConfig((ProviderChoice("fake", "model"),))}, call_cap=1)
+    router = Router({"fake": backend}, config, tracer=provider.get_tracer("test"))
+
+    router.call("explain", "private prompt", prompt_version="explain-v1")
+
+    assert backend.called_in_span is True
+    span = exporter.get_finished_spans()[0]
+    assert span.name == "llm.call"
+    assert "private prompt" not in repr(span.attributes)
+    provider.shutdown()
+
+
 def test_failure_falls_back_to_next_provider(fake: Callable[..., FakeBackend]) -> None:
     a = fake("claude", [BackendError("boom")])
     b = fake("codex", [ok({"n": 2})])

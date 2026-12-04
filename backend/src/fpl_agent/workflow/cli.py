@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from fpl_agent.plan.cli import render
+from fpl_agent.telemetry import setup_tracing
 from fpl_agent.workflow.graph import plan_from_doc
 from fpl_agent.workflow.service import WorkflowService, team_file
 from fpl_agent.workflow.store import Run
@@ -23,16 +24,25 @@ def add_parser(sub: Any) -> None:
 
 def run(args: argparse.Namespace) -> int:
     team = team_file(args.team) if args.team else None
-    svc = WorkflowService(args.data_dir, fetch_team=team, background=False)
-    resumed = svc.store.unfinished_runs()
-    if resumed:
-        print(f"finishing {len(resumed)} interrupted Run(s) first", file=sys.stderr)
-        svc.resume_unfinished()
-    run_id = svc.start_run()
-    result = svc.store.get_run(run_id)
-    assert result is not None
-    print(report(result))
-    return 0 if result.status == "done" else 1
+    provider = setup_tracing()
+    try:
+        svc = WorkflowService(
+            args.data_dir,
+            fetch_team=team,
+            tracer=provider.get_tracer("fpl_agent"),
+            background=False,
+        )
+        resumed = svc.store.unfinished_runs()
+        if resumed:
+            print(f"finishing {len(resumed)} interrupted Run(s) first", file=sys.stderr)
+            svc.resume_unfinished()
+        run_id = svc.start_run()
+        result = svc.store.get_run(run_id)
+        assert result is not None
+        print(report(result))
+        return 0 if result.status == "done" else 1
+    finally:
+        provider.shutdown()
 
 
 def report(run: Run) -> str:

@@ -51,6 +51,7 @@ def test_only_get_on_allow_listed_public_paths(make_client, requests_seen):
         "/event/14/live/",
         "/entry/123/",
         "/entry/123/history/",
+        "/entry/123/transfers/",
         "/entry/123/event/14/picks/",
     ],
 )

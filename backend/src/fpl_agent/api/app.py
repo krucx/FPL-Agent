@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -16,6 +18,7 @@ from fpl_agent.api.retro import retro_router
 from fpl_agent.api.review import review_router
 from fpl_agent.retro import RetrospectiveService, team_id
 from fpl_agent.review.service import ReviewService
+from fpl_agent.telemetry import setup_tracing
 from fpl_agent.workflow.api import workflow_router
 from fpl_agent.workflow.service import WorkflowService
 
@@ -41,9 +44,18 @@ def create_app(
     fallbacks: list[str] | None = None,
     frontend_dist: Path | None = FRONTEND_DIST,
 ) -> FastAPI:
-    app = FastAPI(title="FPL Agent", docs_url=None, redoc_url=None)
+    provider = setup_tracing()
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        try:
+            yield
+        finally:
+            provider.shutdown()
+
+    app = FastAPI(title="FPL Agent", docs_url=None, redoc_url=None, lifespan=lifespan)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=LOCAL_HOSTS)
-    workflow = WorkflowService(Path(data_dir))
+    workflow = WorkflowService(Path(data_dir), tracer=provider.get_tracer("fpl_agent"))
     # the review's Plan follows the owner's Preferences, as the latest Run interpreted them
     static = list(fallbacks or [])
     app.state.review = ReviewService(

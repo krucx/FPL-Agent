@@ -10,7 +10,7 @@ import threading
 import time
 import zlib
 from collections.abc import Callable
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -131,7 +131,9 @@ class ImageCache:
                         time.sleep(self._backoff * (2**attempt))
             return False
 
-    def warm(self, snapshot: Snapshot) -> WarmResult:
+    def warm(
+        self, snapshot: Snapshot, *, progress: Callable[[int, int], None] | None = None
+    ) -> WarmResult:
         boot = snapshot.bootstrap
         clubs = {str(team.get("id")): team.get("code") for team in boot.get("teams", [])}
         assets = {
@@ -143,13 +145,23 @@ class ImageCache:
         missing = [(kind, code) for kind, code in assets if self.get(kind, code) is None]
         known_missing = sum(self._is_negative(kind, code) for kind, code in missing)
         eligible = [(kind, code) for kind, code in missing if not self._is_negative(kind, code)]
+        total = len(assets)
+        completed = present + known_missing
+        if progress:
+            progress(completed, total)
         with ThreadPoolExecutor(max_workers=self._workers) as pool:
-            results = list(pool.map(lambda asset: self.fetch(*asset), eligible))
-        newly_missing = sum(
-            not cached and self._is_negative(*asset)
-            for asset, cached in zip(eligible, results, strict=True)
+            futures = {pool.submit(self.fetch, *asset): asset for asset in eligible}
+            results: list[tuple[tuple[str, str], bool]] = []
+            for future in as_completed(futures):
+                asset = futures[future]
+                results.append((asset, future.result()))
+                completed += 1
+                if progress:
+                    progress(completed, total)
+        newly_missing = sum(not cached and self._is_negative(*asset) for asset, cached in results)
+        return WarmResult(
+            sum(cached for _, cached in results), present, known_missing + newly_missing
         )
-        return WarmResult(sum(results), present, known_missing + newly_missing)
 
     def _polite_wait(self) -> None:
         with self._rate_lock:

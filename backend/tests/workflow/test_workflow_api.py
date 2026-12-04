@@ -115,6 +115,9 @@ def test_a_run_on_demand_returns_the_explained_plan(tmp_path: Path) -> None:
 
     assert started.status_code == 202
     assert run["status"] == "done"
+    assert run["progress"]["percent"] == 100
+    assert run["progress"]["stage"] == "grounding check"
+    assert run["progress"]["state"] == "complete"
     assert run["explanation"]["source"] == "llm"
     assert client.get("/api/runs/latest").json() == run
 
@@ -306,6 +309,17 @@ def test_client_routes_such_as_preferences_load_the_page_on_reload(tmp_path: Pat
 
     assert page.status_code == 200 and "root" in page.text
     assert client.get("/api/nope").status_code == 404
+
+
+def test_image_warmup_status_is_available_without_blocking_the_first_paint(tmp_path: Path) -> None:
+    from fpl_agent.api import create_app
+
+    client = TestClient(create_app(tmp_path, frontend_dist=None))
+    progress = client.get("/api/images/warmup").json()
+
+    assert progress["stage"] == "image warm-up"
+    assert progress["percent"] == 0
+    assert progress["state"] == "idle"
 
 
 def test_the_review_plan_follows_the_owners_preferences(tmp_path: Path) -> None:

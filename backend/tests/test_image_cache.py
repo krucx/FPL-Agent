@@ -40,12 +40,14 @@ def test_warmup_caches_success_and_is_idempotent(tmp_path):
     cache = ImageCache(tmp_path, get=lambda url, **kw: calls.append(url) or Reply(), delay=0)
     snap = snapshot([{"photo": "123.jpg", "team": 1}, {"photo": "456.jpg", "team": 1}])
 
-    first = cache.warm(snap)
+    progress = []
+    first = cache.warm(snap, progress=lambda done, total: progress.append((done, total)))
     second = cache.warm(snap)
 
     assert first.cached == 3 and first.already_present == 0
     assert second.already_present == 3 and second.cached == 0
     assert len(calls) == 3
+    assert progress[-1] == (3, 3)
     assert cache.get("players", "123") == PNG_FIXTURE
 
 

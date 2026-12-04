@@ -11,7 +11,7 @@ from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
@@ -35,6 +35,7 @@ from fpl_agent.chips import UsedChip, load_used_chips
 from fpl_agent.image_cache import ImageCache
 from fpl_agent.notifications import MacOSNotifier
 from fpl_agent.plan import Team
+from fpl_agent.progress import IMAGE_WARMUP_STAGE, progress_for
 from fpl_agent.retro import RetrospectiveService
 from fpl_agent.review.service import ReviewService, load_team
 from fpl_agent.schedule import REVIEW_URL, Scheduler
@@ -89,10 +90,27 @@ def create_app(
                     signature = (snap.gameweek, snap.taken_at.isoformat()) if snap else None
                     now = time.monotonic()
                     if snap is not None and (signature != last_seen or now - last_attempt >= 900):
-                        image_cache.warm(snap)
+                        _app.state.image_warm_progress = progress_for(
+                            (IMAGE_WARMUP_STAGE,), "image warm-up", 0
+                        )
+
+                        def report(done: int, total: int) -> None:
+                            percent = min(99, int(done * 100 / total)) if total else 99
+                            _app.state.image_warm_progress = progress_for(
+                                (IMAGE_WARMUP_STAGE,), "image warm-up", percent
+                            )
+
+                        image_cache.warm(snap, progress=report)
+                        _app.state.image_warm_progress = progress_for(
+                            (IMAGE_WARMUP_STAGE,), "image warm-up", 100, state="complete"
+                        )
                         last_seen = signature
                         last_attempt = time.monotonic()
                 except Exception as error:
+                    _app.state.image_warm_progress = {
+                        **_app.state.image_warm_progress,
+                        "state": "failed",
+                    }
                     logging.getLogger("fpl_agent.images").warning(
                         "image warm-up failed (%s)", type(error).__name__
                     )
@@ -115,6 +133,13 @@ def create_app(
     account_reader = account_reader or FplAccountReader(KeychainTokenStore())
     app.state.account_reader = account_reader
     app.state.data_dir = Path(data_dir)
+    app.state.image_warm_progress = progress_for(
+        (IMAGE_WARMUP_STAGE,), "image warm-up", 0, state="idle"
+    )
+
+    @app.get("/api/images/warmup")
+    def image_warmup_progress() -> dict[str, Any]:
+        return cast(dict[str, Any], app.state.image_warm_progress)
 
     def fetch_current_team(snap: Snapshot) -> Team:
         try:

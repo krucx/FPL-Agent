@@ -24,3 +24,7 @@ Layout: `backend/` (Python), `frontend/` (React, Vite, TypeScript), `evals/`, `i
 --data-dir ../data serve` and, for development, `cd frontend && npm run dev` (proxies `/api`).
 `npm run build` lets `serve` host the page itself. It binds to 127.0.0.1 only. Approve records the
 approval and shows the manual checklist; it does not write to FPL.
+
+`make check` includes a headless-Chromium end-to-end test of the approval flow
+(`frontend/e2e`); `make install` fetches the browser. On Ubuntu CI run
+`npx playwright install --with-deps chromium` first.

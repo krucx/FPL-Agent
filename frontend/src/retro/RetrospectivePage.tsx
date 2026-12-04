@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
 import { CollapsibleSection } from "../ui/CollapsibleSection";
+import { LoadError } from "../ui/LoadError";
 import "./retro.css";
 
 type Review = { gameweek: number; actual_points: number; projected_points: number | null; projection_delta: number | null; bench_points: number; captain: { chosen: number | null; best: number | null; points_lost: number | null }; hit: { cost: number; gain: number | null }; chip: { name: string; points: number | null; team_points: number; vs_projection: number | null } | null; decision_comparison?: { captain: { changed: boolean } | null; transfers: { changed: boolean } }; swipe_summary?: Record<string, number>; players?: { player_id: number; name: string; position: number | null; projected_points: number; actual_points: number; delta: number }[]; narrative: { went_well: string[]; went_wrong: string[]; improve: string[]; source: string } };
@@ -16,7 +17,7 @@ export function RetrospectivePage() {
   const [lessons, setLessons] = useState<Lesson[]>([]);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
-  const load = () => api<{ retrospectives: Review[]; lessons: Lesson[]; auto_error: string | null }>("/retrospectives").then((x) => { setReviews(x.retrospectives); setLessons(x.lessons); setError(x.auto_error ?? ""); }).catch((e: Error) => setError(e.message)).finally(() => setLoading(false));
+  const load = () => { setLoading(true); void api<{ retrospectives: Review[]; lessons: Lesson[]; auto_error: string | null }>("/retrospectives").then((x) => { setReviews(x.retrospectives); setLessons(x.lessons); setError(x.auto_error ?? ""); }).catch((e: Error) => setError(e.message)).finally(() => setLoading(false)); };
   useEffect(() => { void load(); }, []);
   async function runLatest() {
     setError("");
@@ -39,7 +40,7 @@ export function RetrospectivePage() {
       <div><p className="eyebrow">LEARN FROM THE SEASON</p><h1 id="retrospective-title">Retrospective</h1><p>See how each Gameweek compared with the projection and Plan.</p></div>
       <button className="button-secondary retro-run" onClick={() => void runLatest()}>Run latest finished Gameweek</button>
     </header>
-    {error && <p className="retro-error" role="alert">{error}</p>}
+    {error && <LoadError message={error} onRetry={load} label="Retrospective is unavailable" />}
     <CollapsibleSection id="retro-season-trend" title="Season trend" summary={`${reviews.length} Gameweeks`}>
       {loading ? <p role="status">Loading retrospective…</p> : reviews.length === 0 ? <p className="retro-empty">No finished Gameweeks to review yet.</p> : <div className="retro-table-wrap" role="region" aria-label="Season trend table" tabIndex={0}><table className="retro-table"><caption className="sr-only">Season points compared with projection</caption><thead><tr><th scope="col">Gameweek</th><th scope="col">Projected</th><th scope="col">Actual</th><th scope="col">Difference</th></tr></thead><tbody>{reviews.map((x) => <tr key={x.gameweek}><th scope="row">GW {x.gameweek}</th><td>{x.projected_points ?? "—"}</td><td>{x.actual_points}</td><td className={x.projection_delta !== null && x.projection_delta >= 0 ? "delta-positive" : ""}>{x.projection_delta === null ? "—" : `${x.projection_delta > 0 ? "+" : ""}${x.projection_delta}`}</td></tr>)}</tbody></table></div>}
     </CollapsibleSection>

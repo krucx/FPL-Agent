@@ -37,3 +37,15 @@ test("shows the owner decision and key retrospective outcomes", async () => {
   expect(screen.getByText("Hit cost")).toBeTruthy();
   expect(screen.getByText("Captain")).toBeTruthy();
 });
+
+test("retries a failed retrospective load", async () => {
+  let calls = 0;
+  vi.stubGlobal("fetch", vi.fn(async () => {
+    calls += 1;
+    return calls === 1 ? new Response(JSON.stringify({ detail: "temporarily unavailable" }), { status: 503 }) : Response.json({ retrospectives: [], lessons: [], auto_error: null });
+  }));
+  render(<RetrospectivePage />);
+  fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+  expect(await screen.findByText("No finished Gameweeks to review yet.")).toBeTruthy();
+  expect(calls).toBe(2);
+});

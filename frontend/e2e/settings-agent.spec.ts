@@ -20,6 +20,12 @@ test("Agent and app settings persist safely and work at desktop and phone widths
   await expect(page.getByRole("dialog")).toContainText("never applies a Plan that includes a Hit or a Chip");
   await page.getByRole("button", { name: "Cancel" }).click();
   await expect(autoApply).not.toBeChecked();
+  await autoApply.focus();
+  await page.keyboard.press("Space");
+  await page.getByRole("button", { name: "Turn on auto-apply" }).click();
+  await expect(autoApply).toBeChecked();
+  await autoApply.click();
+  await expect(autoApply).not.toBeChecked();
 
   for (const [section, heading] of screens) {
     for (const theme of ["light", "dark"] as const) {
@@ -46,8 +52,9 @@ test("Agent and app settings persist safely and work at desktop and phone widths
   await cap.fill("11");
   await cap.blur();
   await expect(page.getByRole("status").filter({ hasText: "Saved" })).toBeVisible();
-  expect((await page.request.get("/api/settings")).ok()).toBeTruthy();
-  expect((await (await page.request.get("/api/settings")).json()).call_cap).toBe(11);
+  await expect.poll(async () => (await (await page.request.get("/api/settings")).json()).call_cap).toBe(11);
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect.poll(async () => (await (await page.request.get("/api/settings")).json()).call_cap).toBe(12);
 
   await page.goto("/settings/appearance");
   await page.getByRole("switch", { name: "Dry-run mode" }).focus();
@@ -55,4 +62,10 @@ test("Agent and app settings persist safely and work at desktop and phone widths
   await expect(page.getByRole("dialog")).toContainText("write changes to your real FPL team");
   await page.getByRole("button", { name: "Cancel" }).click();
   await expect(page.getByRole("switch", { name: "Dry-run mode" })).toBeChecked();
+  await page.getByRole("switch", { name: "Dry-run mode" }).focus();
+  await page.keyboard.press("Space");
+  await page.getByRole("button", { name: "Turn off dry-run" }).click();
+  await expect.poll(async () => (await (await page.request.get("/api/settings")).json()).dry_run).toBe(false);
+  await page.getByRole("switch", { name: "Dry-run mode" }).click();
+  await expect.poll(async () => (await (await page.request.get("/api/settings")).json()).dry_run).toBe(true);
 });

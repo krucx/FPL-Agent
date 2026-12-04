@@ -73,7 +73,6 @@ test("formation preview lists compact labelled formations and explains newly exc
 
 test("retries failed Settings subsection loads", async () => {
   let failed = false;
-  let settingsCalls = 0;
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     const method = init?.method ?? "GET";
     if (url.endsWith("/api/preferences") && method === "GET" && !failed) { failed = true; return Response.json({ detail: "temporarily unavailable" }, { status: 503 }); }
@@ -89,6 +88,7 @@ test("retries failed Settings subsection loads", async () => {
 
 test("retries failed Agent and app subsection loads", async () => {
   let failed = false;
+  let settingsCalls = 0;
   const settings = { reminder_minutes: 120, auto_apply_unapproved: false, backend_order: ["claude", "codex"], call_cap: 12, retry_cap: 3, lessons_enabled: true, theme: "system", dry_run: true, confirm_live_writes: false, transfers_write_verified: false, fpl_signed_in: false, last_successful_fetch: null };
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
     if (url.endsWith("/api/preferences")) return Response.json({ preferences: initial, presets });

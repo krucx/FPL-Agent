@@ -11,6 +11,21 @@ test("marks a sold player, a new player, and changed captaincy with text labels"
   expect(changes.get(9)).toContain("Vice-captain changed");
 });
 
+test("labels incoming starters and players promoted from the bench", () => {
+  const changes = getTeamChanges(review.current_team, review.plan);
+  expect(changes.get(9)).toContain("In");
+  const incomingRender = render(<TeamComparison current={review.current_team} proposed={review.plan} players={[]} />);
+  expect(within(screen.getByRole("region", { name: "Proposed team" })).getByText("In")).toBeTruthy();
+  incomingRender.unmount();
+  const promotedPlan = {
+    ...review.plan,
+    xi: [...review.plan.xi.filter((player) => player.id !== 2), review.current_team.bench[1]],
+  };
+  expect(getTeamChanges(review.current_team, promotedPlan).get(6)).toContain("From bench");
+  render(<TeamComparison current={review.current_team} proposed={promotedPlan} players={[]} />);
+  expect(within(screen.getByRole("region", { name: "Proposed team" })).getByText("From bench")).toBeTruthy();
+});
+
 test("marks changed bench slots in the single merged bench strip", () => {
   const proposed = { ...review.plan, bench: [review.plan.bench[1], review.plan.bench[0]] };
   render(<TeamComparison current={review.current_team} proposed={proposed} players={[]} />);

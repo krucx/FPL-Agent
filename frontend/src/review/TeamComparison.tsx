@@ -7,8 +7,16 @@ import type { CurrentTeam, Plan, Player } from "./types";
 
 export function getTeamChanges(current: CurrentTeam, proposed: Plan) {
   const changes = new Map<number, string[]>();
-  const add = (id: number, label: string) => changes.set(id, [...(changes.get(id) ?? []), label]);
+  const add = (id: number, label: string) => {
+    const labels = changes.get(id) ?? [];
+    if (!labels.includes(label)) changes.set(id, [...labels, label]);
+  };
   proposed.transfers.forEach(({ out, in: incoming }) => { add(out.id, "Out"); add(incoming.id, "In"); });
+  const currentXi = new Set(current.xi.map((player) => player.id));
+  const currentBench = new Set(current.bench.map((player) => player.id));
+  proposed.xi.forEach((player) => {
+    if (!currentXi.has(player.id)) add(player.id, currentBench.has(player.id) ? "From bench" : "In");
+  });
   const roles = (team: { captain: number | null; vice_captain: number | null }) => new Map([[team.captain, "Captain"], [team.vice_captain, "Vice-captain"]]);
   const currentRoles = roles(current);
   const proposedRoles = roles({ captain: proposed.captain.id, vice_captain: proposed.vice_captain.id });
@@ -34,7 +42,7 @@ function BenchRow({ label, bench, other, players, changes }: { label: string; be
       } as SearchPlayer;
       const flag = availability(player);
       return <li key={player.id} className={changed ? "bench-slot changed" : "bench-slot"}>
-        <span className="bench-player"><Avatar player={indexed} size="small" /><span>{index + 1}. {player.name}</span></span><span>{player.club} · {money(player.price)} · {player.projected_points.toFixed(1)} pts</span>{flag && <span className="flag">{flag}</span>}{changes.get(player.id)?.map((change) => <span className="change-label" key={change}>{change}</span>)}{changed && <span className="change-label">Changed</span>}
+        <span className="bench-player"><Avatar player={indexed} size="small" /><span>{index + 1}. {player.name}</span></span><span>{player.club} · {money(player.price)} · {player.projected_points.toFixed(1)} pts</span>{flag && <span className="flag">{flag}</span>}{changes.get(player.id)?.filter((change) => change !== "From bench").map((change) => <span className="change-label" key={change}>{change}</span>)}{changed && <span className="change-label">Changed</span>}
       </li>;
     })}</ul>
   </div>;
@@ -45,6 +53,12 @@ export function TeamComparison({ current, proposed, players = [] }: { current: C
   const identical = proposed.transfers.length === 0 && current.xi.map((p) => p.id).join(",") === proposed.xi.map((p) => p.id).join(",") && current.bench.map((p) => p.id).join(",") === proposed.bench.map((p) => p.id).join(",") && current.captain === proposed.captain.id && current.vice_captain === proposed.vice_captain.id;
   return <CollapsibleSection id="team-comparison" title="Team comparison" defaultOpen>
     {identical && <p className="team-identical" role="status">No transfers proposed; the teams are identical.</p>}
+    <ul className="change-legend" aria-label="Team change legend">
+      <li><span className="change-label">Out</span> Leaving the squad</li>
+      <li><span className="change-label">In</span> Joining the squad</li>
+      <li><span className="change-label">From bench</span> Promoted to the XI</li>
+      <li><span className="change-label">Captain / Vice</span> Role changed</li>
+    </ul>
     <div className="team-pitches">
       <div className="comparison-side"><h3>Current</h3><Pitch label="Current team" xi={current.xi} bench={[]} captain={current.captain} vice={current.vice_captain} players={players} changes={changes} /></div>
       <div className="comparison-side"><h3>Proposed</h3><Pitch label="Proposed team" xi={proposed.xi} bench={[]} captain={proposed.captain.id} vice={proposed.vice_captain.id} players={players} changes={changes} /></div>

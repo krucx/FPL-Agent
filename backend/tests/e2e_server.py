@@ -8,12 +8,14 @@ import json
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).parent / "workflow"))
+
 import uvicorn
+from wf_support import GOOD_EXPLANATION, NO_OPINION, reply, router_factory
 
 from fpl_agent.api import create_app
 from fpl_agent.applier import FplAccountReader, MissingCredentials
 from fpl_agent.snapshot import SnapshotStore
-from fpl_agent.workflow import AgentStore, Run
 from plan_helpers import OWNED_IDS, owned_players, player, snapshot, universe
 
 
@@ -28,11 +30,8 @@ def main(data_dir: Path, dist: Path, port: int) -> None:
         "players": [{"id": i, "selling_price": by_id[i]["now_cost"]} for i in OWNED_IDS],
     }
     (data_dir / "team.json").write_text(json.dumps(team))
-    # the latest Recommendation Run failed, so the review falls back to presets and settings
-    failure = {"stage": "fetch", "message": "FPL API unreachable", "manual_fallback": {}}
-    AgentStore(data_dir / "agent.db").save_run(
-        Run("e2e", "failed", "2026-12-04T10:00:00+00:00", failure=failure)
-    )
+    # The browser test starts a complete local Recommendation Run against this recorded Snapshot.
+    fake_router = router_factory([reply(NO_OPINION), reply(GOOD_EXPLANATION)])
 
     class EmptyTokenStore:
         def get(self):
@@ -43,7 +42,14 @@ def main(data_dir: Path, dist: Path, port: int) -> None:
 
     reader = FplAccountReader(EmptyTokenStore())
     uvicorn.run(
-        create_app(data_dir, frontend_dist=dist, account_reader=reader),
+        create_app(
+            data_dir,
+            frontend_dist=dist,
+            account_reader=reader,
+            fetch_snapshot=lambda: snapshot(players),
+            router_factory=fake_router,
+            review_swipes=False,
+        ),
         host="127.0.0.1",
         port=port,
     )

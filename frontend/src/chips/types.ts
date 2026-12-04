@@ -28,6 +28,21 @@ export interface ChipReport {
   advice: ChipAdvice[];
   recommended: ChipAdvice | null;
   warnings: string[];
+  schedule?: ChipScheduleEntry[];
+  verdict?: { action: "play now" | "hold" | "use it or lose it"; reason: string } | null;
+}
+
+export interface ChipScheduleEntry {
+  name: string;
+  label: string;
+  gameweek: number;
+  value: number | null;
+  reason: string;
+  provisional: boolean;
+  use_it_or_lose_it: boolean;
+  window_start: number;
+  window_stop: number;
+  moved_for_clash?: boolean;
 }
 
 export const noChips: ChipReport = { slots: [], advice: [], recommended: null, warnings: [] };

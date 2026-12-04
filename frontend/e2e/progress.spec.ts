@@ -26,6 +26,7 @@ test("Run progress is stage-based, accessible and responsive", async ({ page }) 
   await page.goto("/run");
   await page.getByRole("button", { name: "Run now" }).click();
   await expect(page.getByRole("progressbar", { name: "Progress" })).toBeVisible();
+  await expect(page.locator(".job-progress-heading strong")).toHaveText("Projecting points");
   await expect(page.getByText("Working out expected points across your horizon.")).toBeVisible();
 
   for (const theme of ["light", "dark"] as const) {

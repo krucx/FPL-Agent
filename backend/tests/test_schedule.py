@@ -217,3 +217,150 @@ def test_configured_main_run_lead_uses_fpl_deadline(tmp_path, make_client):
     scheduler.tick()
 
     assert runs == ["run"]
+
+
+def test_scheduler_retries_a_failed_main_start_on_the_next_tick(tmp_path, make_client):
+    scheduled_snapshot = build_snapshot(make_client())
+    deadline = scheduled_snapshot.rules.next_deadline
+    assert deadline is not None
+    clock = Clock(deadline - timedelta(hours=23))
+    starts = 0
+    notices: list[dict] = []
+
+    def start_run():
+        nonlocal starts
+        starts += 1
+        if starts == 1:
+            raise RuntimeError("temporary")
+        return "run-2"
+
+    scheduler = Scheduler(
+        tmp_path,
+        fetch_snapshot=lambda: scheduled_snapshot,
+        start_run=start_run,
+        latest_run=lambda: None,
+        approved=lambda _gw, _plan: False,
+        notify=notices.append,
+        now=clock,
+    )
+
+    scheduler.tick()
+    scheduler.tick()
+
+    import json
+
+    state = json.loads((tmp_path / "schedule.json").read_text())["14"]
+    assert starts == 2
+    assert state["main_run_id"] == "run-2"
+    assert [notice["kind"] for notice in notices] == ["failure"]
+
+
+def test_scheduler_retries_snapshot_fetch_then_notifies_if_all_attempts_fail(tmp_path):
+    clock = Clock(datetime(2026, 12, 4, 12, 0))
+    attempts = 0
+    sleeps: list[float] = []
+    notices: list[dict] = []
+
+    def fetch_snapshot():
+        nonlocal attempts
+        attempts += 1
+        raise RuntimeError("temporary")
+
+    scheduler = Scheduler(
+        tmp_path,
+        fetch_snapshot=fetch_snapshot,
+        start_run=lambda: "unused",
+        latest_run=lambda: None,
+        approved=lambda _gw, _plan: False,
+        notify=notices.append,
+        now=clock,
+        sleep=sleeps.append,
+    )
+
+    scheduler.tick()
+
+    assert attempts == 3
+    assert sleeps == [10, 10]
+    assert [notice["kind"] for notice in notices] == ["failure"]
+    assert notices[0]["manual_fallback"]["url"] == "https://fantasy.premierleague.com/transfers"
+
+
+def test_snapshot_retry_recovers_without_a_failure_notification(tmp_path, make_client, now):
+    scheduled_snapshot = build_snapshot(make_client())
+    attempts = 0
+    sleeps: list[float] = []
+    notices: list[dict] = []
+
+    def fetch_snapshot():
+        nonlocal attempts
+        attempts += 1
+        if attempts < 3:
+            raise RuntimeError("temporary")
+        return scheduled_snapshot
+
+    scheduler = Scheduler(
+        tmp_path,
+        fetch_snapshot=fetch_snapshot,
+        start_run=lambda: "run-1",
+        latest_run=lambda: None,
+        approved=lambda _gw, _plan: False,
+        notify=notices.append,
+        now=lambda: now,
+        sleep=sleeps.append,
+    )
+
+    scheduler.tick()
+
+    assert attempts == 3
+    assert sleeps == [10, 10]
+    assert notices == []
+
+
+def test_main_run_fetch_failure_notifies_even_without_a_gameweek(tmp_path, make_client):
+    scheduled_snapshot = build_snapshot(make_client())
+    deadline = scheduled_snapshot.rules.next_deadline
+    assert deadline is not None
+    clock = Clock(deadline - timedelta(hours=23))
+    notices: list[dict] = []
+    scheduler = Scheduler(
+        tmp_path,
+        fetch_snapshot=lambda: scheduled_snapshot,
+        start_run=lambda: "run-failed",
+        latest_run=lambda: {
+            "run_id": "run-failed",
+            "status": "failed",
+            "gameweek": None,
+            "failure": {"message": "Could not get current FPL data"},
+        },
+        approved=lambda _gw, _plan: False,
+        notify=notices.append,
+        now=clock,
+    )
+
+    scheduler.tick()
+
+    assert [notice["kind"] for notice in notices] == ["failure"]
+    assert "Could not get current FPL data" in notices[0]["body"]
+
+
+def test_wake_after_a_previous_deadline_reports_the_missed_gameweek(tmp_path, make_client, now):
+    scheduled_snapshot = build_snapshot(make_client())
+    (tmp_path / "schedule.json").write_text(
+        '{"last_seen_gameweek":13,"13":{"deadline":"2026-12-04T11:00:00+00:00",'
+        '"main_started":false,"plan_notified":false}}'
+    )
+    notices: list[dict] = []
+    scheduler = Scheduler(
+        tmp_path,
+        fetch_snapshot=lambda: scheduled_snapshot,
+        start_run=lambda: "run-current",
+        latest_run=lambda: None,
+        approved=lambda _gw, _plan: False,
+        notify=notices.append,
+        now=lambda: now,
+    )
+
+    scheduler.tick()
+
+    assert any("Gameweek 13" in notice["title"] for notice in notices)
+    assert any("No FPL changes were made" in notice["body"] for notice in notices)

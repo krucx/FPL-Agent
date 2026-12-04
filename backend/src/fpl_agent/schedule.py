@@ -7,6 +7,7 @@ approval lookup, and notification sink are supplied at the boundary so tests can
 from __future__ import annotations
 
 import json
+import time
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -80,6 +81,9 @@ class Scheduler:
         | None = None,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
         continue_overdue_swipes: Callable[[datetime], None] | None = None,
+        sleep: Callable[[float], None] = time.sleep,
+        fetch_attempts: int = 3,
+        retry_delay_s: float = 10.0,
     ) -> None:
         self._path = Path(data_dir) / "schedule.json"
         config_path = Path(data_dir) / "scheduler.json"
@@ -91,6 +95,10 @@ class Scheduler:
             or not 1 <= lead_hours <= 168
         ):
             raise ValueError("scheduler.json main_lead_hours must be between 1 and 168")
+        if fetch_attempts < 1 or retry_delay_s < 0:
+            raise ValueError(
+                "scheduler fetch attempts must be positive and retry delay non-negative"
+            )
         self._main_lead = timedelta(hours=lead_hours)
         self._fetch_snapshot = fetch_snapshot
         self._start_run = start_run
@@ -102,6 +110,9 @@ class Scheduler:
         self._recheck = recheck or plan_stale_reasons
         self._now = now
         self._continue_swipes = continue_overdue_swipes or (lambda _now: None)
+        self._sleep = sleep
+        self._fetch_attempts = fetch_attempts
+        self._retry_delay = retry_delay_s
 
     def tick(self) -> None:
         """Process due milestones; calling after sleep catches up any still-actionable work."""
@@ -116,14 +127,23 @@ class Scheduler:
                 urgent=True,
             )
         state = self._load()
-        try:
-            snap = self._fetch_snapshot()
-        except Exception as e:
+        last_error: Exception | None = None
+        snap: Snapshot | None = None
+        for attempt in range(self._fetch_attempts):
+            if attempt:
+                self._sleep(self._retry_delay)
+            try:
+                snap = self._fetch_snapshot()
+                break
+            except Exception as e:
+                last_error = e
+        if snap is None:
             if not state.get("fetch_failure"):
                 self._send(
                     "failure",
                     "Could not check the next FPL Deadline",
-                    f"FPL data fetch failed ({type(e).__name__}).",
+                    f"FPL data fetch failed after {self._fetch_attempts} tries "
+                    f"({type(last_error).__name__}).",
                     urgent=True,
                 )
             state["fetch_failure"] = True
@@ -143,20 +163,27 @@ class Scheduler:
             self._save(state)
             return
         state.pop("deadline_failure", None)
+        self._report_previous_deadlines(state, snap, now)
         key = str(snap.gameweek)
         gw = state.setdefault(key, {})
+        gw["deadline"] = deadline.isoformat()
+        state["last_seen_gameweek"] = max(
+            state.get("last_seen_gameweek", snap.gameweek), snap.gameweek
+        )
         if now < deadline and now >= deadline - self._main_lead and not gw.get("main_started"):
-            gw["main_started"] = True
-            self._save(state)
             try:
                 gw["main_run_id"] = self._start_run()
+                gw["main_started"] = True
+                gw.pop("main_start_failure_notified", None)
             except Exception as e:
-                self._send(
-                    "failure",
-                    "The scheduled Plan could not start",
-                    f"The Run could not start ({type(e).__name__}).",
-                    urgent=True,
-                )
+                if not gw.get("main_start_failure_notified"):
+                    self._send(
+                        "failure",
+                        "The scheduled Plan could not start",
+                        f"The Run could not start ({type(e).__name__}).",
+                        urgent=True,
+                    )
+                    gw["main_start_failure_notified"] = True
         if gw.get("main_started") and not gw.get("plan_notified"):
             gw.setdefault("elements", _element_signatures(snap))
         self._notify_completed_plan(snap.gameweek, gw)
@@ -167,22 +194,27 @@ class Scheduler:
             and gw.get("plan_notified")
             and not gw.get("rechecked")
         ):
-            gw["rechecked"] = True
             reasons = self._recheck(
                 gw.get("plan", {}), gw.get("elements", {}), _element_signatures(snap)
             )
             if reasons:
-                gw["recheck_started"] = True
-                gw["recheck_reasons"] = reasons
                 try:
                     gw["recheck_run_id"] = self._start_recheck(gw.get("rules", {}))
+                    gw["rechecked"] = True
+                    gw["recheck_started"] = True
+                    gw["recheck_reasons"] = reasons
+                    gw.pop("recheck_start_failure_notified", None)
                 except Exception as e:
-                    self._send(
-                        "failure",
-                        "The scheduled Plan re-check could not start",
-                        f"The Run could not start ({type(e).__name__}).",
-                        urgent=True,
-                    )
+                    if not gw.get("recheck_start_failure_notified"):
+                        self._send(
+                            "failure",
+                            "The scheduled Plan re-check could not start",
+                            f"The Run could not start ({type(e).__name__}).",
+                            urgent=True,
+                        )
+                        gw["recheck_start_failure_notified"] = True
+            else:
+                gw["rechecked"] = True
         if (
             now < deadline
             and now >= deadline - timedelta(hours=2)
@@ -200,11 +232,17 @@ class Scheduler:
             gw["reminded"] = True
         if now >= deadline and not gw.get("deadline_reported"):
             gw["deadline_reported"] = True
-            if not gw.get("plan_notified"):
+            self._save(state)
+            if not self._approved(snap.gameweek, gw.get("plan")):
+                title = (
+                    f"Gameweek {snap.gameweek} Plan missed its Deadline"
+                    if not gw.get("plan_notified")
+                    else f"Gameweek {snap.gameweek} was not approved before its Deadline"
+                )
                 self._send(
                     "failure",
-                    f"Gameweek {snap.gameweek} Plan missed its Deadline",
-                    "No completed Plan was ready by the Deadline. No FPL changes were made.",
+                    title,
+                    "The Deadline passed without an Approval. No FPL changes were made.",
                     urgent=True,
                 )
         self._save(state)
@@ -213,23 +251,15 @@ class Scheduler:
         if not gw.get("main_started"):
             return
         run = self._latest_run()
-        if (
-            run is None
-            or run.get("gameweek") != gameweek
-            or run.get("status") not in {"done", "failed"}
-        ):
+        if run is None or run.get("status") not in {"done", "failed"}:
             return
         if gw.get("recheck_started") and not gw.get("recheck_completed"):
-            if run.get("run_id") != gw.get("recheck_run_id") or run["status"] == "running":
+            if run.get("run_id") != gw.get("recheck_run_id"):
                 return
             if run["status"] == "failed":
-                failure = run.get("failure") or {}
-                self._send(
-                    "failure",
-                    f"Gameweek {gameweek} Plan re-check failed",
-                    failure.get("message", "See review page."),
-                    urgent=True,
-                )
+                self._notify_run_failure(run, f"Gameweek {gameweek} Plan re-check failed")
+            elif run.get("gameweek") != gameweek:
+                return
             elif run.get("plan") != gw.get("plan"):
                 self._send(
                     "plan-changed",
@@ -247,37 +277,10 @@ class Scheduler:
             return
         if gw.get("plan_notified"):
             return
-        if gw.get("recheck_started") and not gw.get("recheck_completed"):
-            if run.get("run_id") != gw.get("recheck_run_id") or run["status"] == "running":
-                return
-            if run["status"] == "failed":
-                failure = run.get("failure") or {}
-                self._send(
-                    "failure",
-                    f"Gameweek {gameweek} Plan re-check failed",
-                    failure.get("message", "See review page."),
-                    urgent=True,
-                )
-            elif run.get("plan") != gw.get("plan"):
-                self._send(
-                    "plan-changed",
-                    f"Gameweek {gameweek} Plan changed",
-                    "The updated Plan needs your approval. Open the review page to see the diff.",
-                    urgent=True,
-                )
-                gw["plan"] = run.get("plan")
-            gw["recheck_completed"] = True
-            return
-        if gw.get("plan_notified"):
-            return
         if run["status"] == "failed":
-            failure = run.get("failure") or {}
-            self._send(
-                "failure",
-                f"Gameweek {gameweek} Plan failed",
-                failure.get("message", "See review page."),
-                urgent=True,
-            )
+            self._notify_run_failure(run, f"Gameweek {gameweek} Plan failed")
+        elif run.get("gameweek") != gameweek:
+            return
         else:
             self._send(
                 "plan-ready",
@@ -289,6 +292,43 @@ class Scheduler:
             # The first fresh Snapshot observed after the Run completes anchors the −3h check.
             # Workflow-created Snapshots are retained independently for audit.
         gw["plan_notified"] = True
+
+    def _report_previous_deadlines(
+        self, state: dict[str, Any], snap: Snapshot, now: datetime
+    ) -> None:
+        last_seen = state.get("last_seen_gameweek")
+        if not isinstance(last_seen, int) or last_seen >= snap.gameweek:
+            return
+        events = {event["id"]: event for event in snap.bootstrap.get("events", [])}
+        for gameweek in range(last_seen, snap.gameweek):
+            gw = state.setdefault(str(gameweek), {})
+            event = events.get(gameweek, {})
+            raw_deadline = gw.get("deadline") or event.get("deadline_time")
+            if not raw_deadline or gw.get("deadline_reported"):
+                continue
+            deadline = datetime.fromisoformat(str(raw_deadline).replace("Z", "+00:00"))
+            gw["deadline"] = deadline.isoformat()
+            if deadline > now:
+                continue
+            gw["deadline_reported"] = True
+            self._save(state)
+            if not self._approved(gameweek, gw.get("plan")):
+                title = (
+                    f"Gameweek {gameweek} Plan missed its Deadline"
+                    if not gw.get("plan_notified")
+                    else f"Gameweek {gameweek} was not approved before its Deadline"
+                )
+                self._send(
+                    "failure",
+                    title,
+                    "The Deadline passed while the Mac was unavailable. No FPL changes were made.",
+                    urgent=True,
+                )
+        state["last_seen_gameweek"] = snap.gameweek
+
+    def _notify_run_failure(self, run: Mapping[str, Any], title: str) -> None:
+        failure = run.get("failure") or {}
+        self._send("failure", title, failure.get("message", "See review page."), urgent=True)
 
     def _send(self, kind: str, title: str, body: str, *, urgent: bool = False) -> None:
         self._notify(

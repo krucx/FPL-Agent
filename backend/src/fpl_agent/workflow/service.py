@@ -21,6 +21,7 @@ from fpl_agent.llm.config import config_from_dict
 from fpl_agent.llm.router import Router
 from fpl_agent.plan import PlanRules, Team
 from fpl_agent.plan.cli import load_team
+from fpl_agent.retro import RETRO_NODE
 from fpl_agent.snapshot import Snapshot, SnapshotStore
 from fpl_agent.workflow.explain import NODE as EXPLAIN_NODE
 from fpl_agent.workflow.graph import (
@@ -36,7 +37,11 @@ from fpl_agent.workflow.store import AgentStore, Run
 
 DEFAULT_CHAIN = [{"provider": "claude"}, {"provider": "codex"}]
 DEFAULT_LLM_CONFIG: dict[str, Any] = {
-    "nodes": {INTERPRET_NODE: DEFAULT_CHAIN, EXPLAIN_NODE: DEFAULT_CHAIN},
+    "nodes": {
+        INTERPRET_NODE: DEFAULT_CHAIN,
+        EXPLAIN_NODE: DEFAULT_CHAIN,
+        RETRO_NODE: DEFAULT_CHAIN,
+    },
     "call_cap": 12,
     "retry_cap": 3,
 }
@@ -53,6 +58,7 @@ class InvalidPreferences(ValueError):
 def default_router_factory(data_dir: Path, *, tracer: Tracer | None = None) -> Callable[[], Router]:
     path = data_dir / "llm.json"
     raw = json.loads(path.read_text()) if path.exists() else DEFAULT_LLM_CONFIG
+    raw.setdefault("nodes", {}).setdefault(RETRO_NODE, DEFAULT_CHAIN)
     config = config_from_dict(raw)
     backends: dict[str, Backend] = {"claude": ClaudeCodeBackend(), "codex": CodexBackend()}
     return lambda: Router(backends, config, tracer=tracer)
@@ -85,13 +91,13 @@ class WorkflowService:
         self._tracer = tracer or trace.get_tracer("fpl_agent.workflow")
         self.store = AgentStore(self.data_dir / "agent.db")
         self.snapshots = SnapshotStore(self.data_dir)
+        self.router_factory = router_factory or default_router_factory(self.data_dir)
         self.workflow = RecommendationWorkflow(
             store=self.store,
             snapshots=self.snapshots,
             fetch_snapshot=fetch_snapshot or live_snapshot(tracer=self._tracer),
             fetch_team=fetch_team or team_file(self.data_dir / "team.json"),
-            router_factory=router_factory
-            or default_router_factory(self.data_dir, tracer=self._tracer),
+            router_factory=router_factory or default_router_factory(self.data_dir, tracer=self._tracer),
             tracer=self._tracer,
         )
         self._background = background

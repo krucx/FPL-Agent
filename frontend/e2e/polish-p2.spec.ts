@@ -100,11 +100,8 @@ test("compact team cards fit all formations at phone and desktop widths in both 
       }
     }
   }
-  const longNameSummary = current.locator('[data-testid="player-202"] summary');
-  await longNameSummary.focus();
-  await page.keyboard.press("Enter");
-  await expect(current.locator('[data-testid="player-202"] details')).toHaveAttribute("open", "");
-  await expect(current.locator('[data-testid="player-202"] .card-extra')).toContainText("£6.0m");
-  await expect(current.locator('[data-testid="player-202"] .card-extra')).toContainText("Long Defender Name");
+  await expect(current.locator('[data-testid="player-202"] .card-details')).toHaveAttribute("title", /£6\.0m/);
+  await expect(current.locator('[data-testid="player-202"] .card-details')).toHaveAttribute("title", /Long Defender Name/);
+  await expect(current.locator('[data-testid="player-202"] .card-extra')).toHaveCount(0);
   await expect(current.locator('[data-testid="player-202"] .card-key-info')).toHaveText("4.2 pts");
 });

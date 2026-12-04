@@ -41,10 +41,11 @@ test("labels incoming starters and players promoted from the bench", () => {
   const promotedPlan = {
     ...review.plan,
     xi: [...review.plan.xi.filter((player) => player.id !== 2), review.current_team.bench[1]],
+    bench: review.plan.bench.filter((player) => player.id !== review.current_team.bench[1]?.id),
   };
   expect(getTeamChanges(review.current_team, promotedPlan).get(6)).toContain("From bench");
   render(<TeamComparison current={review.current_team} proposed={promotedPlan} players={[]} />);
-  expect(within(screen.getByRole("region", { name: "Proposed team" })).getByText("From bench")).toBeTruthy();
+  expect(within(screen.getByRole("region", { name: "Proposed team" })).getByTestId("player-6").querySelector(".change-label")?.textContent).toBe("From bench");
 });
 
 test("shows current and proposed benches beneath each pitch", () => {

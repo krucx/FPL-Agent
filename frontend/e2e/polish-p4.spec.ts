@@ -46,10 +46,11 @@ const screenshotReview = {
     captain: currentXI[10]!, vice_captain: incoming,
     bank_after: 0, hit_cost: 0, hits: 0,
     projected_points: 61.3, keep_points: 57.8, net_gain: 3.5, warnings: [],
+    lineup_limits: { size: 11, positions: { 1: { minimum: 1, maximum: 1 }, 2: { minimum: 3, maximum: 5 }, 3: { minimum: 2, maximum: 5 }, 4: { minimum: 1, maximum: 3 } } },
   },
 };
 
-test("team comparison updates after a swap, works by keyboard, and has accessible desktop and phone views", async ({ page }) => {
+test("team comparison updates after a card drag and has accessible desktop and phone views", async ({ page }) => {
   await page.route("**/api/review", (route) => route.fulfill({ json: screenshotReview }));
   await page.route("**/api/players", (route) => route.fulfill({ json: searchIndex }));
   await page.route("**/api/plans/plan1/edit", async (route) => {
@@ -64,6 +65,7 @@ test("team comparison updates after a swap, works by keyboard, and has accessibl
     };
     await route.fulfill({ json: plan });
   });
+  await page.setViewportSize({ width: 1280, height: 1500 });
   await page.goto("/");
   const retry = page.getByRole("button", { name: "Retry" });
   if (await retry.isVisible().catch(() => false)) {
@@ -80,8 +82,7 @@ test("team comparison updates after a swap, works by keyboard, and has accessibl
   await expect(proposed).toBeVisible();
   const playerOut = "Rice";
   const proposedBeforeSwap = await proposed.locator(".card strong").allTextContents();
-  await page.getByRole("button", { name: "Actions for Rice" }).click();
-  await page.getByRole("menuitem", { name: "Swap with Gordon" }).click();
+  await proposed.locator('[data-testid="player-107"]').dragTo(proposed.locator('[data-testid="player-113"]'));
   await expect.poll(() => proposed.locator(".card strong").allTextContents()).not.toEqual(proposedBeforeSwap);
   await expect(proposed.locator(".pitch").getByText(playerOut, { exact: true })).toHaveCount(0);
   await expect(proposed.getByText("Gordon", { exact: true })).toBeVisible();
@@ -132,39 +133,59 @@ test("keeps each position in one row and captures a positive one-transfer compar
   }
 });
 
-test("captures the card action menu in both themes and responsive widths", async ({ page }) => {
+test("captures the drag hints, slot and pitch in both themes at desktop and phone widths", async ({ page }) => {
   mkdirSync("../docs/screenshots/ui/polish-q3", { recursive: true });
   await page.route("**/api/review", (route) => route.fulfill({ json: screenshotReview }));
   await page.route("**/api/players", (route) => route.fulfill({ json: searchIndex }));
   await page.goto("/");
   for (const theme of ["light", "dark"] as const) {
-    for (const width of [1280, 768, 390] as const) {
+    for (const width of [1280, 390] as const) {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
       await page.getByRole("combobox", { name: "Theme" }).selectOption(theme);
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-      await page.getByRole("button", { name: "Actions for Palmer" }).click();
-      await expect(page.getByRole("menu", { name: "Palmer actions" })).toBeVisible();
       const proposed = page.getByRole("region", { name: "Proposed team" });
-      const proposedCards = proposed.locator(".card:has(.card-menu-trigger)");
-      for (let index = 0; index < await proposedCards.count(); index += 1) {
-        const card = proposedCards.nth(index);
-        const button = await card.locator(".card-menu-trigger").boundingBox();
-        expect(button).not.toBeNull();
-        for (const content of [card.locator(".player-avatar"), card.locator(".player-title strong"), card.locator(".card-labels")]) {
-          if (await content.count()) {
-            const box = await content.first().boundingBox();
-            if (box) expect(button!.x + button!.width <= box.x || box.x + box.width <= button!.x || button!.y + button!.height <= box.y || box.y + box.height <= button!.y).toBe(true);
-          }
-        }
+      const current = page.getByRole("region", { name: "Current team" });
+      const currentSide = current.locator("xpath=..");
+      const proposedSide = proposed.locator("xpath=..");
+      const currentSideBox = await currentSide.boundingBox();
+      const proposedSideBox = await proposedSide.boundingBox();
+      expect(Math.abs(currentSideBox!.y - proposedSideBox!.y)).toBeLessThan(1);
+      expect(currentSideBox!.x).toBeLessThan(proposedSideBox!.x);
+      const currentRows = current.locator(".pitch-row");
+      const proposedRows = proposed.locator(".pitch-row");
+      for (let row = 0; row < await currentRows.count(); row += 1) {
+        const currentBox = await currentRows.nth(row).boundingBox();
+        const proposedBox = await proposedRows.nth(row).boundingBox();
+        expect(Math.abs(currentBox!.y - proposedBox!.y)).toBeLessThan(1);
       }
+      const currentBench = await current.locator(".bench").boundingBox();
+      const proposedBench = await proposed.locator(".bench").boundingBox();
+      expect(Math.abs(currentBench!.y - proposedBench!.y)).toBeLessThan(1);
+      await expect(page.getByRole("heading", { name: "Current" })).toHaveAttribute("title", /Drag players to swap/);
+      await expect(page.getByRole("heading", { name: "Proposed", exact: true })).toHaveAttribute("title", /Drag players to swap/);
+      await expect(page.locator("#pitch-edit-guidance")).toHaveClass(/sr-only/);
       await expect(proposed.getByRole("button", { name: "Add player to bench" })).toBeVisible();
+      if (width === 390) await expect(proposed.locator(".add-player-plus")).toBeVisible();
       if (width === 390) {
         const sizes = await page.evaluate(() => ({ client: document.documentElement.clientWidth, scroll: Math.max(document.body.scrollWidth, document.documentElement.scrollWidth) }));
         expect(sizes.scroll).toBeLessThanOrEqual(sizes.client);
       }
       await expectNoSeriousA11yIssues(page);
-      await page.screenshot({ path: `../docs/screenshots/ui/polish-q3/card-menu-${theme}-${width}.png`, fullPage: true });
-      await page.getByRole("button", { name: "Actions for Palmer" }).click();
+      await page.screenshot({ path: `../docs/screenshots/ui/polish-q3/pitch-edit-${theme}-${width}.png`, fullPage: true });
+      if (width === 1280) {
+        await page.evaluate(() => {
+          const source = document.querySelector<HTMLElement>('[data-testid="player-115"]')!;
+          const target = document.querySelector<HTMLElement>('[data-testid="player-113"]')!;
+          const dataTransfer = new DataTransfer();
+          source.dispatchEvent(new DragEvent("dragstart", { bubbles: true, dataTransfer }));
+          target.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer }));
+        });
+        await expect(proposed.locator('[data-testid="player-113"]')).toHaveClass(/legal-drop/);
+        await expect(proposed.locator('[data-testid="player-111"]')).toHaveClass(/illegal-drop/);
+        await page.screenshot({ path: `../docs/screenshots/ui/polish-q3/pitch-edit-mid-drag-${theme}-${width}.png`, fullPage: true });
+        await proposed.locator('[data-testid="player-113"]').focus();
+        await page.keyboard.press("Escape");
+      }
     }
   }
 });
@@ -174,10 +195,9 @@ test("replacement search sends one exact manual transfer", async ({ page }) => {
   await page.route("**/api/players", (route) => route.fulfill({ json: searchIndex }));
   let editBody: unknown;
   await page.route("**/api/plans/plan1/edit", async (route) => { editBody = route.request().postDataJSON(); await route.fulfill({ json: { ...screenshotReview.plan, edited_by_owner: true } }); });
+  await page.setViewportSize({ width: 1280, height: 1500 });
   await page.goto("/");
-  await page.getByRole("button", { name: "Actions for Palmer" }).click();
-  await page.getByRole("menuitem", { name: "Swap with bench" }).click();
-  await page.getByRole("button", { name: "Add player to bench" }).click();
+  await page.getByRole("region", { name: "Proposed team" }).locator('[data-testid="player-115"]').dragTo(page.getByRole("region", { name: "Proposed team" }).getByRole("button", { name: "Add player to bench" }));
   const search = page.getByRole("combobox", { name: "Replace Palmer with" });
   await search.fill("Expensive MID");
   const expensive = page.getByRole("option", { name: /Expensive MID/ });
@@ -193,10 +213,9 @@ test("restoring the original player is sent as an exact edit that cancels the tr
   await page.route("**/api/players", (route) => route.fulfill({ json: searchIndex }));
   let editBody: unknown;
   await page.route("**/api/plans/plan1/edit", async (route) => { editBody = route.request().postDataJSON(); await route.fulfill({ json: { ...screenshotReview.plan, transfers: [], edited_by_owner: true } }); });
+  await page.setViewportSize({ width: 1280, height: 1500 });
   await page.goto("/");
-  await page.getByRole("button", { name: "Actions for Palmer" }).click();
-  await page.getByRole("menuitem", { name: "Swap with bench" }).click();
-  await page.getByRole("button", { name: "Add player to bench" }).click();
+  await page.getByRole("region", { name: "Proposed team" }).locator('[data-testid="player-115"]').dragTo(page.getByRole("region", { name: "Proposed team" }).getByRole("button", { name: "Add player to bench" }));
   const search = page.getByRole("combobox", { name: "Replace Palmer with" });
   await search.fill("Saka");
   await page.getByRole("option", { name: /Saka/ }).click();
@@ -208,27 +227,92 @@ test("a bench player can use the Add player slot", async ({ page }) => {
   await page.route("**/api/players", (route) => route.fulfill({ json: searchIndex }));
   let editBody: unknown;
   await page.route("**/api/plans/plan1/edit", async (route) => { editBody = route.request().postDataJSON(); await route.fulfill({ json: { ...screenshotReview.plan, edited_by_owner: true } }); });
+  await page.setViewportSize({ width: 1280, height: 1500 });
   await page.goto("/");
-  await page.getByRole("button", { name: "Actions for Gordon" }).click();
-  await page.getByRole("menuitem", { name: "Swap with bench" }).click();
-  await page.getByRole("button", { name: "Add player to bench" }).click();
+  await page.getByRole("region", { name: "Proposed team" }).locator('[data-testid="player-113"]').dragTo(page.getByRole("region", { name: "Proposed team" }).getByRole("button", { name: "Add player to bench" }));
   const search = page.getByRole("combobox", { name: "Replace Gordon with" });
   await search.fill("Bowen");
   await page.getByRole("option", { name: /Bowen/ }).click();
   await expect.poll(() => editBody).toEqual({ transfer: { out: 113, in: 116 } });
 });
 
-test("opens card actions from right-click and Shift+F10 and closes with Escape", async ({ page }) => {
+test("captain and vice badges drag to XI players but cannot select the other role holder", async ({ page }) => {
   await page.route("**/api/review", (route) => route.fulfill({ json: screenshotReview }));
   await page.goto("/");
-  const card = page.getByRole("region", { name: "Proposed team" }).locator('[data-testid="player-115"]');
-  await card.click({ button: "right" });
-  await expect(page.getByRole("menu", { name: "Palmer actions" })).toBeVisible();
+  const proposed = page.getByRole("region", { name: "Proposed team" });
+  let editBody: unknown;
+  await page.route("**/api/plans/plan1/edit", async (route) => { editBody = route.request().postDataJSON(); await route.fulfill({ json: { ...screenshotReview.plan, edited_by_owner: true } }); });
+  await proposed.getByRole("button", { name: "Pick up captain badge" }).dragTo(proposed.locator('[data-testid="player-108"]'));
+  await expect.poll(() => editBody).toEqual({ captain: 108 });
+  editBody = undefined;
+  await proposed.getByRole("button", { name: "Pick up vice-captain badge" }).dragTo(proposed.locator('[data-testid="player-107"]'));
+  await expect.poll(() => editBody).toEqual({ vice_captain: 107 });
+  editBody = undefined;
+  await proposed.getByRole("button", { name: "Pick up captain badge" }).dragTo(proposed.locator('[data-testid="player-115"]'));
+  await expect(editBody).toBeUndefined();
+});
+
+test("keyboard pickup and drop announces targets and Escape cancels", async ({ page }) => {
+  await page.route("**/api/review", (route) => route.fulfill({ json: screenshotReview }));
+  let editBody: unknown;
+  await page.route("**/api/plans/plan1/edit", async (route) => { editBody = route.request().postDataJSON(); await route.fulfill({ json: { ...screenshotReview.plan, edited_by_owner: true } }); });
+  await page.goto("/");
+  const proposed = page.getByRole("region", { name: "Proposed team" });
+  const rice = proposed.locator('[data-testid="player-107"]');
+  await rice.focus();
+  await page.keyboard.press("Space");
+  await expect(proposed.locator('[aria-live="polite"]')).toContainText("Rice picked up");
+  for (let index = 0; index < 6; index += 1) await page.keyboard.press("ArrowDown");
+  await expect(proposed.locator('[data-testid="player-113"]')).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect.poll(() => editBody).toEqual({ lineup: { out: 107, in: 113 } });
+  await expect(page.getByRole("button", { name: "Undo" })).toBeVisible();
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect.poll(() => editBody).toEqual({ undo: true });
+  await proposed.getByRole("button", { name: "Pick up captain badge" }).click();
+  await proposed.locator('[data-testid="player-108"]').click();
+  await expect.poll(() => editBody).toEqual({ captain: 108 });
+  await page.getByRole("button", { name: "Reset to the agent's Plan" }).click();
+  await expect.poll(() => editBody).toEqual({ reset: true });
+  await rice.focus();
+  await page.keyboard.press("Space");
   await page.keyboard.press("Escape");
-  await expect(page.getByRole("menu", { name: "Palmer actions" })).toHaveCount(0);
-  await card.focus();
-  await page.keyboard.press("Shift+F10");
-  await expect(page.getByRole("menu", { name: "Palmer actions" })).toBeVisible();
-  await page.keyboard.press("Escape");
-  await expect(page.getByRole("menu", { name: "Palmer actions" })).toHaveCount(0);
+  await expect(proposed.locator('[data-testid="player-107"]')).not.toHaveClass(/drag-source/);
+});
+
+test("touch pickup then touch target uses the same manual edit action", async ({ page }) => {
+  const browser = page.context().browser();
+  const touchContext = await browser!.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  const touchPage = await touchContext.newPage();
+  await touchPage.route("**/api/review", (route) => route.fulfill({ json: screenshotReview }));
+  let editBody: unknown;
+  await touchPage.route("**/api/plans/plan1/edit", async (route) => { editBody = route.request().postDataJSON(); await route.fulfill({ json: { ...screenshotReview.plan, edited_by_owner: true } }); });
+  await touchPage.goto("http://127.0.0.1:8765/");
+  const proposed = touchPage.getByRole("region", { name: "Proposed team" });
+  await proposed.locator('[data-testid="player-107"]').tap();
+  await proposed.locator('[data-testid="player-113"]').tap();
+  await expect.poll(() => editBody).toEqual({ lineup: { out: 107, in: 113 } });
+  await touchContext.close();
+});
+
+test("bench-to-bench drag reorders with the exact bench edit", async ({ page }) => {
+  await page.route("**/api/review", (route) => route.fulfill({ json: screenshotReview }));
+  let editBody: unknown;
+  await page.route("**/api/plans/plan1/edit", async (route) => { editBody = route.request().postDataJSON(); await route.fulfill({ json: { ...screenshotReview.plan, edited_by_owner: true } }); });
+  await page.setViewportSize({ width: 1280, height: 1500 });
+  await page.goto("/");
+  const proposed = page.getByRole("region", { name: "Proposed team" });
+  await proposed.locator('[data-testid="player-114"]').dragTo(proposed.locator('[data-testid="player-112"]'));
+  await expect.poll(() => editBody).toEqual({ bench: [111, 114, 113, 112] });
+});
+
+test("illegal lineup drop is highlighted with its reason and makes no edit", async ({ page }) => {
+  await page.route("**/api/review", (route) => route.fulfill({ json: screenshotReview }));
+  let editCalled = false;
+  await page.route("**/api/plans/plan1/edit", async (route) => { editCalled = true; await route.fulfill({ json: screenshotReview.plan }); });
+  await page.goto("/");
+  const proposed = page.getByRole("region", { name: "Proposed team" });
+  await proposed.locator('[data-testid="player-110"]').dragTo(proposed.locator('[data-testid="player-111"]'));
+  await expect(proposed.locator('[aria-live="polite"]')).toContainText("GK players in the XI must be between 1 and 1");
+  expect(editCalled).toBe(false);
 });

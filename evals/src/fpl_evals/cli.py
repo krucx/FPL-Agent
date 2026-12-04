@@ -16,6 +16,7 @@ from fpl_agent.telemetry import setup_tracing
 from fpl_agent.workflow.service import default_router_factory
 from fpl_agent.workflow.store import AgentStore
 
+from fpl_evals.deterministic import evaluate_bundle
 from fpl_evals.history import HistoryReplaySource
 from fpl_evals.runner import DEFAULT_CALL_CAP, run_evaluation
 from fpl_evals.workflow import WorkflowReplayEngine
@@ -30,21 +31,60 @@ def main(
     parser = argparse.ArgumentParser(prog="fpl-eval")
     parser.add_argument("--data-dir", type=Path, default=Path("data"))
     commands = parser.add_subparsers(dest="command", required=True)
+    ci = commands.add_parser("ci", help="run deterministic metrics from a cached JSON bundle")
+    ci.add_argument("--input", type=Path, required=True)
+    ci.add_argument("--output", type=Path, help="write JSON and a sibling .txt summary")
     replay = commands.add_parser("replay", help="evaluate a completed current-season Gameweek")
     replay.add_argument("--gameweek", type=int, required=True)
+    replay.add_argument("--prompt-name", default="explain_plan")
     replay.add_argument("--prompt-version", required=True)
     replay.add_argument("--model", required=True)
     replay.add_argument("--call-cap", type=int, default=DEFAULT_CALL_CAP)
+    replay.add_argument("--judge", action="store_true", help="add the local-only LLM rubric judge")
+    replay.add_argument("--judge-model", help="optional separate model for the local judge")
+    replay.add_argument(
+        "--estimated-cost-per-call",
+        type=float,
+        help="your estimated cost per LLM call in account currency (used for before/after estimate)",
+    )
     replay.add_argument("--data-dir", type=Path, default=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    if args.command == "ci":
+        try:
+            result = evaluate_bundle(json.loads(args.input.read_text()))
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            print(f"error: {error}", file=sys.stderr)
+            return 2
+        print(json.dumps(result, indent=2))
+        metrics = result["metrics"]
+        summary = (
+            f"CI eval: {len(result['gameweeks'])} GWs; source errors: "
+            f"{metrics['source_error_count']}; schema valid: {metrics['schema_valid_rate']:.0%}"
+        )
+        print(summary)
+        if args.output:
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            args.output.write_text(json.dumps(result, indent=2) + "\n")
+            args.output.with_suffix(".txt").write_text(summary + "\n")
+        return 0 if metrics["source_error_count"] == 0 and metrics["schema_valid_rate"] == 1 else 1
     if args.command != "replay":
         parser.error("expected replay")
+    if args.estimated_cost_per_call is not None and args.estimated_cost_per_call < 0:
+        parser.error("--estimated-cost-per-call must be non-negative")
     try:
         team_id = resolve_team_id()
     except (ApplyError, ValueError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
     try:
+        if args.judge:
+            if args.estimated_cost_per_call is None:
+                print("LLM cost estimate before: unavailable (provide --estimated-cost-per-call)")
+            else:
+                print(
+                    "LLM cost estimate before: up to "
+                    f"{args.call_cap * args.estimated_cost_per_call:.4f} account-currency units"
+                )
         provider = setup_tracing()
         tracer = provider.get_tracer("fpl_agent")
         saved_preferences = AgentStore(args.data_dir / "agent.db").load_preferences()
@@ -64,6 +104,9 @@ def main(
             replay=engine,
             router_factory=selected_router_factory,
             call_cap=args.call_cap,
+            prompt_name=args.prompt_name,
+            judge=args.judge,
+            judge_model=args.judge_model,
         )
     except (OSError, RuntimeError, ValueError, KeyError) as error:
         print(f"error: {error}", file=sys.stderr)
@@ -72,6 +115,14 @@ def main(
         if "provider" in locals():
             provider.shutdown()
     print(json.dumps(result.to_dict(), indent=2))
+    if args.judge:
+        if args.estimated_cost_per_call is None:
+            print("LLM cost estimate after: unavailable (provide --estimated-cost-per-call)")
+        else:
+            print(
+                "LLM cost estimate after: "
+                f"{result.llm_calls * args.estimated_cost_per_call:.4f} account-currency units"
+            )
     return 0 if result.passed else 1
 
 
@@ -87,8 +138,9 @@ def resolve_team_id() -> int:
 
 def _router_factory(data_dir: Path, *, tracer):
     configured = default_router_factory(data_dir, tracer=tracer)()
+    configured_judge = configured.config.nodes.get("eval_judge")
 
-    def create(*, model: str, call_cap: int) -> Router:
+    def create(*, model: str, call_cap: int, judge_model: str | None = None) -> Router:
         nodes = {
             name: NodeConfig(
                 tuple(ProviderChoice(choice.provider, model) for choice in node.providers)
@@ -97,7 +149,13 @@ def _router_factory(data_dir: Path, *, tracer):
         }
         explanation = nodes.get("explain_plan")
         if explanation is not None:
-            nodes.setdefault("eval_judge", explanation)
+            judge_chain = configured_judge or explanation
+            nodes["eval_judge"] = NodeConfig(
+                tuple(
+                    ProviderChoice(choice.provider, judge_model or choice.model or model)
+                    for choice in judge_chain.providers
+                )
+            )
         return Router(
             configured.backends,
             RouterConfig(nodes, call_cap, configured.config.retry_cap),

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
+from importlib.resources import files
+from inspect import signature
 from typing import Any, Protocol
 
 from fpl_agent.llm.router import LlmUnavailable, Router
@@ -44,6 +46,7 @@ class ReplayObservation:
 class EvaluationResult:
     gameweek: int
     season_start_year: int
+    prompt_name: str
     prompt_version: str
     model: str
     call_cap: int
@@ -77,6 +80,9 @@ def run_evaluation(
     replay: ReplayEngine,
     router_factory: RouterFactory,
     call_cap: int = DEFAULT_CALL_CAP,
+    prompt_name: str = "recommendation",
+    judge: bool = False,
+    judge_model: str | None = None,
 ) -> EvaluationResult:
     """Replay a past GW with a selected prompt/model while enforcing a per-session cap."""
     if history.source != "fpl-history":
@@ -91,19 +97,28 @@ def run_evaluation(
         raise ValueError("call cap must be positive")
     if call_cap > DEFAULT_CALL_CAP:
         raise ValueError(f"call cap cannot exceed {DEFAULT_CALL_CAP}")
-    router = router_factory(model=model, call_cap=call_cap)
+    factory_args = {"model": model, "call_cap": call_cap}
+    if "judge_model" in signature(router_factory).parameters:
+        factory_args["judge_model"] = judge_model
+    router = router_factory(**factory_args)
     if router.config.call_cap > call_cap:
         raise ValueError("router call cap exceeds the requested eval session cap")
     observation = replay(history, router, prompt_version=prompt_version, dry_run=True)
     judge_score = observation.judge_explanation_score
-    if judge_score is None and observation.explanation and "eval_judge" in router.config.nodes:
+    if (
+        judge
+        and judge_score is None
+        and observation.explanation
+        and "eval_judge" in router.config.nodes
+    ):
         try:
             judged = router.call(
                 "eval_judge",
-                "Rate whether this explanation is clear, relevant, and grounded. "
-                "Return only a number from 0 to 1.\n\nExplanation:\n" + observation.explanation,
+                files("fpl_evals").joinpath("prompts/judge-v1.md").read_text()
+                + "\n\nExplanation:\n"
+                + observation.explanation,
                 prompt_version="judge-v1",
-                system="Score explanation quality only. Do not add or infer FPL facts.",
+                system="Use the versioned rubric. Do not add or infer FPL facts.",
                 schema={"type": "number", "minimum": 0, "maximum": 1},
             )
             judge_score = float(judged.data)
@@ -113,8 +128,11 @@ def run_evaluation(
     calls = len(router.records)
     if calls > call_cap:
         raise RuntimeError("router exceeded the evaluation call cap")
-    if any(record.model != model for record in router.records):
-        raise ValueError("an eval call used a model other than the selected model")
+    if any(
+        record.model != (judge_model if record.node == "eval_judge" and judge_model else model)
+        for record in router.records
+    ):
+        raise ValueError("an eval call used a model other than the selected generator/judge model")
     if any(record.prompt_version not in {prompt_version, "judge-v1"} for record in router.records):
         raise ValueError("an eval call used a prompt version other than the selected version")
     score = score_replay(
@@ -136,6 +154,7 @@ def run_evaluation(
     return EvaluationResult(
         history.gameweek,
         history.season_start_year,
+        prompt_name,
         prompt_version,
         model,
         call_cap,

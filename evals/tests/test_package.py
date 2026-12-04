@@ -71,10 +71,12 @@ def test_eval_replay_uses_router_model_prompt_and_default_cap():
         model="model-b",
         replay=replay,
         router_factory=make_router,
+        judge=True,
     )
 
     assert result.call_cap == 40
     assert result.llm_calls == 2
+    assert result.prompt_name == "recommendation"
     assert result.score.realised_points == 10
     assert result.score.judge_explanation_score == 0.8
 

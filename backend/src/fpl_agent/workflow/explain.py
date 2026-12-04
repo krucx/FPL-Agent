@@ -8,6 +8,7 @@ plain deterministic summary instead.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from typing import Any
 
 from fpl_agent.llm.grounding import check_grounding
@@ -45,10 +46,17 @@ def deterministic_explanation(plan: Plan) -> dict[str, Any]:
 
 
 def explain_plan(
-    plan: Plan, snap: Snapshot, router: Router | None, *, prompt_version: str = PROMPT_VERSION
+    plan: Plan,
+    snap: Snapshot,
+    router: Router | None,
+    *,
+    prompt_version: str = PROMPT_VERSION,
+    on_grounding_check: Callable[[], None] | None = None,
 ) -> tuple[dict[str, Any], str | None]:
     """The explanation, and a notice for the owner when the deterministic summary was used."""
     if router is None:
+        if on_grounding_check:
+            on_grounding_check()
         return deterministic_explanation(plan), _notice("the time budget for LLM calls ran out")
     facts = render(plan)
     allowed = [float(n) for n in re.findall(r"\d+(?:\.\d+)?", facts)]
@@ -59,6 +67,7 @@ def explain_plan(
             prompt_version=prompt_version,
             system=SYSTEM,
             schema=SCHEMA,
+            on_grounding_check=on_grounding_check,
             validator=lambda data: check_grounding(
                 data, snap, allowed_numbers=allowed, allowed_names=TERMS
             ),

@@ -478,6 +478,20 @@ class RecommendationWorkflow:
                 current.progress = progress
                 self.store.save_run(current)
 
+    def _record_grounding_start(self, state: State) -> None:
+        run_id = state.get("run_id")
+        if not run_id:
+            return
+        with self._progress_lock:
+            completed = self._progress_done.setdefault(run_id, set())
+            completed.add("explain")
+            current = self.store.get_run(run_id)
+            if current is not None:
+                current.progress = run_progress(
+                    "grounding check", completed_percent(completed), state="running"
+                )
+                self.store.save_run(current)
+
     def _fetch(self, s: State) -> State:
         last: Exception | None = None
         for attempt in range(self._attempts):
@@ -622,6 +636,7 @@ class RecommendationWorkflow:
             self._snap(s),
             router,
             **({"prompt_version": self._prompt_version} if self._prompt_version else {}),
+            on_grounding_check=lambda: self._record_grounding_start(s),
         )
         latency, rejections = _router_metrics(router, record_before)
         return {

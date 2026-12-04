@@ -118,6 +118,7 @@ def test_a_run_on_demand_returns_the_explained_plan(tmp_path: Path) -> None:
     assert run["progress"]["percent"] == 100
     assert run["progress"]["stage"] == "grounding check"
     assert run["progress"]["state"] == "complete"
+    assert run["chip_report"] is not None
     assert run["explanation"]["source"] == "llm"
     assert client.get("/api/runs/latest").json() == run
 

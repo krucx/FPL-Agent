@@ -105,6 +105,7 @@ class Router:
         system: str | None = None,
         schema: dict[str, Any] | None = None,
         validator: Callable[[Any], list[str]] | None = None,
+        on_grounding_check: Callable[[], None] | None = None,
     ) -> RouterResult:
         chain = self.config.nodes[node].providers
         rejections = 0
@@ -112,6 +113,8 @@ class Router:
         while True:
             outcome, result = self._attempt(node, chain, text, prompt_version, system, schema)
             if result is not None and validator is not None:
+                if on_grounding_check:
+                    on_grounding_check()
                 if self.tracer is None:
                     problems = validator(result.data)
                 else:

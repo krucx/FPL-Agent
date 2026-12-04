@@ -61,7 +61,7 @@ export function RunPanel({ pollMs, playerLabel, positions, onComplete, showExpla
     <section className="run-panel" aria-labelledby="run-heading">
       <div className="run-head">
         <h2 id="run-heading">Recommendation run</h2>
-        <button type="button" onClick={() => void start()} disabled={running}>
+        <button type="button" className="button-primary" onClick={() => void start()} disabled={running}>
           {running ? "Running…" : "Run now"}
         </button>
       </div>

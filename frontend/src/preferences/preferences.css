@@ -60,9 +60,6 @@
 .bet-controls button, .remove-button { border: 1px solid var(--border); border-radius: .45rem; padding: .4rem .65rem; background: var(--surface); color: var(--foreground); cursor: pointer; }
 .until-field { display: flex; align-items: center; gap: .35rem; color: var(--muted); font-size: .85rem; }
 .remove-button { color: var(--danger); }
-.button-primary, .button-secondary { min-height: 2.6rem; border-radius: .6rem; padding: .55rem 1rem; font-weight: 650; cursor: pointer; }
-.button-primary { background: var(--primary); color: var(--primary-foreground); border: 1px solid var(--primary); }
-.button-secondary { background: var(--surface); color: var(--foreground); border: 1px solid var(--border); }
 .section-title { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
 .section-title h2 { margin: 0; }
 .dialog-overlay { position: fixed; inset: 0; z-index: 50; background: color-mix(in srgb, var(--foreground) 55%, transparent); }

@@ -55,7 +55,7 @@ export function ReviewPage() {
     return (
       <p role="alert">
         Could not load the review: {error}{" "}
-        <button type="button" onClick={load}>
+        <button type="button" className="button-quiet" onClick={load}>
           Retry
         </button>
       </p>
@@ -85,8 +85,8 @@ export function ReviewPage() {
         <span className="run-status">Plan ready</span></header>
       <nav className="gw-steps" aria-label="Gameweek steps">
         <a href="/swipe">1 <span>Shortlist</span></a>
-        <button type="button" aria-current="step">2 <span>Plan</span></button>
-        <button type="button" onClick={() => setApproving(true)}>3 <span>Approve</span></button>
+        <button type="button" className="button-quiet" aria-current="step">2 <span>Plan</span></button>
+        <button type="button" className="button-quiet" onClick={() => setApproving(true)}>3 <span>Approve</span></button>
       </nav>
       <RunPanel pollMs={2000} playerLabel={(id) => players.find((p) => p.id === id)?.web_name ?? `player ${id}`} positions={options.positions} onComplete={load} showExplanation={false} />
       {playersSnapshotTime && <p className="muted">Prices as of {new Date(playersSnapshotTime).toLocaleString()}</p>}
@@ -100,7 +100,7 @@ export function ReviewPage() {
       </CollapsibleSection>
       {!latestRun?.approved && <a className="button-secondary back-shortlist" href="/swipe">Back to Shortlist</a>}
       <p>
-        <button type="button" className="primary" onClick={() => setApproving(true)}>
+        <button type="button" className="button-primary" onClick={() => setApproving(true)}>
           Approve
         </button>
       </p>

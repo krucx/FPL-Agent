@@ -1,0 +1,134 @@
+"""SQLite state for the agent: Preferences, the last good interpretation, Lessons and Runs.
+
+Values are stored as JSON documents. Each call opens its own connection, so the API's worker
+threads and a running workflow can share one file.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any, Literal
+
+from fpl_agent.workflow.interpret import LastGood
+from fpl_agent.workflow.lessons import Lesson
+from fpl_agent.workflow.preferences import Preferences
+
+RunStatus = Literal["running", "done", "failed"]
+
+
+@dataclass
+class Run:
+    """What the owner sees of one Run: its Plan and explanation, or a failure state."""
+
+    run_id: str
+    status: RunStatus
+    started_at: str
+    gameweek: int | None = None
+    plan: dict[str, Any] | None = None
+    rules: dict[str, Any] | None = None
+    explanation: dict[str, Any] | None = None
+    notices: list[str] = field(default_factory=list)
+    lessons_applied: list[str] = field(default_factory=list)
+    failure: dict[str, Any] | None = None
+    llm_calls: int = 0
+    finished_at: str | None = None
+    elapsed_s: float | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS runs (
+  run_id TEXT PRIMARY KEY, started_at TEXT NOT NULL, status TEXT NOT NULL, doc TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS lessons (id TEXT PRIMARY KEY, doc TEXT NOT NULL);
+"""
+
+
+class AgentStore:
+    def __init__(self, path: Path) -> None:
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self._db() as db:
+            db.executescript(_SCHEMA)
+
+    @contextmanager
+    def _db(self) -> Iterator[sqlite3.Connection]:
+        conn = sqlite3.connect(self.path, timeout=30)
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
+
+    def _get(self, key: str) -> Any:
+        with self._db() as db:
+            row = db.execute("SELECT value FROM kv WHERE key = ?", (key,)).fetchone()
+        return None if row is None else json.loads(row[0])
+
+    def _put(self, key: str, value: Any) -> None:
+        with self._db() as db:
+            db.execute("INSERT OR REPLACE INTO kv VALUES (?, ?)", (key, json.dumps(value)))
+
+    # ---- Preferences --------------------------------------------------------------------
+
+    def load_preferences(self) -> Preferences:
+        raw = self._get("preferences")
+        return Preferences() if raw is None else Preferences.model_validate(raw)
+
+    def save_preferences(self, prefs: Preferences) -> None:
+        self._put("preferences", prefs.model_dump(mode="json"))
+
+    def load_last_good(self) -> LastGood | None:
+        raw = self._get("last_good_interpretation")
+        return None if raw is None else LastGood(**raw)
+
+    def save_last_good(self, last: LastGood) -> None:
+        self._put("last_good_interpretation", asdict(last))
+
+    # ---- Lessons (written by the Retrospective) -----------------------------------------
+
+    def load_lessons(self) -> list[Lesson]:
+        with self._db() as db:
+            rows = db.execute("SELECT doc FROM lessons ORDER BY id").fetchall()
+        return [Lesson(**json.loads(r[0])) for r in rows]
+
+    def save_lesson(self, lesson: Lesson) -> None:
+        with self._db() as db:
+            doc = json.dumps(asdict(lesson))
+            db.execute("INSERT OR REPLACE INTO lessons VALUES (?, ?)", (lesson.id, doc))
+
+    # ---- Runs ---------------------------------------------------------------------------
+
+    def save_run(self, run: Run) -> None:
+        with self._db() as db:
+            db.execute(
+                "INSERT OR REPLACE INTO runs VALUES (?, ?, ?, ?)",
+                (run.run_id, run.started_at, run.status, json.dumps(run.to_dict())),
+            )
+
+    def get_run(self, run_id: str) -> Run | None:
+        with self._db() as db:
+            row = db.execute("SELECT doc FROM runs WHERE run_id = ?", (run_id,)).fetchone()
+        return None if row is None else Run(**json.loads(row[0]))
+
+    def latest_run(self) -> Run | None:
+        with self._db() as db:
+            row = db.execute(
+                "SELECT doc FROM runs ORDER BY started_at DESC, rowid DESC LIMIT 1"
+            ).fetchone()
+        return None if row is None else Run(**json.loads(row[0]))
+
+    def unfinished_runs(self) -> list[str]:
+        with self._db() as db:
+            rows = db.execute(
+                "SELECT run_id FROM runs WHERE status = 'running' ORDER BY started_at"
+            ).fetchall()
+        return [r[0] for r in rows]

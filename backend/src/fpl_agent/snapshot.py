@@ -121,7 +121,7 @@ class SnapshotStore:
     def latest(self) -> Snapshot | None:
         gws = self.gameweeks()
         paths = self.paths(gws[-1]) if gws else []
-        return self._load(paths[-1]) if paths else None
+        return self.load(paths[-1]) if paths else None
 
     def _prune(self) -> None:
         for gw in self.gameweeks()[: -self._retain]:
@@ -130,7 +130,7 @@ class SnapshotStore:
             (self._dir / f"gw{gw:02d}").rmdir()
 
     @staticmethod
-    def _load(path: Path) -> Snapshot:
+    def load(path: Path) -> Snapshot:
         doc = json.loads(path.read_text())
         return Snapshot(
             doc["gameweek"],

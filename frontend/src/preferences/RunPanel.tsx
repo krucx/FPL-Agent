@@ -1,0 +1,162 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ApiError, api } from "../api";
+import type { Position, Run, SolverRules } from "./types";
+
+interface Props {
+  pollMs: number;
+  playerLabel: (id: number) => string;
+  positions: Position[];
+}
+
+// Start a Run on demand and show where the latest one stands: its explanation, the solver rules
+// the Preferences became, any notices, or the failure with the manual fallback.
+export function RunPanel({ pollMs, playerLabel, positions }: Props) {
+  const [run, setRun] = useState<Run | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const follow = useCallback(
+    (runId: string) => {
+      api<Run>(`/runs/${runId}`)
+        .then((r) => {
+          setRun(r);
+          if (r.status === "running") timer.current = setTimeout(() => follow(runId), pollMs);
+        })
+        .catch((e: Error) => setError(e.message));
+    },
+    [pollMs],
+  );
+
+  useEffect(() => {
+    api<Run>("/runs/latest")
+      .then((r) => {
+        setRun(r);
+        if (r.status === "running") follow(r.run_id);
+      })
+      .catch((e) => {
+        if (!(e instanceof ApiError && e.status === 404)) setError((e as Error).message);
+      });
+    return () => {
+      if (timer.current) clearTimeout(timer.current);
+    };
+  }, [follow]);
+
+  const start = async () => {
+    setError(null);
+    try {
+      const { run_id } = await api<{ run_id: string }>("/runs", { method: "POST" });
+      setRun(null);
+      follow(run_id);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+
+  const running = run?.status === "running";
+  return (
+    <section className="run-panel" aria-labelledby="run-heading">
+      <div className="run-head">
+        <h2 id="run-heading">Recommendation run</h2>
+        <button type="button" onClick={() => void start()} disabled={running}>
+          {running ? "Running…" : "Run now"}
+        </button>
+      </div>
+      {error && (
+        <p role="alert" className="error">
+          {error}
+        </p>
+      )}
+      {!run && !error && <p className="hint">No run yet. Save your preferences, then run.</p>}
+      {run && <RunDetails run={run} playerLabel={playerLabel} positions={positions} />}
+    </section>
+  );
+}
+
+function RunDetails({ run, playerLabel, positions }: { run: Run } & Omit<Props, "pollMs">) {
+  return (
+    <div className={`run ${run.status}`}>
+      <p className="meta">
+        {run.status === "running" ? "Running" : run.status === "done" ? "Finished" : "Failed"}
+        {run.gameweek ? ` · Gameweek ${run.gameweek}` : ""}
+        {run.elapsed_s !== null ? ` · ${Math.round(run.elapsed_s)}s` : ""} · {run.llm_calls} LLM calls
+      </p>
+      {run.failure && (
+        <div role="alert" className="failure">
+          <strong>The run failed at the {run.failure.stage} step.</strong>
+          <p>{run.failure.message}</p>
+          <p>
+            {run.failure.manual_fallback.text}{" "}
+            <a href={run.failure.manual_fallback.url} target="_blank" rel="noreferrer">
+              Open FPL transfers
+            </a>
+          </p>
+        </div>
+      )}
+      {run.notices.length > 0 && (
+        <ul className="notices">
+          {run.notices.map((n) => (
+            <li key={n}>{n}</li>
+          ))}
+        </ul>
+      )}
+      {run.explanation && (
+        <div className="explanation">
+          <h3>{run.explanation.source === "llm" ? "Why this Plan" : "Plan summary"}</h3>
+          <p className="summary">{run.explanation.summary}</p>
+          {run.explanation.risks.length > 0 && (
+            <>
+              <h4>Risks</h4>
+              <ul>
+                {run.explanation.risks.map((r) => (
+                  <li key={r}>{r}</li>
+                ))}
+              </ul>
+            </>
+          )}
+        </div>
+      )}
+      {run.rules && <RulesView rules={run.rules} playerLabel={playerLabel} positions={positions} />}
+      {run.lessons_applied.length > 0 && <p className="hint">Lessons applied: {run.lessons_applied.join(", ")}</p>}
+    </div>
+  );
+}
+
+function RulesView({ rules, playerLabel, positions }: { rules: SolverRules } & Omit<Props, "pollMs">) {
+  const posName = (id: string) => positions.find((p) => String(p.id) === id)?.name ?? `position ${id}`;
+  const formation = Object.entries(rules.formation);
+  return (
+    <details className="rules">
+      <summary>Solver rules used</summary>
+      <dl>
+        <dt>Risk aversion</dt>
+        <dd>{rules.risk_aversion}</dd>
+        <dt>Hit margin</dt>
+        <dd>{rules.hit_margin} points</dd>
+        <dt>Max Hits</dt>
+        <dd>{rules.max_hits}</dd>
+        <dt>Banked free transfer worth</dt>
+        <dd>{rules.free_transfer_value} points</dd>
+        <dt>Horizon</dt>
+        <dd>{rules.horizon} Gameweeks</dd>
+        {formation.length > 0 && (
+          <>
+            <dt>Formation</dt>
+            <dd>{formation.map(([p, [lo, hi]]) => `${posName(p)} ${lo}–${hi}`).join(", ")}</dd>
+          </>
+        )}
+        {rules.locks.length > 0 && (
+          <>
+            <dt>Locks</dt>
+            <dd>{rules.locks.map(playerLabel).join(", ")}</dd>
+          </>
+        )}
+        {rules.bans.length > 0 && (
+          <>
+            <dt>Bans</dt>
+            <dd>{rules.bans.map(playerLabel).join(", ")}</dd>
+          </>
+        )}
+      </dl>
+    </details>
+  );
+}

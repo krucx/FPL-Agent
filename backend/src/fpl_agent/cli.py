@@ -13,6 +13,8 @@ from fpl_agent.plan.cli import add_parser as add_plan_parser
 from fpl_agent.plan.cli import run as run_plan
 from fpl_agent.snapshot import SnapshotStore, StaleSnapshotError, build_snapshot, validate
 from fpl_agent.telemetry import setup_tracing
+from fpl_agent.workflow.cli import add_parser as add_run_parser
+from fpl_agent.workflow.cli import run as run_workflow
 
 
 def main(
@@ -28,12 +30,15 @@ def main(
     snap.add_argument("--retain", type=int, default=5, help="Gameweeks of Snapshots to keep")
     sub.add_parser("health", help="scan API reachability, next Deadline and chips")
     add_plan_parser(sub)
+    add_run_parser(sub)
     # allow --data-dir after the subcommand too
     for s in (snap, sub.choices["health"]):
         s.add_argument("--data-dir", type=Path, default=argparse.SUPPRESS)
     args = p.parse_args(argv)
     if args.cmd == "plan":
         return run_plan(args)
+    if args.cmd == "run":
+        return run_workflow(args)
 
     client = client or FplClient()
     clock = now or datetime.now(UTC)

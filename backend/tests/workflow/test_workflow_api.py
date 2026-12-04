@@ -1,0 +1,115 @@
+"""HTTP API for Preferences and on-demand Runs."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from wf_support import GOOD_EXPLANATION, NO_OPINION, league_snapshot, reply, router_factory
+
+from fpl_agent.snapshot import SnapshotStore
+from fpl_agent.workflow.api import WorkflowService, workflow_router
+from plan_helpers import team
+
+
+def client_for(tmp_path: Path, script: list[object] | None = None) -> TestClient:
+    snap = league_snapshot()
+    SnapshotStore(tmp_path).save(snap)
+    svc = WorkflowService(
+        tmp_path,
+        fetch_snapshot=lambda: snap,
+        fetch_team=lambda _s: team(),
+        router_factory=router_factory(script or []),
+        background=False,  # run inline so tests see the finished Run
+    )
+    app = FastAPI()
+    app.state.workflow = svc
+    app.include_router(workflow_router, prefix="/api")
+    return TestClient(app)
+
+
+@pytest.fixture
+def client(tmp_path: Path) -> TestClient:
+    return client_for(tmp_path)
+
+
+def test_preferences_start_empty_and_list_the_presets(client: TestClient) -> None:
+    body = client.get("/api/preferences").json()
+
+    assert body["preferences"]["strategy"] == ""
+    assert body["preferences"]["conviction_bets"] == []
+    assert {p["key"] for p in body["presets"]} == {"safe", "bank_transfers", "aggressive_hits"}
+
+
+def test_preferences_are_saved_and_read_back(client: TestClient) -> None:
+    prefs: dict[str, Any] = {
+        "strategy": "no hits unless it is a double gameweek",
+        "presets": ["safe"],
+        "conviction_bets": [{"player_id": 14, "kind": "lock", "until_gw": 16}],
+        "formation": [{"position": 4, "min": 1, "max": 2}],
+        "hit_policy": {"margin": 4.0, "max_hits": 1},
+        "horizon": 5,
+    }
+
+    put = client.put("/api/preferences", json=prefs)
+    got = client.get("/api/preferences").json()["preferences"]
+
+    assert put.status_code == 200
+    assert got == prefs
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"presets": ["yolo"]},
+        {"formation": [{"position": 4, "min": 3, "max": 1}]},
+        {"conviction_bets": [{"player_id": 9999, "kind": "lock"}]},  # not in the Snapshot
+        {"hit_policy": {"margin": -1}},
+    ],
+)
+def test_invalid_preferences_are_refused(client: TestClient, bad: dict[str, Any]) -> None:
+    assert client.put("/api/preferences", json=bad).status_code == 422
+    assert client.get("/api/preferences").json()["preferences"]["presets"] == []
+
+
+def test_options_list_positions_and_players_from_the_snapshot(client: TestClient) -> None:
+    body = client.get("/api/preferences/options").json()
+
+    assert body["gameweek"] == 14
+    assert [p["id"] for p in body["positions"]] == [1, 2, 3, 4]
+    p14 = next(p for p in body["players"] if p["id"] == 14)
+    assert (p14["name"], p14["position"]) == ("Kaoson", 3)
+    assert isinstance(p14["team"], str) and p14["team"]
+
+
+def test_a_run_on_demand_returns_the_explained_plan(tmp_path: Path) -> None:
+    client = client_for(tmp_path, [reply({**NO_OPINION}), reply(GOOD_EXPLANATION)])
+    client.put("/api/preferences", json={"strategy": "balanced"})
+
+    started = client.post("/api/runs")
+    run = client.get(f"/api/runs/{started.json()['run_id']}").json()
+
+    assert started.status_code == 202
+    assert run["status"] == "done"
+    assert run["explanation"]["source"] == "llm"
+    assert client.get("/api/runs/latest").json() == run
+
+
+def test_no_runs_yet_is_a_404(client: TestClient) -> None:
+    assert client.get("/api/runs/latest").status_code == 404
+    assert client.get("/api/runs/nope").status_code == 404
+
+
+def test_a_failed_run_shows_the_failure_and_manual_fallback(tmp_path: Path) -> None:
+    client = client_for(tmp_path)
+    bets = [{"player_id": p, "kind": "lock"} for p in (12, 13, 15, 16)]
+    client.put("/api/preferences", json={"conviction_bets": bets})
+
+    run_id = client.post("/api/runs").json()["run_id"]
+    run = client.get(f"/api/runs/{run_id}").json()
+
+    assert run["status"] == "failed"
+    assert run["failure"]["manual_fallback"]["url"].startswith("https://")

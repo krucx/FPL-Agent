@@ -31,14 +31,21 @@ class _Solution:
     objective: float  # Horizon points with captain doubling, before Hits
 
 
-def make_plan(snap: Snapshot, team: Team, rules: PlanRules | None = None) -> Plan:
+def make_plan(
+    snap: Snapshot,
+    team: Team,
+    rules: PlanRules | None = None,
+    *,
+    projections: dict[int, Projection] | None = None,
+) -> Plan:
+    """`projections` overrides the ones computed from `rules` (e.g. after Lessons adjust them)."""
     rules = rules or PlanRules()
     boot = snap.bootstrap
     players = {p["id"]: p for p in boot["elements"]}
     unknown = sorted((rules.locks | rules.bans) - players.keys())
     if unknown:
         raise ValueError(f"Locks or Bans name players not in the Snapshot: {unknown}")
-    proj = project(snap, rules.horizon, rules.risk_aversion)
+    proj = projections or project(snap, rules.horizon, rules.risk_aversion)
     ctx = _Context(snap, team, rules, players, proj)
 
     owned = {o.player_id for o in team.players}

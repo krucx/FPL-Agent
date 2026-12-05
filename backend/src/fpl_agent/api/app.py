@@ -8,7 +8,7 @@ import os
 import re
 import threading
 import time
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -75,6 +75,7 @@ def create_app(
     review_swipes: bool = True,
     notify: Any | None = None,
     review_url: str = REVIEW_URL,
+    now: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> FastAPI:
     provider = setup_tracing()
     image_cache = ImageCache(Path(data_dir))
@@ -175,6 +176,7 @@ def create_app(
         router_factory=router_factory,
         tracer=provider.get_tracer("fpl_agent"),
         review_swipes=review_swipes,
+        now=now,
     )
     # the review's Plan follows the owner's Preferences, as the latest Run interpreted them
     static = list(fallbacks or [])
@@ -216,6 +218,7 @@ def create_app(
         dry_run=apply_settings["dry_run"],
         transfers_write_verified=apply_settings["transfers_write_verified"],
         latest_run_id=latest_run_id,
+        now=now,
     )
     app.include_router(review_router, prefix="/api")
     app.include_router(settings_router, prefix="/api")

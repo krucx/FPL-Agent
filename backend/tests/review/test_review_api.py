@@ -3,13 +3,13 @@
 import json
 import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
-from fpl_agent.api import create_app
+from fpl_agent.api import create_app as app_factory
 from fpl_agent.applier import ApplyOutcome
 from fpl_agent.chips import ChipAdvice, ChipReport
 from fpl_agent.plan import PlanRules
@@ -19,6 +19,12 @@ from fpl_agent.workflow.store import AgentStore, Run
 from plan_helpers import GW, OWNED_IDS, fixtures, owned_players, player, snapshot, universe
 
 STAR = player(99, 3, 4, ppg=9.0)  # a clearly better forward than any owned one
+TEST_NOW = datetime(2026, 12, 4, 12, tzinfo=UTC)
+
+
+def create_app(data_dir: Path, **kwargs):
+    kwargs.setdefault("now", lambda: TEST_NOW)
+    return app_factory(data_dir, **kwargs)
 
 
 def write_data(tmp_path, players=None, fix=None, *, captain=10):

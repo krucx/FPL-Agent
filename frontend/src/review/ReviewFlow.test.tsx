@@ -51,6 +51,7 @@ test("returns from navigation using the in-memory Plan and revalidates in the ba
   const second = render(<ReviewPage />);
   expect(screen.getByRole("heading", { name: "Gameweek 14" })).toBeTruthy();
   expect(screen.queryByRole("status", { name: "Loading…" })).toBeNull();
+  await screen.findByText(/This Plan was produced by a Run at/);
   await waitFor(() => expect(calls.filter((call) => call.path === "GET /api/review")).toHaveLength(1));
   await waitFor(() => expect(calls.filter((call) => call.path === "POST /api/review/revalidate")).toHaveLength(2));
   second.unmount();

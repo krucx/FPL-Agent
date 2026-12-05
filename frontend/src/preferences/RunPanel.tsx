@@ -21,6 +21,7 @@ export function RunPanel({ pollMs, playerLabel, positions, onComplete, onRunStar
   const [run, setRun] = useState<Run | null>(null);
   const [error, setError] = useState<string | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const activeRunId = useRef<string | null>(null);
 
   const follow = useCallback(
     (runId: string) => {
@@ -37,6 +38,7 @@ export function RunPanel({ pollMs, playerLabel, positions, onComplete, onRunStar
   useEffect(() => {
     api<Run>("/runs/latest")
       .then((r) => {
+        if (r.status === "running") activeRunId.current = r.run_id;
         setRun(r);
         if (r.status === "running") follow(r.run_id);
       })
@@ -47,12 +49,18 @@ export function RunPanel({ pollMs, playerLabel, positions, onComplete, onRunStar
       if (timer.current) clearTimeout(timer.current);
     };
   }, [follow]);
-  useEffect(() => { if (run?.status === "done") onComplete?.(); }, [run?.status, onComplete]);
+  useEffect(() => {
+    if (run?.status === "done" && run.run_id === activeRunId.current) {
+      activeRunId.current = null;
+      onComplete?.();
+    }
+  }, [run?.run_id, run?.status, onComplete]);
 
   const start = async () => {
     setError(null);
     try {
       const { run_id } = await api<{ run_id: string }>("/runs", { method: "POST" });
+      activeRunId.current = run_id;
       onRunStart?.();
       setRun({ run_id, status: "running", started_at: new Date().toISOString(), gameweek: null, plan: null, rules: null, explanation: null, notices: [], lessons_applied: [], failure: null, llm_calls: 0, finished_at: null, elapsed_s: null, progress: { stage: "fetch data", context: "Getting the latest FPL data and your team.", percent: 0, state: "running" } });
       follow(run_id);

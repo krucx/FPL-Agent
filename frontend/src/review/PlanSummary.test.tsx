@@ -56,7 +56,7 @@ test("offers only available supported chips and reports the owner's selection ag
   expect(within(selector).queryByRole("option", { name: "Wildcard" })).toBeNull();
   expect(within(selector).queryByRole("option", { name: "Manager" })).toBeNull();
   expect(screen.getByText("-2.5 projected points vs no chip")).toBeTruthy();
-  expect(screen.getByText(/Agent advice — Hold: The agent advises holding this chip/)).toBeTruthy();
+  expect(screen.getByText("You chose Bench Boost; the agent advises holding it.")).toBeTruthy();
   await user.selectOptions(selector, "");
   expect(onEdit).toHaveBeenCalledWith({ chip: null });
 });
@@ -74,4 +74,39 @@ test("asks before a Wildcard replaces manual edits and sends explicit confirmati
   expect(window.confirm).toHaveBeenCalled();
   expect(onEdit).toHaveBeenCalledWith({ chip: "wildcard", confirm_discard: true });
   vi.unstubAllGlobals();
+});
+
+test("distinguishes an owner-selected Wildcard from the agent choice and says what was rebuilt", () => {
+  const chips = {
+    slots: [],
+    advice: [{ name: "wildcard", label: "Wildcard", action: "hold" as const, gameweek: 15, value: 0, window_start: 1, window_stop: 19, reason: "The agent advises holding this chip." }],
+    recommended: null, warnings: [],
+  };
+  render(<PlanSummary plan={{ ...review.plan, chip: "wildcard", chip_comparison: { projected_points_without_chip: 61.3, hit_cost_without_chip: 0, projected_difference: 0 } }} players={players} chips={chips} />);
+  expect(screen.getByText("You chose Wildcard; the agent advises holding it.")).toBeTruthy();
+  expect(screen.getByText("Wildcard rebuilt the squad with 1 transfer.")).toBeTruthy();
+  expect(screen.queryByText("The agent's squad, lineup and captain were built for this chip.")).toBeNull();
+});
+
+test("says when an owner-selected Free Hit makes no squad changes", () => {
+  const chips = {
+    slots: [],
+    advice: [{ name: "freehit", label: "Free Hit", action: "hold" as const, gameweek: 15, value: 0, window_start: 1, window_stop: 19, reason: "The agent advises holding this chip." }],
+    recommended: null, warnings: [],
+  };
+  render(<PlanSummary plan={{ ...review.plan, transfers: [], chip: "freehit", chip_comparison: { projected_points_without_chip: 61.3, hit_cost_without_chip: 0, projected_difference: 0 } }} players={players} chips={chips} />);
+  expect(screen.getByText("You chose Free Hit; the agent advises holding it.")).toBeTruthy();
+  expect(screen.getByText("Free Hit made no squad changes: +0.0 projected points.")).toBeTruthy();
+  expect(screen.queryByText("The agent's squad, lineup and captain were built for this chip.")).toBeNull();
+});
+
+test("marks an agent-selected chip as built into its plan", () => {
+  const chips = {
+    slots: [], advice: [],
+    recommended: { name: "wildcard", label: "Wildcard", action: "play" as const, gameweek: 15, value: 4, window_start: 1, window_stop: 19, reason: "Wildcard is best this week." },
+    warnings: [],
+  };
+  render(<PlanSummary plan={{ ...review.plan, chip: "wildcard" }} players={players} chips={chips} />);
+  expect(screen.getByText("The agent's squad, lineup and captain were built for this chip.")).toBeTruthy();
+  expect(screen.queryByText(/You chose Wildcard/)).toBeNull();
 });

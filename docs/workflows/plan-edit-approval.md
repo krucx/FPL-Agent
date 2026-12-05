@@ -14,11 +14,14 @@ The owner can shape the proposed XI, bench order, transfers, captain, and vice-c
 
 ```mermaid
 flowchart LR
-  A[Load current Plan] --> B[Owner edits]
-  B --> C[Validate against Snapshot]
-  C --> D[Recompute derived values]
-  D --> E[Freshness check]
-  E --> F[Owner Approval]
+  A[GET /api/review] --> B[Load Plan and Snapshot]
+  B --> C[POST /api/plans/id/edit]
+  C --> D[Validate squad rules; recompute Plan]
+  D --> E[review-state.json cache]
+  E --> F[POST /api/plans/id/approve]
+  F --> G[Freshness check and record Approval]
+  G --> H[Separate play_chip confirmation]
+  H --> I[Configured isolated applier]
 ```
 
 ## 4. Examples

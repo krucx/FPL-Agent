@@ -11,13 +11,15 @@ These pages follow one Gameweek through the app. Start with [Recommendation](rec
 
 ```mermaid
 flowchart LR
-  A[Recommendation] --> B[Swipe review]
-  B --> C[Edit Plan and Approval]
-  C --> D[Chip confirmation]
-  D --> E[Scheduled re-check]
-  E --> F[Apply]
-  F --> G[Retrospective and Lessons]
-  G --> A
+  A[POST /api/runs] --> B[Recommendation graph]
+  B --> C[Shortlist swipe pause and resume]
+  C --> D[GET /api/review and Plan edits]
+  D --> E[Separate chip confirmation]
+  E --> F[Approval and isolated Apply]
+  G[Scheduler from Snapshot deadline] --> B
+  H[Finished Gameweek] --> I[Retrospective]
+  I --> J[Lessons in agent.db]
+  J --> B
 ```
 
 Each walkthrough answers four questions: sources, strategy, memory and reasoning (with the deterministic and LLM steps called out), and where to inspect working examples. Domain vocabulary links to the [Glossary](../GLOSSARY.md).

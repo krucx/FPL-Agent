@@ -9,6 +9,27 @@ from pathlib import Path
 
 LINK = re.compile(r"(?<!!)\[[^\]]+\]\(([^)]+)\)")
 PROMPT = re.compile(r"\bprompt:\s*`([a-z0-9-]+@v[0-9]+)`", re.IGNORECASE)
+MERMAID = re.compile(r"```mermaid\s*\n(.*?)\n```", re.DOTALL | re.IGNORECASE)
+FLOWCHART = re.compile(r"^(?:flowchart|graph)\s+(?:TB|TD|BT|RL|LR)\s*$", re.IGNORECASE)
+NODE = re.compile(r"\b([A-Za-z][A-Za-z0-9_]*)\s*(?:\[[^\]]*\]|\{[^}]*\}|\([^)]*\))")
+EDGE = re.compile(
+    r"^\s*([A-Za-z][A-Za-z0-9_]*)\s*(?:\[[^\]]*\]|\{[^}]*\}|\([^)]*\))?"
+    r"\s*(?:-->|---|-.->|==>)\s*(?:\|[^|]*\|\s*)?"
+    r"([A-Za-z][A-Za-z0-9_]*)\s*(?:\[[^\]]*\]|\{[^}]*\}|\([^)]*\))?\s*$"
+)
+
+
+def valid_mermaid_structure(block: str) -> bool:
+    """Check the intentionally small flowchart subset used by these docs."""
+    lines = [line.strip() for line in block.strip().splitlines() if line.strip()]
+    if len(lines) < 2 or not FLOWCHART.fullmatch(lines[0]):
+        return False
+    declared = set(NODE.findall("\n".join(lines[1:])))
+    edges = [EDGE.fullmatch(line) for line in lines[1:]]
+    return bool(edges) and all(
+        edge is not None and edge.group(1) in declared and edge.group(2) in declared
+        for edge in edges
+    )
 
 
 def check(root: Path) -> list[str]:
@@ -19,6 +40,11 @@ def check(root: Path) -> list[str]:
     for source in sorted(docs.glob("*.md")):
         text = source.read_text(encoding="utf-8")
         rel_source = source.relative_to(root).as_posix()
+        diagrams = MERMAID.findall(text)
+        if not diagrams:
+            issues.append(f"{rel_source}: missing Mermaid diagram")
+        elif not all(valid_mermaid_structure(diagram) for diagram in diagrams):
+            issues.append(f"{rel_source}: malformed Mermaid flowchart structure")
         for target in LINK.findall(text):
             target = target.split("#", 1)[0].split("?", 1)[0]
             if not target or target.startswith(("http://", "https://", "mailto:")):

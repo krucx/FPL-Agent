@@ -98,12 +98,6 @@ These are vertical slices for Product Owner review; no new tickets are implied u
 
 ## Screenshots
 
-The full screenshot set is in [`docs/screenshots/ui/round3-audit`](../screenshots/ui/round3-audit/). Files use `<screen>-<theme>-<width>.png`; the set includes first-run, Gameweek, Shortlist, History, Retrospective, Settings, Chip advice, Approval, and the 768 px Formation evidence.
-
-![First-run This Gameweek at 390 px, light theme](../screenshots/ui/round3-audit/gameweek-first-run-light-390.png)
-
-![Chip advice at 390 px, light theme](../screenshots/ui/round3-audit/chips-light-390.png)
-
-![Approval at 390 px, light theme](../screenshots/ui/round3-audit/approve-light-390.png)
-
-![Formation controls at 768 px, dark theme](../screenshots/ui/round3-audit/settings-formation-dark-768.png)
+UI captures are local evidence and are ignored by Git. E2E captures are written under
+`docs/screenshots/ui/`; include their local paths in your report when reviewing or handing off
+visual changes. Do not commit the images.

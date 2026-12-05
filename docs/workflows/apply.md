@@ -14,13 +14,16 @@ Apply is the final execution step: when the configured applier is enabled, it wr
 
 ```mermaid
 flowchart LR
-  A[Approved Plan] --> C[Validate approval and gates]
-  B[Separate Chip confirmation] --> C
-  C --> D{Dry-run or verified write?}
-  D -->|dry-run| E[Report no FPL change]
-  D -->|write enabled| F[Applier request]
-  F --> G[Read my-team back]
-  G --> H[Compare with approved Plan]
+  A[POST /api/plans/id/approve] --> B[Review service records Approval]
+  B --> C{Applier configured?}
+  C -->|no| D[Return approved Plan]
+  C -->|yes| E[Isolated applier checks dry-run and gates]
+  E --> F{Write permitted?}
+  F -->|no| G[Report no FPL write or manual checklist]
+  F -->|yes| H[Submit approved picks and confirmed chip]
+  H --> I[Read my-team back from FPL]
+  I --> J[Compare actual team with approved Plan]
+  J --> K[Store Apply outcome in agent.db]
 ```
 
 ## 4. Examples

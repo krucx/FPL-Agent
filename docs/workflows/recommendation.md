@@ -14,12 +14,15 @@ The checkpointed graph runs these stages in order. **Deterministic code:** `fetc
 
 ```mermaid
 flowchart LR
-  A[Fetch and validate] --> B[Interpret Preferences<br/>LLM]
-  B --> C[Project]
-  C --> D[Apply Lessons]
-  D --> E[Build Shortlist<br/>reasons may use LLM]
-  E --> F[Optimise Plan]
-  F --> G[Explain<br/>LLM and grounding]
+  A[POST /api/runs] --> B[fetch: FPL Snapshot and team]
+  B --> C[data/snapshots plus agent.db checkpoint]
+  C --> D[interpret Preferences with LLM]
+  D --> E[project points and apply Lessons]
+  E --> F[shortlist candidates and optional grounded reasons]
+  F --> G[swipe pause; save reactions in graph checkpoint]
+  G --> H[optimise Plan and calculate chip advice]
+  H --> I[explain Plan with grounding checks]
+  I --> J[agent.db Run record and GET /api/review]
 ```
 
 ## 4. Examples

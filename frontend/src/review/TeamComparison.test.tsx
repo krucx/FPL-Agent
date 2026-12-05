@@ -14,18 +14,21 @@ test("marks squad changes and leaves role changes to the moved C and V badges", 
 test("renders distinct semantic colors for In, Out, Captain and Vice-captain labels", () => {
   render(<TeamComparison current={review.current_team} proposed={review.plan} players={[]} />);
   const comparison = screen.getByRole("region", { name: "Team comparison" });
-  const inLabel = within(comparison).getAllByText("In")[0]!;
-  const outLabel = within(comparison).getAllByText("Out")[0]!;
+  const legend = within(comparison).getByRole("list", { name: "Team change legend" });
+  const inLabel = legend.querySelector(".change-label.label-in")!;
+  const outLabel = legend.querySelector(".change-label.label-out")!;
   const current = screen.getByRole("region", { name: "Current team" });
   const proposed = screen.getByRole("region", { name: "Proposed team" });
-  const cardOut = within(current).getByTestId("player-3").querySelector(".change-label")!;
-  const cardIn = within(proposed).getByTestId("player-9").querySelector(".change-label")!;
+  const cardOut = within(current).getByTestId("player-3").querySelector(".change-marker")!;
+  const cardIn = within(proposed).getByTestId("player-9").querySelector(".change-marker")!;
   const captainBadge = within(proposed).getByTitle("Captain");
   const viceBadge = within(proposed).getByTitle("Vice-captain");
   const colorClasses = [inLabel, outLabel, cardIn, cardOut, captainBadge, viceBadge].map((node) => [...node.classList].find((name) => name.startsWith("label-")));
   expect(colorClasses).toEqual(["label-in", "label-out", "label-in", "label-out", "label-captain", "label-vice"]);
   expect(new Set(colorClasses).size).toBe(4);
-  const legend = within(comparison).getByRole("list", { name: "Team change legend" });
+  expect(legend.querySelector('[aria-label="In"]')?.textContent).toBe("→");
+  expect(legend.querySelector('[aria-label="Out"]')?.textContent).toBe("←");
+  expect(legend.querySelector('[aria-label="From bench"]')?.textContent).toBe("↑");
   expect(legend.querySelector(".legend-role-label.label-captain")?.textContent).toBe("C");
   expect(legend.querySelector(".legend-role-label.label-vice")?.textContent).toBe("V");
   expect(within(comparison).queryByText("Captain / Vice")).toBeNull();
@@ -36,7 +39,7 @@ test("labels incoming starters and players promoted from the bench", () => {
   const changes = getTeamChanges(review.current_team, review.plan);
   expect(changes.get(9)).toContain("In");
   const incomingRender = render(<TeamComparison current={review.current_team} proposed={review.plan} players={[]} />);
-  expect(within(screen.getByRole("region", { name: "Proposed team" })).getByText("In")).toBeTruthy();
+  expect(within(screen.getByRole("region", { name: "Proposed team" })).getByRole("img", { name: "In" })).toBeTruthy();
   incomingRender.unmount();
   const promotedPlan = {
     ...review.plan,
@@ -45,7 +48,19 @@ test("labels incoming starters and players promoted from the bench", () => {
   };
   expect(getTeamChanges(review.current_team, promotedPlan).get(6)).toContain("From bench");
   render(<TeamComparison current={review.current_team} proposed={promotedPlan} players={[]} />);
-  expect(within(screen.getByRole("region", { name: "Proposed team" })).getByTestId("player-6").querySelector(".change-label")?.textContent).toBe("From bench");
+  expect(within(screen.getByRole("region", { name: "Proposed team" })).getByTestId("player-6").querySelector(".change-marker")?.textContent).toBe("↑");
+});
+
+test("keeps a warning icon and captain badge in separate corners without extra card text", () => {
+  const doubtfulHaaland = { ...review.current_team.xi[3]!, status: "d", chance: 75, news: "Knock" };
+  const current = { ...review.current_team, xi: review.current_team.xi.map((p) => p.id === 4 ? doubtfulHaaland : p) };
+  const proposed = { ...review.plan, xi: review.plan.xi.map((p) => p.id === 4 ? doubtfulHaaland : p), captain: doubtfulHaaland };
+  render(<TeamComparison current={current} proposed={proposed} players={[]} />);
+  const proposedCard = within(screen.getByRole("region", { name: "Proposed team" })).getByTestId("player-4");
+  expect(within(proposedCard).getByTitle("Captain")).toBeTruthy();
+  expect(within(proposedCard).getByRole("img", { name: "Doubtful, 75% chance of playing" })).toBeTruthy();
+  expect(proposedCard.querySelector(".flag")).toBeNull();
+  expect(proposedCard.querySelector(".role-label")?.textContent).toBe("C");
 });
 
 test("shows current and proposed benches beneath each pitch", () => {
@@ -66,10 +81,10 @@ test("phone comparison starts on Proposed and switches to Current on demand", ()
   window.sessionStorage.clear();
   render(<TeamComparison current={review.current_team} proposed={review.plan} players={[]} />);
   expect(screen.getByRole("group", { name: "Team view" }).querySelector('[aria-pressed="true"]')?.textContent).toBe("Proposed");
-  expect(within(screen.getByRole("region", { name: "Proposed team" })).getByText("In")).toBeTruthy();
+  expect(within(screen.getByRole("region", { name: "Proposed team" })).getByRole("img", { name: "In" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Current" }));
   expect(screen.getByRole("group", { name: "Team view" }).querySelector('[aria-pressed="true"]')?.textContent).toBe("Current");
-  expect(within(screen.getByRole("region", { name: "Current team" })).getByText("Out")).toBeTruthy();
+  expect(within(screen.getByRole("region", { name: "Current team" })).getByRole("img", { name: "Out" })).toBeTruthy();
   expect(window.sessionStorage.getItem("fpl-team-view")).toBe("current");
 });
 

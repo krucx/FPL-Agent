@@ -169,7 +169,7 @@ test("captures drag hints and aligned responsive pitches in both themes", async 
         await expect(current).toBeHidden();
         await page.getByRole("button", { name: "Current", exact: true }).click();
         await expect(current).toBeVisible();
-        await expect(current.getByText("Out", { exact: true }).first()).toBeVisible();
+        await expect(current.getByRole("img", { name: "Out" }).first()).toBeVisible();
         await page.getByRole("button", { name: "Proposed", exact: true }).click();
       }
       if (width === 390) await page.getByRole("button", { name: "Current", exact: true }).click();

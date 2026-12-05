@@ -28,12 +28,12 @@ test("phone team switch keeps Proposed editable, reveals Current, and remembers 
   await expect(proposed.locator('[data-testid="player-6"]')).toBeVisible();
   await page.getByRole("button", { name: "Current", exact: true }).click();
   await expect(current).toBeVisible();
-  await expect(current.getByText("Out", { exact: true }).first()).toBeVisible();
+  await expect(current.getByRole("img", { name: "Out" }).first()).toBeVisible();
   await page.reload();
   await expect(current).toBeVisible();
   await page.getByRole("button", { name: "Proposed", exact: true }).click();
   await expect(proposed).toBeVisible();
-  await expect(proposed.getByText("In", { exact: true }).first()).toBeVisible();
+  await expect(proposed.getByRole("img", { name: "In" }).first()).toBeVisible();
   await expectNoSeriousA11yIssues(page);
 });
 

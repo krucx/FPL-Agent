@@ -75,7 +75,8 @@ test("choose a chip, make an edit, return to the Plan and approve with separate 
   await expect(selector).toBeFocused();
   await selector.selectOption("wildcard");
   await expect(page.getByRole("heading", { name: "Play Wildcard" })).toBeVisible();
-  await expect(page.getByText(/Agent advice — Hold: The agent advises holding Wildcard/)).toBeVisible();
+  await expect(page.getByText("You chose Wildcard; the agent advises holding it.")).toBeVisible();
+  await expect(page.getByText(/Wildcard rebuilt the squad with/)).toBeVisible();
   await expect(page.getByText("0.0 projected points vs no chip")).toBeVisible();
   await expect.poll(() => manualEdit).toEqual({ chip: "wildcard" });
 
@@ -113,4 +114,68 @@ test("choose a chip, make an edit, return to the Plan and approve with separate 
   await page.getByRole("button", { name: "Confirm approval" }).click();
   await expect(page.getByRole("region", { name: "Manual checklist" })).toBeVisible();
   expect(approveBody).toEqual({ play_chip: true });
+});
+
+test("compact pitch badges stay separate at desktop, tablet and phone widths", async ({ page }) => {
+  const directory = "../docs/screenshots/ui/round3-117";
+  mkdirSync(directory, { recursive: true });
+  let captainId = 0;
+  await page.route("**/api/review", async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    captainId = body.plan.captain.id;
+    const makeDoubtful = (player: { id: number; [key: string]: unknown }) => player.id === captainId ? { ...player, status: "d", chance: 75, news: "Knock" } : player;
+    const promoted = body.current_team.bench.find((player: { id: number; position: string }) => body.plan.bench.some((benchPlayer: { id: number }) => benchPlayer.id === player.id) && player.id !== captainId);
+    const replaced = promoted && body.plan.xi.find((player: { id: number; position: string }) => player.position === promoted.position && player.id !== captainId);
+    if (promoted && replaced) {
+      body.plan.xi = body.plan.xi.map((player: { id: number }) => player.id === replaced.id ? promoted : player);
+      body.plan.bench = body.plan.bench.map((player: { id: number }) => player.id === promoted.id ? replaced : player);
+    }
+    body.current_team.xi = body.current_team.xi.map(makeDoubtful);
+    body.plan.xi = body.plan.xi.map(makeDoubtful);
+    body.plan.captain = makeDoubtful(body.plan.captain);
+    await route.fulfill({ response, json: body });
+  });
+  await page.goto("/");
+  const proposed = page.getByRole("region", { name: "Proposed team" });
+  await expect(proposed).toBeVisible();
+  const captainCard = proposed.locator(`[data-testid="player-${captainId}"]`);
+  await expect(captainCard.getByRole("img", { name: "Doubtful, 75% chance of playing" })).toBeVisible();
+  await expect(captainCard.getByRole("button", { name: "Pick up captain badge" })).toHaveAttribute("title", "Captain");
+  await expect(proposed.getByRole("img", { name: "From bench", exact: true })).toBeVisible();
+  const legend = page.getByRole("list", { name: "Team change legend" });
+  for (const name of ["In", "Out", "From bench", "Captain", "Vice-captain"]) {
+    await expect(legend.getByRole("img", { name, exact: true })).toBeVisible();
+  }
+
+  for (const theme of ["light", "dark"] as const) {
+    for (const width of [1280, 768, 390] as const) {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await page.getByRole("combobox", { name: "Theme" }).selectOption(theme);
+      const cards = proposed.locator(".card:not(.add-player-slot)");
+      const heights = await cards.evaluateAll((elements) => elements.map((element) => element.getBoundingClientRect().height));
+      expect(heights.length).toBeGreaterThanOrEqual(15);
+      expect(heights.every((height) => Math.abs(height - heights[0]!) < 1)).toBe(true);
+      const captainBox = await captainCard.boundingBox();
+      const captainBadgeBox = await captainCard.getByRole("button", { name: "Pick up captain badge" }).boundingBox();
+      const warning = captainCard.getByRole("img", { name: "Doubtful, 75% chance of playing" });
+      const warningBox = await warning.boundingBox();
+      expect(captainBox && captainBadgeBox && warningBox).toBeTruthy();
+      expect(captainBadgeBox!.x + captainBadgeBox!.width).toBeGreaterThan(captainBox!.x + captainBox!.width - 8);
+      expect(captainBadgeBox!.y).toBeLessThan(captainBox!.y + 8);
+      expect(captainBadgeBox!.y).toBeLessThan(warningBox!.y);
+      expect(warningBox!.y + warningBox!.height).toBeLessThan(captainBox!.y + captainBox!.height);
+      const markers = await proposed.locator(".card-corner-icon").evaluateAll((elements) => elements.map((element) => {
+        const { x, y, width: w, height: h } = element.getBoundingClientRect();
+        return { x, y, right: x + w, bottom: y + h, card: element.closest(".card")!.getBoundingClientRect().toJSON() };
+      }));
+      for (let i = 0; i < markers.length; i += 1) for (let j = i + 1; j < markers.length; j += 1) {
+        if (markers[i]!.card.x !== markers[j]!.card.x || markers[i]!.card.y !== markers[j]!.card.y) continue;
+        const overlaps = markers[i]!.x < markers[j]!.right && markers[i]!.right > markers[j]!.x && markers[i]!.y < markers[j]!.bottom && markers[i]!.bottom > markers[j]!.y;
+        expect(overlaps, JSON.stringify({ first: markers[i], second: markers[j] })).toBe(false);
+      }
+      await expectNoSeriousA11yIssues(page);
+      await page.screenshot({ path: `${directory}/compact-pitch-${theme}-${width}.png`, fullPage: true });
+    }
+  }
 });

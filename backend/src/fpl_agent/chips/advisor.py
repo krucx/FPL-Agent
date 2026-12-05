@@ -27,12 +27,14 @@ PRIORITY = ("freehit", "wildcard", "bboost", "3xc")
 def advise(
     snap: Snapshot,
     team: Team,
-    used: Iterable[UsedChip],
+    used: Iterable[UsedChip] | None,
     rules: ChipRules | None = None,
     *,
     proj: dict[int, Projection] | None = None,
 ) -> ChipReport:
     rules = rules or ChipRules()
+    if used is None:
+        return ChipReport((), (), None, ("Chip history unavailable: sign in to check",))
     used = list(used)
     gw = snap.gameweek
     slots = build_slots(snap.rules.chips, used, gw)

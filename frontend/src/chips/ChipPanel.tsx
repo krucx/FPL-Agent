@@ -30,7 +30,7 @@ function ChipGlyph({ iconKey }: { iconKey: string }) {
 }
 
 export function ChipPanel({ chips, showWarnings = true }: { chips: ChipReport; showWarnings?: boolean }) {
-  if (chips.slots.length === 0) return null;
+  if (chips.slots.length === 0 && (!showWarnings || chips.warnings.length === 0)) return null;
   return (
     <section aria-label="Chips">
       <h2>Chips</h2>
@@ -39,7 +39,7 @@ export function ChipPanel({ chips, showWarnings = true }: { chips: ChipReport; s
           <ul>{chips.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>
         </div>
       )}
-      <ul className="chips" aria-label="Chip windows">
+      {chips.slots.length > 0 && <ul className="chips" aria-label="Chip windows">
         {chips.slots.map((slot, index) => {
           const advice = chips.advice.find((item) =>
             item.name === slot.name && item.window_start === slot.start && item.window_stop === slot.stop
@@ -77,7 +77,7 @@ export function ChipPanel({ chips, showWarnings = true }: { chips: ChipReport; s
             </li>
           );
         })}
-      </ul>
+      </ul>}
     </section>
   );
 }

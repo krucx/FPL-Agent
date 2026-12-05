@@ -28,7 +28,7 @@ from langgraph.graph.state import CompiledStateGraph
 from opentelemetry import metrics, trace
 from opentelemetry.trace import Tracer
 
-from fpl_agent.chips import ChipRules, load_used_chips
+from fpl_agent.chips import ChipRules, UsedChip, load_used_chips
 from fpl_agent.chips import advise as advise_chips
 from fpl_agent.fpl_client import FplApiError, FplClient
 from fpl_agent.llm.backends import redact
@@ -133,6 +133,7 @@ class RecommendationWorkflow:
         fetch_snapshot: SnapshotSource,
         fetch_team: TeamSource,
         router_factory: Callable[[], Router],
+        fetch_used_chips: Callable[[], list[UsedChip] | None] | None = None,
         fetch_attempts: int = 3,
         retry_delay_s: float = 10.0,
         time_budget_s: float = TIME_BUDGET_S,
@@ -148,6 +149,9 @@ class RecommendationWorkflow:
     ) -> None:
         self.store, self.snapshots = store, snapshots
         self._fetch_snapshot, self._fetch_team = fetch_snapshot, fetch_team
+        self._fetch_used_chips = fetch_used_chips or (
+            lambda: load_used_chips(self.store.path.parent / "team.json")
+        )
         self._router_factory = router_factory
         self._attempts, self._delay, self._sleep = fetch_attempts, retry_delay_s, sleep
         self._budget, self._reserve, self._now = time_budget_s, llm_reserve_s, now
@@ -591,7 +595,7 @@ class RecommendationWorkflow:
         report = advise_chips(
             snap,
             _team_from(s["team"]),
-            load_used_chips(self.store.path.parent / "team.json"),
+            self._fetch_used_chips(),
             ChipRules(horizon=rules.horizon),
             proj=_proj_from(s["projections"]),
         )

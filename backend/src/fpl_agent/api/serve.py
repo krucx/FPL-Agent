@@ -11,7 +11,10 @@ import uvicorn
 
 from fpl_agent.api.app import create_app
 
-HOST = "127.0.0.1"  # never configurable: the page is for this Mac only
+HOST = "127.0.0.1"  # the page is for this Mac only
+# Only the container sets this: it must listen on its own interface, and Compose publishes the
+# port on the host loopback address only.
+BIND_HOST = os.getenv("FPL_BIND_HOST", HOST)
 
 
 def add_parser(sub: Any) -> None:
@@ -32,7 +35,7 @@ def run(args: argparse.Namespace) -> int:
             schedule_enabled=args.scheduled,
             review_url=os.getenv("FPL_REVIEW_URL", f"http://{HOST}:{args.port}/review"),
         ),
-        HOST,
+        BIND_HOST,
         args.port,
     )
     return 0

@@ -87,6 +87,8 @@ def test_llm_call_is_inside_its_trace_span(fake: Callable[..., FakeBackend]) -> 
     assert span.name == "llm.call"
     assert span.attributes["llm.prompt_name"] == "explain"
     assert span.attributes["llm.prompt_version"] == "explain-v1"
+    assert span.attributes["llm.model"] == "model"
+    assert "llm.latency_s" in span.attributes and "llm.cost" in span.attributes
     assert "private prompt" not in repr(span.attributes)
     provider.shutdown()
 

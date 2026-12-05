@@ -26,5 +26,5 @@ flowchart LR
 
 ## 4. Examples
 
-The deterministic comparison and service tests are in [`backend/tests/retro`](../../backend/tests/retro). Metrics include `fpl_llm_calls_total`, `fpl_llm_input_tokens_total`, `fpl_llm_output_tokens_total`, and `fpl_llm_cost_units_total`; the latter is an estimate and stays zero unless rates are configured. View them on **FPL LLM Cost**. A narrative trace is available through its Run Trace link in Langfuse; deterministic-only retrospectives may have no LLM call.
+The deterministic comparison and service tests are in [`backend/tests/retro`](../../backend/tests/retro). Metrics include `fpl_llm_calls_total`, `fpl_llm_input_tokens_total`, `fpl_llm_output_tokens_total`, and `fpl_llm_cost_units_total`; the latter is an estimate and stays zero unless rates are configured. View them on **FPL LLM Cost**. A narrative trace is available through its Run Trace link in Grafana (Tempo); deterministic-only retrospectives may have no LLM call.
 

@@ -35,7 +35,7 @@ fpl-login:
 	cd backend && uv run fpl-login
 
 up:
-	docker compose -f compose.yaml up --build -d
+	docker compose -f compose.yaml up --build -d --remove-orphans
 
 down:
-	docker compose -f compose.yaml down
+	docker compose -f compose.yaml down --remove-orphans

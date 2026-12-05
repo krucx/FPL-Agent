@@ -26,5 +26,5 @@ flowchart LR
 
 ## 4. Examples
 
-The review fixture is [`frontend/src/review/fixtures.ts`](../../frontend/src/review/fixtures.ts). The edit legality and revalidation examples are in [`backend/tests/review/test_review_api.py`](../../backend/tests/review/test_review_api.py). The review endpoint records `fpl_stale_plan_checks_total`; inspect it in Prometheus or **FPL Agent Health** alongside `fpl_run_total`. The run's Trace link opens its recommendation trace in Langfuse; review edits do not create an LLM trace.
+The review fixture is [`frontend/src/review/fixtures.ts`](../../frontend/src/review/fixtures.ts). The edit legality and revalidation examples are in [`backend/tests/review/test_review_api.py`](../../backend/tests/review/test_review_api.py). The review endpoint records `fpl_stale_plan_checks_total`; inspect it in Prometheus or **FPL Agent Health** alongside `fpl_run_total`. The run's Trace link opens its recommendation trace in Grafana (Tempo); review edits do not create an LLM trace.
 

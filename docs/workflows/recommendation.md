@@ -27,5 +27,5 @@ flowchart LR
 
 ## 4. Examples
 
-Use [the trimmed Snapshot excerpt](snapshot-excerpt.json); it is copied from the checked-in fixture, not a live team. For a real run, open its History Trace link in Langfuse and inspect `recommendation.run` and child stage spans; setup is in [`infra/README.md`](../../infra/README.md). Grafana's **FPL Runs** dashboard plots `fpl_run_duration_seconds`, `fpl_workflow_stage_duration_seconds`, `fpl_grounding_failures_total`, and `fpl_run_total`; the per-run call count is `fpl_run_llm_calls_total`. Sample workflow payloads are in [`backend/tests/workflow`](../../backend/tests/workflow).
+Use [the trimmed Snapshot excerpt](snapshot-excerpt.json); it is copied from the checked-in fixture, not a live team. For a real run, open its History Trace link (Grafana, Tempo) and inspect `recommendation.run` and child stage spans; setup is in [`infra/README.md`](../../infra/README.md). Grafana's **FPL Runs** dashboard plots `fpl_run_duration_seconds`, `fpl_workflow_stage_duration_seconds`, `fpl_grounding_failures_total`, and `fpl_run_total`; the per-run call count is `fpl_run_llm_calls_total`. Sample workflow payloads are in [`backend/tests/workflow`](../../backend/tests/workflow).
 

@@ -1,38 +1,19 @@
 #!/bin/sh
-# Lint infra files: launchd plists (plutil) and shell scripts (sh -n). No-op until files exist.
+# Lint infra files: launchd plists (plutil), shell scripts (sh -n) and the Compose stack.
 set -eu
 cd "$(dirname "$0")"
 for f in launchd/*.plist; do [ -e "$f" ] && plutil -lint "$f"; done
 for f in *.sh; do sh -n "$f"; done
 python3 -m py_compile notify-host.py
-sh -n langfuse/init.sh
-ruby -e 'require "yaml"; YAML.parse_file("langfuse/docker-compose.yml"); text = File.read("langfuse/docker-compose.yml"); abort "missing Compose services" unless text.include?("  langfuse-web:") && text.include?("  postgres:")'
 if command -v docker >/dev/null 2>&1; then
-  created_langfuse_env=false
-  if [ ! -e langfuse/.env ]; then
-    cat > langfuse/.env <<'EOF'
-DATABASE_URL=postgresql://postgres:compose-test-only@postgres:5432/postgres
-POSTGRES_PASSWORD=compose-test-only
-SALT=compose-test-only
-ENCRYPTION_KEY=compose-test-only
-NEXTAUTH_SECRET=compose-test-only
-CLICKHOUSE_PASSWORD=compose-test-only
-REDIS_AUTH=compose-test-only
-MINIO_ROOT_PASSWORD=compose-test-only
-LANGFUSE_S3_EVENT_UPLOAD_SECRET_ACCESS_KEY=compose-test-only
-LANGFUSE_S3_MEDIA_UPLOAD_SECRET_ACCESS_KEY=compose-test-only
-LANGFUSE_S3_BATCH_EXPORT_SECRET_ACCESS_KEY=compose-test-only
-EOF
-    created_langfuse_env=true
-  fi
-  FPL_DATA_DIR=/tmp/fpl-test-data FPL_CREDENTIAL_DIR=/tmp/fpl-test-secret LANGFUSE_PUBLIC_KEY=pk-test \
-    LANGFUSE_SECRET_KEY=sk-test LANGFUSE_AUTH_B64=cGstdGVzdDpzay10ZXN0 \
-    docker compose -f ../compose.yaml config --quiet
-  if [ "$created_langfuse_env" = true ]; then rm -f langfuse/.env; fi
+  services=$(FPL_DATA_DIR=/tmp/fpl-test-data FPL_CREDENTIAL_DIR=/tmp/fpl-test-secret \
+    docker compose -f ../compose.yaml config --services | sort | tr '\n' ' ')
+  [ "$services" = "backend grafana prometheus tempo " ] || { echo "unexpected services: $services"; exit 1; }
 fi
 grep -q 'FPL_DRY_RUN: "1"' ../compose.yaml
-grep -q '127.0.0.1:' ../compose.yaml
+grep -q '127.0.0.1:8080:8000' ../compose.yaml
 grep -q 'FPL_CREDENTIAL_DIR' ../compose.yaml
 grep -q 'FPL_NOTIFICATION_QUEUE_DIR' ../compose.yaml
 grep -q '^data$' ../.dockerignore
+if grep -rqi 'langfuse' ../compose.yaml ../.env.example; then echo "Langfuse is gone"; exit 1; fi
 echo "infra ok"

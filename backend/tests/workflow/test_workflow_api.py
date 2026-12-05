@@ -125,8 +125,7 @@ def test_a_run_on_demand_returns_the_explained_plan(tmp_path: Path) -> None:
 
 
 def test_run_history_lists_past_plans_and_links_to_traces(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("LANGFUSE_HOST", "http://localhost:3000")
-    monkeypatch.setenv("LANGFUSE_PROJECT_ID", "local-project")
+    monkeypatch.setenv("FPL_GRAFANA_URL", "http://localhost:3001")
     client = client_for(tmp_path, [reply(GOOD_EXPLANATION)])
     newest_id = client.post("/api/runs").json()["run_id"]
     store: AgentStore = client.app.state.workflow.store  # type: ignore[attr-defined]
@@ -138,7 +137,8 @@ def test_run_history_lists_past_plans_and_links_to_traces(tmp_path: Path, monkey
 
     assert [run["run_id"] for run in history] == [newest_id, "older"]
     assert history[0]["plan"] is not None
-    assert history[1]["trace_url"] == "http://localhost:3000/project/local-project/traces/abc123"
+    assert history[1]["trace_url"].startswith("http://localhost:3001/explore?")
+    assert "abc123" in history[1]["trace_url"]
 
 
 def test_metrics_api_aggregates_run_and_outcome_metrics(tmp_path: Path) -> None:

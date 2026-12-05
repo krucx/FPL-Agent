@@ -101,8 +101,8 @@ class ReviewService:
         data_dir: Path,
         *,
         rules: Callable[[], PlanRules] = PlanRules,
-        used_chips: Callable[[], list[UsedChip]] | None = None,
-        fetch_account: Callable[[], tuple[Team, int | None, int | None, list[UsedChip]]]
+        used_chips: Callable[[], list[UsedChip] | None] | None = None,
+        fetch_account: Callable[[], tuple[Team, int | None, int | None, list[UsedChip] | None]]
         | None = None,
         applier: PlanApplier | None = None,
         dry_run: bool = True,
@@ -278,7 +278,7 @@ class ReviewService:
 
     @staticmethod
     def _chip_advice(
-        snap: Snapshot, team: Team, used: list[UsedChip], proj: dict[int, Projection]
+        snap: Snapshot, team: Team, used: list[UsedChip] | None, proj: dict[int, Projection]
     ) -> ChipReport:
         try:
             return advise(snap, team, used, proj=proj)
@@ -784,7 +784,7 @@ class ReviewService:
             raise NoSnapshotError("no stored Snapshot; run `fpl-agent snapshot` first")
         return stored_snap
 
-    def _team_data(self) -> tuple[Team, int | None, int | None, list[UsedChip]]:
+    def _team_data(self) -> tuple[Team, int | None, int | None, list[UsedChip] | None]:
         if self._fetch_account is not None:
             return self._fetch_account()
         team, captain, vice = load_team(self._dir / "team.json")

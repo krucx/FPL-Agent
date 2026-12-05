@@ -2,7 +2,7 @@
 
 ## 1. Information sources
 
-Chip availability and windows come from the season rules in the current [Snapshot](../GLOSSARY.md#snapshot), and used chips come from signed-in account data or the local team data. Projection inputs are computed from the same Snapshot. No season window or chip count is hard-coded. The review includes chip advice with the Plan; the owner confirms a chip through the `play_chip` field on `POST /api/plans/{plan_id}/approve`.
+Chip availability and windows come from the season rules in the current [Snapshot](../GLOSSARY.md#snapshot). Signed-in used-chip history comes from `/my-team/{entry}/`: `status_for_entry: "played"` records carry the Gameweeks in `played_by_entry`. The public `/entry/{entry}/history/` chip list cross-checks those records when it is available. The local fallback is `chips_used` in `team.json`. If neither source can establish history, chip icons and recommendations are withheld with “Chip history unavailable: sign in to check”; unknown history is never treated as an empty used-chip list. Projection inputs are computed from the same Snapshot. No season window or chip count is hard-coded. The review includes chip advice with the Plan; the owner confirms a chip through the `play_chip` field on `POST /api/plans/{plan_id}/approve`.
 
 ## 2. Strategy
 

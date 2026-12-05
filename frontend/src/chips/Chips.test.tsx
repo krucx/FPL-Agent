@@ -2,6 +2,7 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { ReviewPage } from "../review/ReviewPage";
+import { clearReviewMemoryCache } from "../review/ReviewPage";
 import { review } from "../review/fixtures";
 import type { ChipReport } from "./types";
 
@@ -26,6 +27,7 @@ const withChip = { ...review, chips, plan: { ...review.plan, chip: "bboost" } };
 
 let bodies: unknown[];
 beforeEach(() => {
+  clearReviewMemoryCache();
   bodies = [];
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     const key = `${init?.method ?? "GET"} ${url}`;
@@ -72,6 +74,20 @@ test("a Plan without a selected chip shows the verdict inline", async () => {
     : new Response("{}", { status: 404 })));
   render(<ReviewPage />);
   expect(await screen.findByText("Hold: No chip meets its threshold today.")).toBeTruthy();
+});
+
+test("chip history that cannot be read is shown instead of empty available chips", async () => {
+  const unavailable: ChipReport = {
+    slots: [], advice: [], recommended: null, warnings: ["Chip history unavailable: sign in to check"],
+  };
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => `${init?.method ?? "GET"} ${url}` === "GET /api/review"
+    ? new Response(JSON.stringify({ ...review, chips: unavailable }))
+    : new Response("{}", { status: 404 })));
+  const user = userEvent.setup();
+  render(<ReviewPage />);
+  await user.click(await screen.findByRole("button", { name: "Chip status" }));
+  expect(await screen.findByText("Chip history unavailable: sign in to check")).toBeTruthy();
+  expect(screen.queryByRole("list", { name: "Chip windows" })).toBeNull();
 });
 
 test("approving does not play the chip unless it is confirmed separately", async () => {

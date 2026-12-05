@@ -26,6 +26,7 @@ const withChip = { ...review, chips, plan: { ...review.plan, chip: "bboost" } };
 
 let bodies: unknown[];
 beforeEach(() => {
+  window.localStorage?.removeItem("fpl-section:chip-advice");
   bodies = [];
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     const key = `${init?.method ?? "GET"} ${url}`;

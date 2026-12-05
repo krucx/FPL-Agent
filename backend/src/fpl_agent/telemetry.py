@@ -1,4 +1,4 @@
-"""Optional OpenTelemetry export to a local Langfuse instance.
+"""Optional OpenTelemetry export: traces to Grafana Tempo, metrics for Prometheus to scrape.
 
 Tracing is deliberately disabled unless ``FPL_OBSERVABILITY_ENABLED=1``. Span attributes
 contain operational metadata only; prompts, model responses, credentials and player data must
@@ -7,14 +7,14 @@ never be attached to spans.
 
 from __future__ import annotations
 
-import base64
+import json
 import logging
 import os
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 
 from opentelemetry import metrics
+from opentelemetry.exporter.prometheus import PrometheusMetricReader
 from opentelemetry.sdk.metrics import MeterProvider
-from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SpanExporter
@@ -30,8 +30,8 @@ def setup_tracing(
 ) -> TracerProvider:
     """Create a provider; export nothing by default and never persist trace data locally.
 
-    ``exporter`` is the seam used by tests. Production export targets Langfuse's OTLP/HTTP
-    endpoint and obtains the auth credentials only from the process environment.
+    ``exporter`` is the seam used by tests. Production export targets Tempo's OTLP/HTTP endpoint,
+    which needs no credentials.
     """
     active = enabled if enabled is not None else os.getenv("FPL_OBSERVABILITY_ENABLED") == "1"
     provider = TracerProvider(
@@ -53,30 +53,15 @@ def setup_tracing(
     for handler in root_logger.handlers:
         handler.addFilter(TraceContextLogFilter())
     if exporter is None:
-        public_key = os.getenv("LANGFUSE_PUBLIC_KEY")
-        secret_key = os.getenv("LANGFUSE_SECRET_KEY")
-        if not public_key or not secret_key:
-            raise RuntimeError(
-                "Langfuse tracing requires LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY"
-            )
         from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
         from opentelemetry.sdk.trace.export import BatchSpanProcessor
 
         endpoint = os.getenv(
-            "LANGFUSE_OTLP_ENDPOINT",
-            "http://localhost:3000/api/public/otel/v1/traces",
+            "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "http://localhost:4318/v1/traces"
         )
         if not _is_local_http_url(endpoint):
-            raise RuntimeError("Langfuse OTLP endpoint must use localhost or a loopback address")
-        auth = base64.b64encode(f"{public_key}:{secret_key}".encode()).decode()
-        exporter = OTLPSpanExporter(
-            endpoint=endpoint,
-            headers={
-                "Authorization": f"Basic {auth}",
-                "x-langfuse-ingestion-version": "4",
-            },
-        )
-        provider.add_span_processor(BatchSpanProcessor(exporter))
+            raise RuntimeError("OTLP trace endpoint must use localhost or a loopback address")
+        provider.add_span_processor(BatchSpanProcessor(OTLPSpanExporter(endpoint=endpoint)))
     else:
         from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 
@@ -87,22 +72,24 @@ def setup_tracing(
 
 
 def setup_metrics() -> MeterProvider:
-    """Export operational OTel metrics to the local collector via OTLP/HTTP."""
+    """Collect OTel metrics into the Prometheus registry that ``/metrics`` serves."""
     global _metrics_provider
     if _metrics_provider is not None:
         return _metrics_provider
-    from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
-
-    endpoint = os.getenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "http://localhost:4318/v1/metrics")
-    if not _is_local_http_url(endpoint):
-        raise RuntimeError("OTel metrics endpoint must use localhost or a loopback address")
-    reader = PeriodicExportingMetricReader(OTLPMetricExporter(endpoint=endpoint))
     meter_provider = MeterProvider(
-        resource=Resource.create({"service.name": "fpl-agent"}), metric_readers=[reader]
+        resource=Resource.create({"service.name": "fpl-agent"}),
+        metric_readers=[PrometheusMetricReader()],
     )
     metrics.set_meter_provider(meter_provider)
     _metrics_provider = meter_provider
     return meter_provider
+
+
+def metrics_text() -> bytes:
+    """The Prometheus exposition text for the process-wide registry."""
+    from prometheus_client import generate_latest
+
+    return generate_latest()
 
 
 def shutdown_metrics() -> None:
@@ -121,28 +108,33 @@ def record_llm_metrics(
         meter.create_counter("fpl_llm_input_tokens_total").add(input_tokens)
     if output_tokens is not None:
         meter.create_counter("fpl_llm_output_tokens_total").add(output_tokens)
+    meter.create_counter("fpl_llm_cost_units_total").add(llm_cost(input_tokens, output_tokens))
+
+
+def llm_cost(input_tokens: int | None, output_tokens: int | None) -> float:
+    """Estimated cost in the configured units; zero unless per-million rates are set."""
     input_rate = float(os.getenv("FPL_LLM_INPUT_COST_PER_MILLION", "0"))
     output_rate = float(os.getenv("FPL_LLM_OUTPUT_COST_PER_MILLION", "0"))
-    cost = ((input_tokens or 0) * input_rate + (output_tokens or 0) * output_rate) / 1_000_000
-    meter.create_counter("fpl_llm_cost_units_total").add(cost)
+    return ((input_tokens or 0) * input_rate + (output_tokens or 0) * output_rate) / 1_000_000
 
 
 def trace_url(trace_id: str | None) -> str | None:
-    """Return the private project trace link when its non-secret ID is configured."""
-    project_id = os.getenv("LANGFUSE_PROJECT_ID")
-    if not trace_id or not project_id:
+    """Grafana Explore link to the trace in Tempo, when the Grafana URL is configured."""
+    host = os.getenv("FPL_GRAFANA_URL", "").rstrip("/")
+    if not trace_id or not host or not _is_local_http_url(host):
         return None
-    host = os.getenv("LANGFUSE_HOST", "http://localhost:3000").rstrip("/")
-    if not _is_local_http_url(host):
-        return None
-    return f"{host}/project/{project_id}/traces/{trace_id}"
+    pane = {
+        "datasource": "tempo",
+        "queries": [{"refId": "A", "queryType": "traceql", "query": trace_id}],
+    }
+    return f"{host}/explore?left={quote(json.dumps(pane, separators=(',', ':')))}"
 
 
 def _is_local_http_url(value: str) -> bool:
     parsed = urlsplit(value)
     return (
         parsed.scheme in {"http", "https"}
-        and parsed.hostname in {"localhost", "127.0.0.1", "::1", "otel-collector", "langfuse-web"}
+        and parsed.hostname in {"localhost", "127.0.0.1", "::1", "tempo"}
         and parsed.username is None
         and parsed.password is None
     )

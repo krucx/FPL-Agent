@@ -139,7 +139,7 @@ FPL-Agent/
   backend/          Python: FastAPI, LangGraph workflows, FPL client, optimiser, applier, scheduler
   frontend/         React (Vite + TypeScript): review UI with swipe
   evals/            Datasets (historical GW snapshots), eval runners, scorers
-  infra/            Docker Compose (Langfuse + its stores), launchd service files
+  infra/            Docker Compose (backend, Prometheus, Grafana, Tempo), launchd service files
   docs/
     requirement-spec/   this spec
 ```
@@ -177,7 +177,7 @@ FPL-Agent/
 ## 9. Observability
 
 - **OpenTelemetry** instrumentation across the backend, with every workflow run, graph node, LLM call, FPL request, solver run and apply step as spans in one trace.
-- **Langfuse, self-hosted** (Docker, free) as the trace and LLM-observability store: traces, spans, metrics, prompt versions, datasets and eval scores.
+- **Grafana Tempo and Prometheus, self-hosted** (Docker, free) as the trace and metrics stores, viewed in Grafana: spans for LLM calls (model, prompt name and version, tokens, cost, latency), metrics and dashboards. Langfuse was removed (ADR 0008).
 - **Metrics:** run duration, node failures, LLM latency and calls per run, grounding-validator rejections, apply success rate, projected vs. actual points, and points gained from the agent vs. my overrides.
 - Structured logs linked to their traces. No credentials or session cookies are ever logged.
 - "Scans": scheduled health checks (FPL API reachable, auth valid, chips state, upcoming deadline, run status), recorded as traces.
@@ -191,11 +191,11 @@ FPL-Agent/
   - Grounding: rate of ungrounded claims (must be 0), schema validity.
   - Preference adherence: does the team respect my strategy, locks and formation rules.
   - Explanation quality: LLM-as-judge with a rubric (secondary score only).
-- **Compare** prompts and models side by side in Langfuse. Eval runs use the same router and subscriptions, with a configurable call cap.
+- **Compare** prompts and models side by side in the eval reports. Eval runs use the same router and subscriptions, with a configurable call cap.
 
 ## 11. Cost
 
-- Everything is free and open-source or self-hosted: LangGraph, FastAPI, React, PuLP/OR-Tools, SQLite, Langfuse, OpenTelemetry, the FPL API and the Google Calendar API.
+- Everything is free and open-source or self-hosted: LangGraph, FastAPI, React, PuLP/OR-Tools, SQLite, Grafana, Tempo, Prometheus, OpenTelemetry, the FPL API and the Google Calendar API.
 - The only cost is LLM usage, which draws from my existing Claude (and optionally ChatGPT/Codex) subscriptions.
 
 ## 12. Deferred (post-v1)

@@ -30,5 +30,5 @@ flowchart LR
 
 ## 4. Examples
 
-Timing, stale-player, and re-check behavior are tested in [`backend/tests/test_schedule.py`](../../backend/tests/test_schedule.py). Scheduler state is stored in `data/schedule.json`; the tests use temporary directories and simulated deadlines. Watch `fpl_run_total`, `fpl_run_duration_seconds`, and `fpl_workflow_stage_duration_seconds` in **FPL Runs** and **FPL Agent Health**. Re-check Runs have their own History Trace link in Langfuse.
+Timing, stale-player, and re-check behavior are tested in [`backend/tests/test_schedule.py`](../../backend/tests/test_schedule.py). Scheduler state is stored in `data/schedule.json`; the tests use temporary directories and simulated deadlines. Watch `fpl_run_total`, `fpl_run_duration_seconds`, and `fpl_workflow_stage_duration_seconds` in **FPL Runs** and **FPL Agent Health**. Re-check Runs have their own History Trace link in Grafana (Tempo).
 

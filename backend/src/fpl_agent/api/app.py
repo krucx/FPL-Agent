@@ -41,13 +41,15 @@ from fpl_agent.retro import RetrospectiveService
 from fpl_agent.review.service import ReviewService, load_team
 from fpl_agent.schedule import REVIEW_URL, Scheduler
 from fpl_agent.snapshot import Snapshot
-from fpl_agent.telemetry import setup_tracing, shutdown_metrics
+from fpl_agent.telemetry import metrics_text, setup_tracing, shutdown_metrics
 from fpl_agent.workflow.api import workflow_router
 from fpl_agent.workflow.graph import SnapshotSource, live_snapshot
 from fpl_agent.workflow.service import WorkflowService, team_file
 
 LOCAL_HOSTS = ["localhost", "127.0.0.1", "[::1]", "testserver"]
-FRONTEND_DIST = Path(__file__).resolve().parents[4] / "frontend" / "dist"
+FRONTEND_DIST = Path(
+    os.getenv("FPL_FRONTEND_DIST") or Path(__file__).resolve().parents[4] / "frontend" / "dist"
+)
 
 
 class SpaFiles(StaticFiles):
@@ -78,6 +80,7 @@ def create_app(
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> FastAPI:
     provider = setup_tracing()
+    extra_hosts = [h for h in os.getenv("FPL_ALLOWED_HOSTS", "").split(",") if h]
     image_cache = ImageCache(Path(data_dir))
     stop_warmup = threading.Event()
 
@@ -148,7 +151,7 @@ def create_app(
     def health() -> dict[str, str]:
         return {"status": "ok"}
 
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=LOCAL_HOSTS)
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=LOCAL_HOSTS + extra_hosts)
     snapshot_source = fetch_snapshot or (
         live_snapshot(tracer=provider.get_tracer("fpl_agent"), now=now)
         if schedule_enabled
@@ -305,6 +308,12 @@ def create_app(
         app.state.scheduler = scheduler
         threading.Thread(target=_scheduler_loop, args=(scheduler,), daemon=True).start()
     app.include_router(retro_router, prefix="/api")
+    if os.getenv("FPL_METRICS_ENABLED") == "1":
+
+        @app.get("/metrics", include_in_schema=False)
+        def metrics_endpoint() -> Response:
+            return Response(metrics_text(), media_type="text/plain; version=0.0.4")
+
     if frontend_dist is not None and frontend_dist.is_dir():
         app.mount("/", SpaFiles(directory=frontend_dist, html=True), name="frontend")
     return app

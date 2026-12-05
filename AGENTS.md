@@ -47,6 +47,7 @@ decision in `docs/adr/` or `docs/GLOSSARY.md` differs from the spec, the ADR and
   decisions in [docs/adr](docs/adr) when changing domain behaviour. See
   [docs/agents/domain.md](docs/agents/domain.md).
 - UI/UX overhaul: read [docs/requirement-spec/decisions-ui-v0.1.md](docs/requirement-spec/decisions-ui-v0.1.md) before changing any screen.
+- Docker Compose runs four containers (backend, Prometheus, Grafana, Tempo); the backend serves the built page at `http://127.0.0.1:8080`. See [ADR 0008](docs/adr/0008-slim-compose-stack.md) and [infra/README.md](infra/README.md). Telemetry is OpenTelemetry spans to Tempo and a `/metrics` endpoint for Prometheus; never attach prompt or response text or player data.
 - Planned layout: `backend/` (Python, FastAPI, LangGraph), `frontend/` (React, Vite,
   TypeScript), `evals/`, `infra/`. See the spec, section 7.
 

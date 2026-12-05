@@ -1,3 +1,11 @@
+# Build context is the repository root. One image: the API, the scheduler and the built page.
+FROM node:20-alpine@sha256:fb4cd12c85ee03686f6af5362a0b0d56d50c58a04632e6c0fb8363f609372293 AS frontend
+WORKDIR /app
+COPY frontend/package*.json ./
+RUN npm ci
+COPY frontend ./
+RUN npm run build
+
 FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS build
 WORKDIR /app
 COPY backend/pyproject.toml backend/uv.lock ./
@@ -5,9 +13,10 @@ COPY backend/src ./src
 RUN pip install --no-cache-dir uv==0.7.12 && uv sync --frozen --no-dev
 
 FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
-ENV PATH="/app/.venv/bin:$PATH" PYTHONUNBUFFERED=1
+ENV PATH="/app/.venv/bin:$PATH" PYTHONUNBUFFERED=1 FPL_FRONTEND_DIST=/app/frontend-dist
 WORKDIR /app
 COPY --from=build /app/.venv /app/.venv
+COPY --from=frontend /app/dist /app/frontend-dist
 COPY backend/src ./src
 RUN useradd --uid 10001 --create-home app && mkdir -p /data && chown -R app:app /data /app
 USER app

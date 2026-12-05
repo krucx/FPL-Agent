@@ -25,5 +25,5 @@ flowchart LR
 
 ## 4. Examples
 
-The card payload and test response examples live in [`backend/tests/workflow/test_workflow_api.py`](../../backend/tests/workflow/test_workflow_api.py); the browser's example review data is [`frontend/src/review/fixtures.ts`](../../frontend/src/review/fixtures.ts). Find its trace in Langfuse from the Run's History Trace link. Metrics to compare are `fpl_workflow_stage_duration_seconds`, `fpl_llm_calls_total`, and `fpl_grounding_failures_total`, on **FPL Runs**, **FPL LLM Cost**, and **FPL Agent Health** respectively.
+The card payload and test response examples live in [`backend/tests/workflow/test_workflow_api.py`](../../backend/tests/workflow/test_workflow_api.py); the browser's example review data is [`frontend/src/review/fixtures.ts`](../../frontend/src/review/fixtures.ts). Find its trace in Grafana (Tempo) from the Run's History Trace link. Metrics to compare are `fpl_workflow_stage_duration_seconds`, `fpl_llm_calls_total`, and `fpl_grounding_failures_total`, on **FPL Runs**, **FPL LLM Cost**, and **FPL Agent Health** respectively.
 

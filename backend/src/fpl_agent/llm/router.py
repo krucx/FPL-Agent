@@ -19,7 +19,7 @@ import jsonschema
 from opentelemetry.trace import Tracer
 
 from fpl_agent.llm.backends import Backend, BackendError, UsageLimitError, redact
-from fpl_agent.telemetry import record_llm_metrics
+from fpl_agent.telemetry import llm_cost, record_llm_metrics
 
 MAX_GROUNDING_ATTEMPTS = 2
 
@@ -197,6 +197,7 @@ class Router:
                     for key, value in rec.__dict__.items():
                         if value is not None:
                             span.set_attribute(f"llm.{key}", value)
+                    span.set_attribute("llm.cost", llm_cost(rec.input_tokens, rec.output_tokens))
                 self._record(rec)
                 record_llm_metrics(
                     provider=choice.provider,

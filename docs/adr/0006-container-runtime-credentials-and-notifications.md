@@ -1,6 +1,6 @@
 # ADR 0006: Container runtime credentials and notifications
 
-- **Status:** accepted; the credential decisions are superseded by ADR 0007
+- **Status:** accepted; the credential decisions are superseded by ADR 0007 and the telemetry decision by ADR 0008
 - **Date:** 2026-12-05
 - **Context:** the full application runs in Docker Compose, whose containers cannot access the
   macOS Keychain or post native macOS notifications. FPL refresh tokens and notification content
@@ -22,7 +22,7 @@
   retain their own named volumes.
 - Compose binds published ports to `127.0.0.1`; live writes remain disabled by default. Enabling
   them continues to require the existing Settings confirmation.
-- OpenTelemetry traces and metrics are sent to the local Collector. Operational metrics contain
+- (Superseded by ADR 0008: traces go to Tempo, Prometheus scrapes the backend.) Operational metrics contain
   only numeric measurements and bounded labels such as stage, provider, outcome, kind and cache
   result. Prompts, responses, credentials and player data are excluded.
 

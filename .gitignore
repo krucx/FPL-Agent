@@ -233,7 +233,6 @@ node_modules/
 
 # Playwright
 frontend/e2e/.data/
-docs/screenshots/ui/round3-115/
 frontend/test-results/
 frontend/playwright-report/
 docs/screenshots/

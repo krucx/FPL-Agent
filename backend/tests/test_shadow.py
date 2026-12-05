@@ -6,7 +6,7 @@ from pathlib import Path
 from fpl_agent.shadow import ShadowLog, build_report, make_run_records
 
 
-def test_run_log_captures_squad_and_candidates_over_horizon_without_odds(tmp_path: Path) -> None:
+def test_run_log_captures_squad_candidates_and_optional_odds_over_horizon(tmp_path: Path) -> None:
     records = make_run_records(
         run_id="run-1",
         gameweek=14,
@@ -15,10 +15,12 @@ def test_run_log_captures_squad_and_candidates_over_horizon_without_odds(tmp_pat
         team_ids={1},
         candidate_ids={2},
         elements=[
-            {"id": 1, "ep_next": "3.1", "penalties_order": 1},
-            {"id": 2, "ep_next": "4.2", "corners_and_indirect_freekicks_order": 2},
+            {"id": 1, "team": 1, "ep_next": "3.1", "penalties_order": 1},
+            {"id": 2, "team": 2, "ep_next": "4.2", "corners_and_indirect_freekicks_order": 2},
         ],
         projections={1: {14: 3.0, 15: 2.0}, 2: {14: 4.5, 15: 3.5}},
+        fixtures=[{"id": 90, "event": 14, "team_h": 1, "team_a": 9}],
+        fixture_odds={90: {"home_win": 1.7, "api_key": "do-not-log", "provider": "vendor"}},
     )
 
     assert [record["player_id"] for record in records] == [1, 2]
@@ -26,7 +28,8 @@ def test_run_log_captures_squad_and_candidates_over_horizon_without_odds(tmp_pat
     assert records[0]["signals"]["ep_next"] == 3.1
     assert records[0]["signals"]["penalties_order"] == 1
     assert records[1]["signals"]["corners_and_indirect_freekicks_order"] == 2
-    assert "odds" not in records[0]
+    assert records[0]["signals"]["odds"] == {"90": {"home_win": 1.7}}
+    assert records[1]["signals"]["odds"] == {}
 
 
 def test_log_is_bounded_and_replacing_a_run_does_not_duplicate_it(tmp_path: Path) -> None:

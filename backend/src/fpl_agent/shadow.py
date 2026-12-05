@@ -5,22 +5,36 @@ from __future__ import annotations
 import json
 import os
 import threading
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Protocol
 
 MAX_RECORDS = 20_000
+ODDS_FIELDS = frozenset(
+    {
+        "home_win",
+        "draw",
+        "away_win",
+        "home_clean_sheet",
+        "away_clean_sheet",
+        *(
+            f"goals_{side}_{line}"
+            for side in ("over", "under")
+            for line in ("0_5", "1_5", "2_5", "3_5", "4_5")
+        ),
+    }
+)
 
 
 # Explicit seam: odds stay disabled until the owner approves a provider in the PR.
 class OddsSource(Protocol):
-    def fetch(self, fixture_ids: set[int]) -> Mapping[int, Mapping[str, float]]: ...
+    def fetch(self, fixtures: Sequence[dict[str, Any]]) -> Mapping[int, Mapping[str, float]]: ...
 
 
 class DisabledOddsSource:
     """Off-by-default provider seam; the Run never makes an odds request."""
 
-    def fetch(self, fixture_ids: set[int]) -> Mapping[int, Mapping[str, float]]:
+    def fetch(self, fixtures: Sequence[dict[str, Any]]) -> Mapping[int, Mapping[str, float]]:
         return {}
 
 
@@ -34,10 +48,13 @@ def make_run_records(
     candidate_ids: set[int],
     elements: list[dict[str, Any]],
     projections: Mapping[int, Mapping[int, float]],
+    fixtures: Sequence[dict[str, Any]] = (),
+    fixture_odds: Mapping[int, Mapping[str, float]] | None = None,
 ) -> list[dict[str, Any]]:
     """Create one row per owned or shortlisted player, retaining the full Run Horizon."""
     by_id = {int(player["id"]): player for player in elements}
     selected = sorted((team_ids | candidate_ids) & by_id.keys())
+    fixture_odds = fixture_odds or {}
     rows = []
     for player_id in selected:
         player = by_id[player_id]
@@ -61,6 +78,17 @@ def make_run_records(
                     ),
                     "direct_freekicks_order": _integer(player.get("direct_freekicks_order")),
                     "penalties_order": _integer(player.get("penalties_order")),
+                    "odds": {
+                        str(fixture_id): _safe_odds(fixture_odds[fixture_id])
+                        for fixture in fixtures
+                        if fixture.get("event") is not None
+                        and int(fixture["event"]) in range(gameweek, gameweek + horizon)
+                        and int(player.get("team", -1))
+                        in (int(fixture["team_h"]), int(fixture["team_a"]))
+                        and fixture.get("id") is not None
+                        and (fixture_id := int(fixture["id"])) in fixture_odds
+                        and _safe_odds(fixture_odds[fixture_id])
+                    },
                 },
             }
         )
@@ -205,6 +233,15 @@ def render_report(report: dict[str, Any]) -> str:
         ]
     )
     return "\n".join(lines)
+
+
+def _safe_odds(markets: Mapping[str, float]) -> dict[str, float]:
+    """Keep only normalized numeric market fields; never persist provider metadata or keys."""
+    return {
+        key: number
+        for key, value in markets.items()
+        if key in ODDS_FIELDS and (number := _number(value)) is not None
+    }
 
 
 def _residual_summary(values: list[float]) -> dict[str, Any]:

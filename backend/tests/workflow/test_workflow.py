@@ -86,6 +86,7 @@ def test_runs_from_fetch_to_an_explained_plan(tmp_path: Path) -> None:
         "corners_and_indirect_freekicks_order": 2,
         "direct_freekicks_order": 1,
         "penalties_order": 1,
+        "odds": {},
     }
 
 
@@ -216,17 +217,6 @@ def test_a_run_finishes_well_within_five_minutes(tmp_path: Path) -> None:
 def test_call_cap_stops_llm_use_cleanly_and_still_gives_a_plan(tmp_path: Path, cap: int) -> None:
     store = AgentStore(tmp_path / "agent.db")
     store.save_preferences(Preferences(strategy="play it safe"))
-    snap = league_snapshot()
-    owned_id = team().players[0].player_id
-    owned = next(player for player in snap.bootstrap["elements"] if player["id"] == owned_id)
-    owned.update(
-        {
-            "ep_next": "2.5",
-            "corners_and_indirect_freekicks_order": 2,
-            "direct_freekicks_order": 1,
-            "penalties_order": 1,
-        }
-    )
     wf = make_workflow(
         tmp_path,
         [reply({**NO_OPINION, "risk_aversion": 1.0}), reply(GOOD_EXPLANATION)],
@@ -547,3 +537,18 @@ def test_a_run_still_waiting_after_the_retry_window_says_so_without_the_deadline
     assert run.failure is not None
     assert "FPL has not opened Gameweek 15 yet" in run.failure["message"]
     assert "Deadline" not in run.failure["message"]
+
+
+def test_failed_odds_fetch_does_not_fail_run(tmp_path: Path) -> None:
+    class FailingOdds:
+        def fetch(self, _fixtures):
+            raise RuntimeError("provider unavailable")
+
+    run = make_workflow(
+        tmp_path,
+        [reply(GOOD_EXPLANATION)],
+        odds_source=FailingOdds(),
+    ).run()
+
+    assert run.status == "done"
+    assert any("Betting odds unavailable" in notice for notice in run.notices)

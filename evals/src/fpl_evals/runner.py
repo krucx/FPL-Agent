@@ -55,6 +55,9 @@ class EvaluationResult:
     llm_calls: int
     score: ReplayScore
     preferences: dict[str, Any] = field(default_factory=dict)
+    judge_status: str = "not_requested"
+    judge_error: str | None = None
+    call_records: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def passed(self) -> bool:
@@ -107,6 +110,15 @@ def run_evaluation(
         raise ValueError("router call cap exceeds the requested eval session cap")
     observation = replay(history, router, prompt_version=prompt_version, dry_run=True)
     judge_score = observation.judge_explanation_score
+    judge_status = "scored" if judge_score is not None else "not_requested"
+    judge_error = None
+    if judge and judge_score is None:
+        if not observation.explanation:
+            judge_status = "skipped_no_explanation"
+        elif "eval_judge" not in router.config.nodes:
+            judge_status = "skipped_no_router_node"
+        else:
+            judge_status = "unavailable"
     if (
         judge
         and judge_score is None
@@ -128,12 +140,21 @@ def run_evaluation(
                 user_prompt,
                 prompt_version=f"{name}-{version}",
                 system=system_prompt,
-                schema={"type": "number", "minimum": 0, "maximum": 1},
+                # The configured CLI providers require a JSON object at the schema root.
+                schema={
+                    "type": "object",
+                    "properties": {"score": {"type": "number", "minimum": 0, "maximum": 1}},
+                    "required": ["score"],
+                    "additionalProperties": False,
+                },
             )
-            judge_score = float(judged.data)
-        except LlmUnavailable:
+            judge_score = float(judged.data["score"])
+            judge_status = "scored"
+        except LlmUnavailable as error:
             # The judge is secondary; replay scores remain available when its call fails or caps.
             judge_score = None
+            judge_status = "unavailable"
+            judge_error = str(error)
     calls = len(router.records)
     if calls > call_cap:
         raise RuntimeError("router exceeded the evaluation call cap")
@@ -187,4 +208,7 @@ def run_evaluation(
         calls,
         score,
         observation.preferences,
+        judge_status,
+        judge_error,
+        [asdict(record) for record in router.records],
     )

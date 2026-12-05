@@ -52,7 +52,7 @@ Run `make fpl-login`, then select a finished Gameweek from the current season:
 
 ```sh
 FPL_TEAM_ID=6309720 uv run fpl-eval replay --gameweek 12 \
-  --prompt-version explain-v1 --model claude-sonnet --call-cap 40
+  --prompt-version explain-v1 --model sonnet --call-cap 40
 ```
 
 Add `--judge` only for a local rubric call. The judge is optional and excluded from CI. Use
@@ -61,7 +61,7 @@ router node is used when present, otherwise it follows the generator model:
 
 ```sh
 FPL_TEAM_ID=6309720 uv run fpl-eval replay --gameweek 12 \
-  --prompt-version explain-v1 --model claude-sonnet --call-cap 40 --judge \
+  --prompt-version explain-v1 --model sonnet --call-cap 40 --judge \
   --judge-model judge-model-name --estimated-cost-per-call 0.01
 ```
 
@@ -77,6 +77,34 @@ machine-readable record. Use `--prompt-name` when a selected version does not ma
 name clear. Compare per-GW points deltas and effects before interpreting an overall average; a
 positive mean with a wide spread can hide inconsistent performance. Use `--data-dir` before or
 after `replay` to select the agent data directory.
+
+### Round 3 run and early report
+
+The full-season deterministic fallback replay (no LLM calls) is reproducible from a copied data
+folder with:
+
+```sh
+cd evals && uv run python ../docs/evals/run_deterministic_history.py \
+  --team-id 6309720 --data-dir /path/to/copied/data \
+  --output ../docs/evals/deterministic-gw1-13.json
+```
+
+This replay loads each player's historical summary so the candidate pool is based on the previous
+three player-history records, not the target Gameweek's points. It also reconstructs historical
+selling prices and club IDs from season-start costs, transfer records, player histories and
+fixtures. Target-GW minutes are used only to mask unrealised points during scoring. GW1 has no
+prior squad in current-season history and is listed as skipped. A historical template baseline is
+not available unless a template plan is supplied.
+
+Ticket #89 paid replays use the selected CLI model name `sonnet` (one session per Gameweek):
+
+```sh
+FPL_TEAM_ID=6309720 uv run fpl-eval --data-dir /path/to/copied/data replay \
+  --gameweek 3 --prompt-name explain --prompt-version explain-v1 \
+  --model sonnet --call-cap 40 --judge
+```
+
+The `claude-sonnet` convenience alias is normalized to `sonnet` by the CLI. No per-call monetary cost is available for the subscription CLI backends. See [the round-3 report](../docs/evals/round-3-early-results.md) for observed call counts, scores and limitations.
 
 ## Prompt files
 

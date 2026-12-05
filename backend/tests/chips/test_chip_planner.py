@@ -297,3 +297,16 @@ def test_auto_apply_can_never_play_a_chip():
 def test_rules_are_replaceable():
     assert replace(ChipRules(), expiry_warning_gws=1).expiry_warning_gws == 1
     assert player and OWNED_IDS
+
+
+def test_zero_value_wildcard_schedule_does_not_recommend_playing_now():
+    snap = replace(snap_with(chips=[chip("wildcard", GW, GW + 5)]), gameweek=GW + 1)
+
+    report = advise(snap, team(), [])
+
+    wildcard = next(entry for entry in report.schedule if entry.name == "wildcard")
+    assert wildcard.gameweek == snap.gameweek
+    assert wildcard.value == 0.0
+    assert report.verdict.action == "hold"
+    assert "0.0" in report.verdict.reason
+    assert "Play now" not in report.verdict.reason

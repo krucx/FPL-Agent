@@ -30,6 +30,8 @@ class EditRequest(BaseModel):
     transfer: dict[str, int] | None = None
     captain: int | None = None
     vice_captain: int | None = None
+    chip: str | None = None
+    confirm_discard: bool = False
     reset: bool = False
     undo: bool = False
 
@@ -117,11 +119,17 @@ def edit_plan(plan_id: str, body: EditRequest, request: Request) -> dict[str, An
             raise HTTPException(422, "swap needs out and in")
         swap = (body.swap["out"], body.swap["in"])
     try:
+        if "chip" in body.model_fields_set:
+            if body.model_fields_set - {"chip", "confirm_discard"}:
+                raise EditError("chip choice must be the only edit")
+            return _svc(request).choose_chip(
+                plan_id, body.chip, confirm_discard=body.confirm_discard
+            )
         if body.swap is None:
             edits = {
                 k: v
                 for k, v in body.model_dump(exclude_none=True).items()
-                if k != "swap" and (v is not False)
+                if k not in {"swap", "confirm_discard"} and (v is not False)
             }
             if len(edits) != 1:
                 raise EditError("make exactly one edit at a time")

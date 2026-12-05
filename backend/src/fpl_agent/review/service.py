@@ -95,6 +95,10 @@ class _Record:
     ban_sources: dict[int, str] | None = None
     bench_boost_scored: bool = False
     undo_bench_boost_scored: bool = False
+    original_chip: str | None = None
+    undo_chip: str | None = None
+    manual_edits: bool = False
+    undo_manual_edits: bool = False
 
 
 def load_team(path: Path) -> tuple[Team, int | None, int | None]:
@@ -188,6 +192,7 @@ class ReviewService:
             lock_sources=lock_sources,
             ban_sources=ban_sources,
             bench_boost_scored=chip == "bboost",
+            original_chip=chip,
         )
         view = self._plan_view(sq, record)
         club_ids = [sq.players[i]["team"] for i in [*record.signature]]
@@ -270,7 +275,7 @@ class ReviewService:
         chip = chips.recommended.name if chips.recommended else None
         plan = make_plan(latest, team, rec.rules, chip=chip)
         if rec.captain_override is not None:
-            plan = self._with_captain(squad, plan, rec.captain_override, strict=False)
+            plan = self._with_captain(squad, plan, rec.captain_override, strict=False, chip=chip)
         if rec.vice_override is not None:
             plan = self._with_vice(plan, rec.vice_override, strict=False)
         replacement = _Record(
@@ -404,7 +409,7 @@ class ReviewService:
             )
             rules = replace(rules, locks=rules.locks - {out_id})
             try:
-                plan = make_plan(rec.snap, rec.team, rules)
+                plan = make_plan(rec.snap, rec.team, rules, chip=rec.chip)
             except LocksClashError as e:
                 raise EditError("that swap clashes with: " + "; ".join(e.clashing)) from e
             except ValueError as e:
@@ -413,7 +418,7 @@ class ReviewService:
         if captain is not None:
             override = captain
         if override is not None:
-            plan = self._with_captain(sq, plan, override, strict=captain is not None)
+            plan = self._with_captain(sq, plan, override, strict=captain is not None, chip=rec.chip)
         if captain is not None and vice_override == captain:
             vice_override = None
         if vice_captain is not None:
@@ -430,8 +435,110 @@ class ReviewService:
             rec.chip,
             rec.chip_warnings,
             vice_override,
+            original_plan=rec.original_plan,
+            undo_plan=rec.plan,
+            edited=rec.edited,
+            lock_sources=rec.lock_sources,
+            ban_sources=rec.ban_sources,
+            bench_boost_scored=rec.bench_boost_scored,
+            undo_bench_boost_scored=rec.bench_boost_scored,
+            original_chip=rec.original_chip,
+            undo_chip=rec.chip,
+            manual_edits=rec.manual_edits
+            or swap is not None
+            or captain is not None
+            or vice_captain is not None,
+            undo_manual_edits=rec.manual_edits,
         )
         return self._plan_view(sq, new)
+
+    def choose_chip(
+        self, plan_id: str, chip: str | None, *, confirm_discard: bool = False
+    ) -> dict[str, Any]:
+        """Set or clear the owner's Chip choice and rebuild only what that choice requires."""
+        with self._state_lock:
+            rec = self._record(plan_id)
+            if chip == rec.chip:
+                raise EditError("that Chip is already selected")
+            allowed_names = {"wildcard", "freehit", "bboost", "3xc"}
+            if chip is not None:
+                report = (self._cached_review or {}).get("chips", {})
+                slot = next(
+                    (
+                        s
+                        for s in report.get("slots", [])
+                        if s.get("name") == chip and s.get("status") == "available"
+                    ),
+                    None,
+                )
+                if chip not in allowed_names or slot is None:
+                    raise EditError("that Chip is unavailable for this Gameweek")
+            replacing_squad = chip in {"wildcard", "freehit"}
+            if rec.manual_edits and replacing_squad and not confirm_discard:
+                raise EditError("confirm replacing your manual edits before choosing this Chip")
+
+            projection = project(rec.snap, rec.rules.horizon, rec.rules.risk_aversion)
+            squad = Squad(rec.snap, projection)
+            manual_edits = rec.manual_edits and not replacing_squad
+            if (
+                replacing_squad
+                or (chip is None and rec.chip in {"wildcard", "freehit"})
+                or not manual_edits
+            ):
+                plan = make_plan(rec.snap, rec.team, rec.rules, projections=projection, chip=chip)
+            else:
+                plan = rec.plan
+                if rec.chip == "bboost":
+                    bench_points = sum(projection[p].by_gameweek[plan.gameweek] for p in plan.bench)
+                    plan = replace(
+                        plan,
+                        projected_points=plan.projected_points - bench_points,
+                        net_gain=plan.net_gain - bench_points,
+                    )
+                if rec.chip == "3xc":
+                    captain_points = projection[plan.captain].by_gameweek[plan.gameweek]
+                    plan = replace(
+                        plan,
+                        projected_points=plan.projected_points - captain_points,
+                        net_gain=plan.net_gain - captain_points,
+                    )
+                if chip == "bboost":
+                    bench_points = sum(projection[p].by_gameweek[plan.gameweek] for p in plan.bench)
+                    plan = replace(
+                        plan,
+                        projected_points=plan.projected_points + bench_points,
+                        net_gain=plan.net_gain + bench_points,
+                    )
+                if chip == "3xc":
+                    captain = max(
+                        plan.starting_xi,
+                        key=lambda pid: (projection[pid].by_gameweek[plan.gameweek], -pid),
+                    )
+                    plan = self._with_captain(squad, plan, captain, strict=True)
+                    extra = projection[captain].by_gameweek[plan.gameweek]
+                    plan = replace(
+                        plan,
+                        projected_points=plan.projected_points + extra,
+                        net_gain=plan.net_gain + extra,
+                    )
+            original_plan = rec.original_plan or rec.plan
+            original_chip = rec.original_chip if rec.original_plan is not None else rec.chip
+            updated = replace(
+                rec,
+                plan=plan,
+                chip=chip,
+                signature=self._signature(rec.snap, plan, rec.team),
+                original_plan=original_plan,
+                original_chip=original_chip,
+                undo_plan=rec.plan,
+                undo_chip=rec.chip,
+                edited=True,
+                bench_boost_scored=chip == "bboost",
+                undo_bench_boost_scored=rec.bench_boost_scored,
+                manual_edits=manual_edits,
+                undo_manual_edits=rec.manual_edits,
+            )
+            return self._plan_view(squad, updated)
 
     def manual_edit(self, plan_id: str, edit: dict[str, Any]) -> dict[str, Any]:
         """Apply one exact owner edit. This path never invokes the optimiser."""
@@ -442,12 +549,15 @@ class ReviewService:
         rec = self._record(plan_id)
         original = rec.original_plan or rec.plan
         plan = rec.plan
+        selected_chip = rec.chip
         if edit.get("reset"):
             if edit != {"reset": True}:
                 raise EditError("reset must be the only edit")
             plan = original
             edited = False
-            bench_boost_scored = False
+            selected_chip = rec.original_chip
+            manual_edits = False
+            bench_boost_scored = selected_chip == "bboost"
         elif edit.get("undo"):
             if edit != {"undo": True}:
                 raise EditError("undo must be the only edit")
@@ -456,6 +566,8 @@ class ReviewService:
             plan = rec.undo_plan
             edited = plan != original
             bench_boost_scored = rec.undo_bench_boost_scored
+            selected_chip = rec.undo_chip
+            manual_edits = rec.undo_manual_edits
         else:
             kinds = [
                 key
@@ -549,6 +661,7 @@ class ReviewService:
                     else self._with_vice(plan, edit[kind], strict=True)
                 )
             edited = True
+            manual_edits = True
             bench_boost_scored = rec.bench_boost_scored
             if (rec.chip or "").lower().replace("_", " ") in {"bench boost", "bboost"}:
                 if not bench_boost_scored:
@@ -569,6 +682,10 @@ class ReviewService:
             edited=edited,
             bench_boost_scored=bench_boost_scored,
             undo_bench_boost_scored=rec.bench_boost_scored,
+            chip=selected_chip,
+            undo_chip=rec.chip,
+            manual_edits=manual_edits,
+            undo_manual_edits=rec.manual_edits,
         )
         problems = _edited_plan_grounding(plan, rec.snap)
         if problems:
@@ -733,7 +850,10 @@ class ReviewService:
             projected -= sq.proj[pid].by_gameweek[g0]
         for pid in plan.starting_xi:
             projected += sq.proj[pid].by_gameweek[g0]
-        projected += sq.proj[plan.captain].by_gameweek[g0] - sq.proj[before.captain].by_gameweek[g0]
+        captain_multiplier = 2 if chip == "3xc" else 1
+        projected += captain_multiplier * (
+            sq.proj[plan.captain].by_gameweek[g0] - sq.proj[before.captain].by_gameweek[g0]
+        )
         projected += sum(t.points_diff for t in plan.transfers) - sum(
             t.points_diff for t in before.transfers
         )
@@ -851,7 +971,32 @@ class ReviewService:
         extra = [*rec.chip_warnings, *(f"Fallback used: {f}" for f in self._fallbacks())]
         view = plan_view(sq, rec.plan, plan_id, old_prices=prices, extra_warnings=extra)
         view["chip"] = rec.chip
+        if rec.chip is not None:
+            no_chip = make_plan(rec.snap, rec.team, rec.rules, projections=sq.proj, chip=None)
+            without_chip_points = no_chip.projected_points
+            without_chip_hit_cost = no_chip.hit_cost
+            if rec.manual_edits and rec.chip == "bboost":
+                without_chip_points = rec.plan.projected_points - sum(
+                    sq.proj[pid].by_gameweek[rec.plan.gameweek] for pid in rec.plan.bench
+                )
+                without_chip_hit_cost = rec.plan.hit_cost
+            elif rec.manual_edits and rec.chip == "3xc":
+                without_chip_points = (
+                    rec.plan.projected_points
+                    - sq.proj[rec.plan.captain].by_gameweek[rec.plan.gameweek]
+                )
+                without_chip_hit_cost = rec.plan.hit_cost
+            view["chip_comparison"] = {
+                "projected_points_without_chip": round(without_chip_points, 2),
+                "hit_cost_without_chip": without_chip_hit_cost,
+                "projected_difference": round(
+                    round(rec.plan.projected_points, 2) - round(without_chip_points, 2), 2
+                ),
+            }
+        else:
+            view["chip_comparison"] = None
         view["edited_by_owner"] = rec.edited
+        view["has_manual_edits"] = rec.manual_edits
         view["explanation_scope"] = "describes_agent_plan" if rec.edited else "current_plan"
         grounding_problems = _edited_plan_grounding(rec.plan, rec.snap)
         view["grounding_valid"] = not grounding_problems
@@ -953,13 +1098,18 @@ class ReviewService:
         }
 
     @staticmethod
-    def _with_captain(sq: Squad, plan: Plan, captain: int, *, strict: bool) -> Plan:
+    def _with_captain(
+        sq: Squad, plan: Plan, captain: int, *, strict: bool, chip: str | None = None
+    ) -> Plan:
         if captain not in plan.starting_xi:
             if strict:
                 raise EditError("the captain must be in the starting XI")
             return plan
         g0 = sq.gws[0]
-        gain = sq.proj[captain].by_gameweek[g0] - sq.proj[plan.captain].by_gameweek[g0]
+        multiplier = 2 if chip == "3xc" else 1
+        gain = multiplier * (
+            sq.proj[captain].by_gameweek[g0] - sq.proj[plan.captain].by_gameweek[g0]
+        )
         vice = plan.vice_captain if plan.vice_captain != captain else plan.captain
         return replace(
             plan,
@@ -1046,6 +1196,10 @@ def _record_doc(rec: _Record) -> dict[str, Any]:
         "ban_sources": rec.ban_sources,
         "bench_boost_scored": rec.bench_boost_scored,
         "undo_bench_boost_scored": rec.undo_bench_boost_scored,
+        "original_chip": rec.original_chip,
+        "undo_chip": rec.undo_chip,
+        "manual_edits": rec.manual_edits,
+        "undo_manual_edits": rec.undo_manual_edits,
     }
 
 
@@ -1106,6 +1260,10 @@ def _record_from_doc(doc: dict[str, Any]) -> _Record:
         ban_sources=doc["ban_sources"],
         bench_boost_scored=doc["bench_boost_scored"],
         undo_bench_boost_scored=doc["undo_bench_boost_scored"],
+        original_chip=doc.get("original_chip"),
+        undo_chip=doc.get("undo_chip"),
+        manual_edits=doc.get("manual_edits", False),
+        undo_manual_edits=doc.get("undo_manual_edits", False),
     )
 
 

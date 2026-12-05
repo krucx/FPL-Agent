@@ -146,7 +146,7 @@ class RecommendationWorkflow:
         router_factory: Callable[[], Router],
         fetch_attempts: int = 3,
         retry_delay_s: float = 10.0,
-        open_wait_attempts: int = 20,
+        open_wait_attempts: int = 120,  # an hour: FPL took 33 minutes after the GW14 Deadline
         open_retry_delay_s: float = 30.0,
         time_budget_s: float = TIME_BUDGET_S,
         llm_reserve_s: float = LLM_RESERVE_S,

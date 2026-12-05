@@ -2,8 +2,10 @@
 
 The recorded bootstrap-static fixture is the "before" view (GW14 is next, Deadline
 2026-12-05T11:00Z). The other phases are the same payload with the event flags FPL sets later:
-"lagging" is what FPL served at 11:25Z on 2026-12-05 (GW14 still listed as next after its
-Deadline), "live" is after the roll-over, and "finished" is after GW14's final data.
+"lagging" is what FPL served from 11:00Z to about 11:33Z on 2026-12-05 (GW14 still listed as
+next after its Deadline), "live" is what it served from 11:35Z (GW14 current with
+can_manage false, GW15 next with can_enter and can_manage true), and "finished" is after GW14's
+final data. Observed read-only on bootstrap-static for #118.
 """
 
 from __future__ import annotations
@@ -33,4 +35,5 @@ def set_phase(events: list[dict[str, Any]], phase: str) -> list[dict[str, Any]]:
             e["finished"] = e["data_checked"] = True
         if gw == 14:
             e["finished"] = e["data_checked"] = phase == "finished"
+        e["can_enter"] = e["can_manage"] = bool(e["is_next"])
     return events

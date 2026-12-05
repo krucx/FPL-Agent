@@ -24,22 +24,23 @@
 .comparison-side .pitch > * { position:relative; z-index:1; }
 .comparison-side .line { flex-wrap:nowrap; justify-content:center; gap:clamp(3px,.4vw,6px); align-items:flex-start; min-height:0; }
 .comparison-side .card { flex:0 1 calc(20% - 3px); width:calc(20% - 3px); max-width:148px; padding:clamp(.1rem,.55vw,.55rem); justify-items:center; align-content:start; text-align:center; }
-.comparison-side .card:not(.add-player-slot) { box-sizing:border-box; height:112px; }
-.comparison-side .card-action { box-sizing:border-box; height:100%; padding:.95rem .1rem 1rem; align-content:center; }
+.comparison-side .card:not(.add-player-slot) { box-sizing:border-box; height:64px; padding:2px; }
+.comparison-side .card-action { box-sizing:border-box; height:100%; padding:6px 0 7px; align-content:center; }
 .comparison-side .card-labels { display:contents; }
-.comparison-side .card-corner-icon { position:absolute; z-index:3; top:4px; display:inline-grid; place-items:center; box-sizing:border-box; width:1.5rem; height:1.5rem; margin:0; padding:0; border:0; border-radius:50%; font-size:.8rem; font-weight:750; line-height:1; text-align:center; text-decoration:none; }
-.comparison-side .change-marker { left:1px; }
-.comparison-side .role-label.card-corner-icon { right:1px; }
-.comparison-side .flag-icon { top:auto; right:1px; bottom:1px; color:var(--team-label-out-fg); background:var(--team-label-out-bg); cursor:help; }
+.comparison-side .card-corner-icon { position:absolute; z-index:3; top:0; display:inline-grid; place-items:center; box-sizing:border-box; width:1.5rem; height:1.5rem; margin:0; padding:0; border:0; border-radius:50%; font-size:.8rem; font-weight:750; line-height:1; text-align:center; text-decoration:none; }
+.comparison-side .change-marker { left:2px; transform:translate(-50%,-75%); }
+.comparison-side .role-label.card-corner-icon { right:2px; transform:translate(50%,-75%); }
+.comparison-side .flag-icon { top:auto; right:2px; bottom:0; transform:translate(50%,75%); color:var(--team-label-out-fg); background:var(--team-label-out-bg); cursor:help; }
 .comparison-side .flag-icon.warning-doubtful { color:var(--team-label-captain-fg); background:var(--team-label-captain-bg); }
 .comparison-side .flag-icon.warning-neutral { color:var(--foreground); background:var(--muted); }
 .comparison-side .card .card-action { min-width:0; }
+.comparison-side .bench-order { position:absolute; z-index:3; top:2px; left:50%; transform:translateX(-50%); font-size:.62rem; line-height:1; }
 .comparison-side .card-action .player-title { min-width:0; }
 .comparison-side .card-action .player-title strong { overflow-wrap:anywhere; }
 .legend-change-icon { display:inline-grid; place-items:center; width:1.2rem; height:1.2rem; padding:0; line-height:1; }
 .comparison-side .player-title { width:100%; flex-direction:column; align-items:center; gap:2px; }
 .comparison-side .player-title strong { display:block; width:100%; min-width:0; font-size:clamp(.48rem,.74vw,.7rem); letter-spacing:-.03em; white-space:normal; overflow-wrap:normal; word-break:normal; line-height:1.1; }
-.comparison-side .card .player-avatar.small { flex:0 0 auto; width:clamp(1.05rem,1.8vw,1.5rem); height:clamp(1.05rem,1.8vw,1.5rem); border-width:1.5px; }
+.comparison-side .card .player-avatar.small { flex:0 0 auto; width:clamp(1.05rem,1.4vw,1.25rem); height:clamp(1.05rem,1.4vw,1.25rem); border-width:1.5px; }
 .comparison-side .card abbr { margin-left:0; }
 .change-legend { display:flex; flex-wrap:wrap; gap:.35rem .75rem; list-style:none; padding:0; margin:.2rem 0 .75rem; color:var(--muted); font-size:.78rem; }
 .change-legend li { display:flex; align-items:center; gap:.3rem; }
@@ -162,8 +163,8 @@ button.primary, a.primary { border-radius: .6rem; padding: .55rem 1rem; text-dec
 .edited-plan { padding:.5rem .7rem; border-inline-start:3px solid var(--primary); background:var(--accent); }
 @media (max-width:520px) { .card-replace-search .player-popover { width:100%; } }
 .comparison-side .pitch { overflow:visible; }
-.comparison-side .pitch-row { height:136px; }
-.comparison-side .pitch-row .line { height:116px; min-height:116px; }
+.comparison-side .pitch-row { height:94px; }
+.comparison-side .pitch-row .line { height:78px; min-height:78px; align-items:stretch; }
 .comparison-side .pitch-wrap { padding-top:2.25rem; }
 .comparison-side .drag-status { height:auto; min-height:1.3rem; overflow:hidden; line-height:1.05rem; text-overflow:clip; white-space:normal; }
 .comparison-side .bench { gap:6px; }

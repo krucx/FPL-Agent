@@ -156,15 +156,63 @@ test("compact pitch badges stay separate at desktop, tablet and phone widths", a
       const heights = await cards.evaluateAll((elements) => elements.map((element) => element.getBoundingClientRect().height));
       expect(heights.length).toBeGreaterThanOrEqual(15);
       expect(heights.every((height) => Math.abs(height - heights[0]!) < 1)).toBe(true);
+      expect(heights[0]).toBeLessThanOrEqual(76);
+      const contentGeometry = await cards.evaluateAll((elements) => elements.map((card) => {
+        const cardRect = card.getBoundingClientRect();
+        const content = [...card.querySelectorAll<HTMLElement>(".player-avatar, .player-title strong, .card-key-info, .bench-order")];
+        const contentRects = content.map((element) => element.getBoundingClientRect());
+        const contentTop = Math.min(...contentRects.map((rect) => rect.top));
+        const contentBottom = Math.max(...contentRects.map((rect) => rect.bottom));
+        const icons = [...card.querySelectorAll<HTMLElement>(".card-corner-icon")].map((element) => {
+          const rect = element.getBoundingClientRect();
+          return { name: element.getAttribute("title") || element.getAttribute("aria-label"), x: rect.x, y: rect.y, right: rect.right, bottom: rect.bottom };
+        });
+        const pieces = content.map((element) => {
+          const rect = element.getBoundingClientRect();
+          return { name: element.className || element.textContent?.trim(), x: rect.x, y: rect.y, right: rect.right, bottom: rect.bottom };
+        });
+        return {
+          card: { x: cardRect.x, y: cardRect.y, right: cardRect.right, bottom: cardRect.bottom, height: cardRect.height },
+          contentTop,
+          contentBottom,
+          contentHeight: contentBottom - contentTop,
+          icons,
+          pieces,
+        };
+      }));
+      for (const { card, contentTop, contentBottom, contentHeight, icons, pieces } of contentGeometry) {
+        expect(contentHeight, JSON.stringify({ card, contentHeight })).toBeLessThanOrEqual(card.height);
+        expect(card.height - contentHeight, JSON.stringify({ card, contentHeight })).toBeLessThanOrEqual(20);
+        expect(contentTop).toBeGreaterThanOrEqual(card.y);
+        expect(contentBottom).toBeLessThanOrEqual(card.bottom);
+        for (const icon of icons) for (const piece of pieces) {
+          const overlaps = icon.x < piece.right && icon.right > piece.x && icon.y < piece.bottom && icon.bottom > piece.y;
+          expect(overlaps, JSON.stringify({ icon, piece, card })).toBe(false);
+        }
+        for (const icon of icons) {
+          if (["In", "Out", "From bench"].includes(icon.name ?? "")) {
+            expect(icon.x).toBeLessThan(card.x);
+            expect(icon.y).toBeLessThan(card.y);
+          } else if (["Captain", "Vice-captain"].includes(icon.name ?? "")) {
+            expect(icon.right).toBeGreaterThan(card.right);
+            expect(icon.y).toBeLessThan(card.y);
+          } else {
+            expect(icon.right).toBeGreaterThan(card.right);
+            expect(icon.bottom).toBeGreaterThan(card.bottom);
+          }
+        }
+      }
       const captainBox = await captainCard.boundingBox();
       const captainBadgeBox = await captainCard.getByRole("button", { name: "Pick up captain badge" }).boundingBox();
       const warning = captainCard.getByRole("img", { name: "Doubtful, 75% chance of playing" });
       const warningBox = await warning.boundingBox();
       expect(captainBox && captainBadgeBox && warningBox).toBeTruthy();
       expect(captainBadgeBox!.x + captainBadgeBox!.width).toBeGreaterThan(captainBox!.x + captainBox!.width - 8);
+      expect(captainBadgeBox!.x + captainBadgeBox!.width).toBeGreaterThan(captainBox!.x + captainBox!.width);
       expect(captainBadgeBox!.y).toBeLessThan(captainBox!.y + 8);
       expect(captainBadgeBox!.y).toBeLessThan(warningBox!.y);
-      expect(warningBox!.y + warningBox!.height).toBeLessThan(captainBox!.y + captainBox!.height);
+      expect(warningBox!.x + warningBox!.width).toBeGreaterThan(captainBox!.x + captainBox!.width);
+      expect(warningBox!.y + warningBox!.height).toBeGreaterThan(captainBox!.y + captainBox!.height);
       const markers = await proposed.locator(".card-corner-icon").evaluateAll((elements) => elements.map((element) => {
         const { x, y, width: w, height: h } = element.getBoundingClientRect();
         return { x, y, right: x + w, bottom: y + h, card: element.closest(".card")!.getBoundingClientRect().toJSON() };

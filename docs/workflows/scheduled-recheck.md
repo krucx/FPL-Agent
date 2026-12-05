@@ -14,13 +14,18 @@ The scheduler starts the main Run at the configured lead time (24 hours by defau
 
 ```mermaid
 flowchart LR
-  A[Read FPL Deadline] --> B[Start main Run]
-  B --> C[Notify when Plan completes]
-  C --> D[Compare planned statuses and target price]
-  D -->|changed| E[Start re-check Run]
-  D -->|unchanged| F[Keep Plan]
-  E --> G[Reminder before Deadline if unapproved]
-  F --> G
+  A[Scheduler tick] --> B[Fetch Snapshot and next Deadline]
+  B --> C[data/schedule.json milestone state]
+  C --> D{Deadline minus configured lead}
+  D -->|due| E[Start main POST /api/runs workflow]
+  E --> F[Notify when Plan is ready]
+  F --> G{Deadline minus 3h: planned status or target price changed?}
+  G -->|yes| H[Start re-check Run with original rules]
+  G -->|no| I[Keep current Plan]
+  H --> J{Unapproved at reminder time?}
+  I --> J
+  J -->|yes| K[Send owner reminder]
+  J -->|no| L[No reminder]
 ```
 
 ## 4. Examples

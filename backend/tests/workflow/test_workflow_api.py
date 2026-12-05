@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -342,7 +343,10 @@ def test_the_review_plan_follows_the_owners_preferences(tmp_path: Path) -> None:
 def review_warnings(data_dir: Path) -> list[str]:
     from fpl_agent.api import create_app
 
-    client = TestClient(create_app(data_dir, frontend_dist=None), base_url="http://localhost")
+    client = TestClient(
+        create_app(data_dir, frontend_dist=None, now=lambda: datetime(2026, 12, 4, 12, tzinfo=UTC)),
+        base_url="http://localhost",
+    )
     return client.get("/api/review").json()["plan"]["warnings"]  # type: ignore[no-any-return]
 
 

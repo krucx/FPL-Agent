@@ -318,6 +318,15 @@ def derive_lessons(
     return lessons
 
 
+class GameweekNotFinishedError(ValueError):
+    """The Gameweek is still in play: its results do not exist yet. Not a failure."""
+
+    def __init__(self, gameweek: int) -> None:
+        self.gameweek = gameweek
+        self.message = f"Available when Gameweek {gameweek} finishes."
+        super().__init__(f"Gameweek points are not final. {self.message}")
+
+
 class RetrospectiveService:
     """Public FPL data source and persistent retrospective view model."""
 
@@ -347,6 +356,7 @@ class RetrospectiveService:
         self._jobs_lock = threading.Lock()
 
     def start_run(self, gameweek: int) -> str:
+        self._require_final(gameweek, self.client.get("/bootstrap-static/").body)
         job_id = uuid.uuid4().hex[:12]
         with self._jobs_lock:
             self._jobs[job_id] = {
@@ -455,9 +465,7 @@ class RetrospectiveService:
 
         stage("fetch results")
         boot = self.client.get("/bootstrap-static/").body
-        event = next((e for e in boot.get("events", []) if e["id"] == gameweek), None)
-        if not event or not event.get("finished") or not event.get("data_checked"):
-            raise ValueError("Gameweek points are not final")
+        self._require_final(gameweek, boot)
         eid = self.entry_id or (
             self.entry_id_provider()
             if self.entry_id_provider is not None
@@ -548,6 +556,12 @@ class RetrospectiveService:
                 store.save_lesson(lesson)
         complete("save lessons")
         return doc
+
+    @staticmethod
+    def _require_final(gameweek: int, boot: dict[str, Any]) -> None:
+        event = next((e for e in boot.get("events", []) if e["id"] == gameweek), None)
+        if not event or not event.get("finished") or not event.get("data_checked"):
+            raise GameweekNotFinishedError(gameweek)
 
     def list(self) -> list[dict[str, Any]]:
         path = self.data_dir / "retrospectives.json"

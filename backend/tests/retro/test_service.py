@@ -41,6 +41,29 @@ def test_only_final_gameweeks_can_run(make_client, routes, tmp_path):
         service.run(13)
 
 
+def test_the_retrospective_for_the_gameweek_in_play_is_available_when_it_finishes(
+    make_client, routes, tmp_path
+):
+    from fastapi.testclient import TestClient
+
+    from fpl_agent.api import create_app
+
+    routes["/api/bootstrap-static/"] = {
+        "events": [{"id": 14, "finished": False, "data_checked": False, "is_current": True}]
+    }
+    app = create_app(tmp_path, frontend_dist=None)
+    app.state.retrospectives = RetrospectiveService(tmp_path, client=make_client(), entry_id=5)
+
+    r = TestClient(app, base_url="http://localhost").post("/api/retrospectives/14")
+
+    assert r.status_code == 409
+    assert r.json()["detail"] == {
+        "code": "not_finished",
+        "gameweek": 14,
+        "message": "Available when Gameweek 14 finishes.",
+    }
+
+
 def test_run_fetches_public_final_data_and_persists_comparison(make_client, routes, tmp_path):
     routes["/api/bootstrap-static/"] = {
         "events": [{"id": 13, "finished": True, "data_checked": True}],

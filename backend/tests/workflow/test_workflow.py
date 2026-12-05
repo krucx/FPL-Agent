@@ -426,7 +426,9 @@ def test_a_run_cut_off_before_its_first_checkpoint_fails_cleanly(tmp_path: Path)
     assert store.unfinished_runs() == []
 
 
-@pytest.mark.parametrize("interrupt", [{"interrupt_before": ("optimise",)}, {"review_swipes": True}])
+@pytest.mark.parametrize(
+    "interrupt", [{"interrupt_before": ("optimise",)}, {"review_swipes": True}]
+)
 def test_a_paused_run_past_its_deadline_restarts_for_the_next_gameweek(
     tmp_path: Path, interrupt: dict[str, Any]
 ) -> None:
@@ -487,7 +489,8 @@ def test_a_run_waits_for_fpl_to_open_the_next_gameweek_instead_of_failing(tmp_pa
     assert run.status == "done" and run.failure is None
     assert run.gameweek == 15 and run.plan is not None and run.plan["gameweek"] == 15
     assert len(seen_progress) == 4
-    assert all(p["context"] == "FPL has not opened Gameweek 15 yet, retrying." for p in seen_progress)
+    waiting = "FPL has not opened Gameweek 15 yet, retrying."
+    assert all(p["context"] == waiting for p in seen_progress)
     assert all(p["stage"] == "fetch data" and p["state"] == "running" for p in seen_progress)
 
 

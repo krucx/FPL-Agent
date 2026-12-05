@@ -463,3 +463,81 @@ def test_wake_after_a_previous_deadline_reports_the_missed_gameweek(tmp_path, ma
 
     assert any("Gameweek 13" in notice["title"] for notice in notices)
     assert any("No FPL changes were made" in notice["body"] for notice in notices)
+
+
+# ---- past a Deadline (#118) -------------------------------------------------------------------
+
+
+def test_scheduler_moves_to_the_next_gameweek_deadline_and_says_when_the_live_one_finishes(
+    tmp_path,
+):
+    from fpl_agent.snapshot import GameweekNotOpenError
+    from gw_phases import JUST_AFTER_DEADLINE
+    from plan_helpers import LIVE_TAKEN, rolled_snapshot, snapshot
+
+    gw14_deadline = datetime.fromisoformat("2026-12-05T11:00:00+00:00")
+    gw15_deadline = datetime.fromisoformat("2026-12-12T13:30:00+00:00")
+    clock = Clock(gw14_deadline - timedelta(hours=23))
+    source: list[object] = [snapshot()]
+    runs: list[str] = []
+    latest: dict[str, object] = {}
+    notices: list[dict] = []
+
+    def fetch():
+        if isinstance(source[0], Exception):
+            raise source[0]
+        return source[0]
+
+    def start_run() -> str:
+        run_id = f"run-{len(runs) + 1}"
+        runs.append(run_id)
+        return run_id
+
+    scheduler = Scheduler(
+        tmp_path,
+        fetch_snapshot=fetch,
+        start_run=start_run,
+        latest_run=lambda: latest or None,
+        approved=lambda _gw, _plan: True,
+        notify=notices.append,
+        now=clock,
+        continue_overdue_swipes=lambda _now: None,
+        sleep=lambda _s: None,
+    )
+
+    scheduler.tick()
+    assert runs == ["run-1"]
+    latest.update(run_id="run-1", status="done", gameweek=14, plan={"gameweek": 14})
+    scheduler.tick()
+
+    # FPL lags behind the Deadline: retry quietly, no failure and no expired Gameweek report
+    clock.value = JUST_AFTER_DEADLINE
+    source[0] = GameweekNotOpenError(15)
+    scheduler.tick()
+    assert not [n for n in notices if n["kind"] == "failure"]
+
+    # rolled over: the next Gameweek's own Deadline drives the 24 h run
+    clock.value = LIVE_TAKEN
+    source[0] = rolled_snapshot()
+    scheduler.tick()
+    assert runs == ["run-1"]
+    clock.value = gw15_deadline - timedelta(hours=23)
+    scheduler.tick()
+    assert runs == ["run-1", "run-2"]
+    latest.update(run_id="run-2", status="done", gameweek=15, plan={"gameweek": 15})
+    scheduler.tick()
+    assert [n["title"] for n in notices if n["kind"] == "plan-ready"] == [
+        "Gameweek 14 Plan ready",
+        "Gameweek 15 Plan ready",
+    ]
+
+    # Gameweek 14's final data arrives: one notification that a refreshed Plan is one click away
+    clock.value = gw15_deadline - timedelta(hours=22)
+    source[0] = rolled_snapshot(finished=True, taken=clock.value)
+    scheduler.tick()
+    scheduler.tick()
+    refresh = [n for n in notices if n["kind"] == "plan-refresh"]
+    assert len(refresh) == 1
+    assert refresh[0]["title"] == "Gameweek 14 has finished"
+    assert "Gameweek 15" in refresh[0]["body"] and "one click away" in refresh[0]["body"]
+    assert not [n for n in notices if n["kind"] == "failure"]

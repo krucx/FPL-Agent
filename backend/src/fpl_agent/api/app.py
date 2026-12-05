@@ -150,7 +150,9 @@ def create_app(
 
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=LOCAL_HOSTS)
     snapshot_source = fetch_snapshot or (
-        live_snapshot(tracer=provider.get_tracer("fpl_agent")) if schedule_enabled else None
+        live_snapshot(tracer=provider.get_tracer("fpl_agent"), now=now)
+        if schedule_enabled
+        else None
     )
     account_reader = account_reader or FplAccountReader(default_token_store())
     app.state.account_reader = account_reader

@@ -128,7 +128,7 @@ class WorkflowService:
         self.workflow = RecommendationWorkflow(
             store=self.store,
             snapshots=self.snapshots,
-            fetch_snapshot=fetch_snapshot or live_snapshot(tracer=self._tracer),
+            fetch_snapshot=fetch_snapshot or live_snapshot(tracer=self._tracer, now=now),
             fetch_team=fetch_team or signed_team_source(self.data_dir / "team.json"),
             router_factory=self.router_factory,
             tracer=self._tracer,

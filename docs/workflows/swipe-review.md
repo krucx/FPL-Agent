@@ -14,11 +14,13 @@ Swipe right is [Accept](../GLOSSARY.md#accept): the target gets a small preferen
 
 ```mermaid
 flowchart LR
-  A[Snapshot and projections] --> B[Build candidate cards]
-  B --> C[Grounded reasons<br/>LLM optional]
-  C --> D[Owner reactions]
-  D --> E[Persist reactions]
-  E --> F[Resume optimisation]
+  A[Recommendation graph shortlist node] --> B[Grounded candidate reasons; optional LLM]
+  B --> C[Interrupt before swipe node]
+  C --> D[GET Shortlist; owner sends reactions]
+  D --> E[PUT /api/runs/id/swipes]
+  E --> F[POST /api/runs/id/swipes or continue]
+  F --> G[Resume graph; reactions stored in agent.db checkpoint]
+  G --> H[optimise Plan]
 ```
 
 ## 4. Examples

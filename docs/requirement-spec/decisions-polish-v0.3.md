@@ -58,3 +58,30 @@
 | S11 | Workflow walkthrough docs | S7, S10 |
 
 S1, S2, S3, S4, S6, S7 and S8 run in parallel. S5 follows S4; S1, S2 and S5 all touch the Plan screen, so they merge one at a time.
+
+## Addendum 2026-12-05: chips and expired Gameweeks (tickets #115 to #118)
+
+Owner request after using the app on Gameweek 14. Added to this round on `integration/polish-3`.
+
+### Confirmed requirements (from the owner)
+- The chip icons were wrong: Free Hit, Bench Boost and Triple Captain are already used, so only the Wildcard is available in Gameweek 14 (#115).
+- Clicking anywhere but the selected chip opened overlapping modals or helper text, and closing meant clicking the chip again. This is not acceptable (#116).
+- The owner must be able to play a chip as part of the Plan, with more flexibility than accepting the agent's pick (#117).
+- A passed Deadline must not make the app fail. It looks forward and targets the next Gameweek. The current team is locked until then; Gameweek 14 results do not exist yet (it is still being played), so the Plan uses the statistics available and the upcoming schedule; the Plan is proposed again once the Gameweek in play finishes (#118).
+- Add these to integration branch 3 and combine with the Deadline work the Tech Lead already has (#114).
+
+### Decisions and assumptions (defaults, owner may change)
+- Used chips come from one real source, cross-checked with the other; if unreadable, the screen says so rather than showing every chip available (#115).
+- Chip helpers open on click, tap, Enter or Space only, one at a time, and close on outside click or Escape (#116).
+- The owner picks any available chip or none on the Plan screen; Wildcard and Free Hit replace manual edits after a confirmation (undo restores them); Bench Boost and Triple Captain keep them; Approve keeps the separate chip confirmation (#117).
+- Not built: pinning a chip to a future Gameweek by hand. Open question for the owner.
+- Propose the Plan now for the next Gameweek, and again when the Gameweek in play finishes; whether Approve is possible during the live Gameweek depends on what FPL allows, checked read-only (#118). Open question: whether to wait until the Gameweek finishes before showing a Plan at all.
+
+| # | Ticket | Blocked by |
+|---|---|---|
+| V1 (#115) | Chip icons show the chips really used | none |
+| V2 (#116) | Chip helper opens one at a time and closes cleanly | none |
+| V3 (#117) | Choose the chip to play in the Plan | V1 |
+| V4 (#118) | Past Deadline: plan the next Gameweek instead of failing | none |
+
+V1, V2 and V4 run in parallel; V3 follows V1. V2 and V3 share the chip UI, and V4 touches the review and Run flow, so these merge one at a time.

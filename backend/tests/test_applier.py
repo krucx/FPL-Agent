@@ -67,7 +67,8 @@ def test_fpl_login_waits_for_enter_retries_invalid_clipboard_and_succeeds(monkey
 
     monkeypatch.setattr("fpl_agent.applier.subprocess.run", fake_pbpaste)
     monkeypatch.setattr("builtins.input", lambda prompt: prompts.append(prompt) or "")
-    monkeypatch.setattr("fpl_agent.applier.KeychainTokenStore", lambda: store)
+    monkeypatch.setattr("fpl_agent.applier.login_token_store", lambda: store)
+    monkeypatch.setattr("fpl_agent.applier.remove_legacy_keychain_item", lambda: False)
     monkeypatch.setattr("fpl_agent.applier.import_clipboard_token", lambda **kw: kw["clipboard"]())
 
     assert run_fpl_login() == 0
@@ -85,7 +86,7 @@ def test_fpl_login_reports_safe_step_and_error_without_secrets(monkeypatch, caps
         lambda *a, **k: type("Result", (), {"stdout": '{"refresh_token":"secret"}'})(),
     )
     monkeypatch.setattr("builtins.input", lambda prompt: "")
-    monkeypatch.setattr("fpl_agent.applier.KeychainTokenStore", MemoryTokenStore)
+    monkeypatch.setattr("fpl_agent.applier.login_token_store", MemoryTokenStore)
 
     def fail_parse(**kwargs):
         raise ValueError("safe detail")
@@ -191,7 +192,7 @@ def test_cached_access_token_is_reused_until_safety_margin(tmp_path, monkeypatch
     import fpl_agent.applier as applier
 
     now = [100.0]
-    monkeypatch.setattr(applier.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(applier.time, "time", lambda: now[0])
     requests = []
 
     def respond(request: httpx.Request) -> httpx.Response:
@@ -241,7 +242,7 @@ def test_transient_token_endpoint_failure_is_not_classified_as_expired(tmp_path)
 def test_rotated_token_save_failure_surfaces_without_returning_access(tmp_path):
     class FailedSaveStore(MemoryTokenStore):
         def set(self, token):
-            raise OSError("fake Keychain failure")
+            raise OSError("fake save failure")
 
     def respond(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("openid-configuration"):
@@ -255,7 +256,7 @@ def test_rotated_token_save_failure_surfaces_without_returning_access(tmp_path):
             http=http,
             lock_path=tmp_path / "token.lock",
         )
-        with pytest.raises(Exception, match="could not be saved to Keychain"):
+        with pytest.raises(Exception, match="could not be saved to the credential file"):
             session.access_token()
 
 
@@ -295,7 +296,7 @@ def _process_exchange(store_path, lock_path, exchange_log, start):
         ).access_token()
 
 
-def test_two_processes_never_exchange_the_same_refresh_token(tmp_path):
+def test_two_processes_exchange_the_refresh_token_once_and_share_the_access_token(tmp_path):
     store = tmp_path / "refresh-token"
     store.write_text("original")
     log = tmp_path / "exchanges"
@@ -314,9 +315,8 @@ def test_two_processes_never_exchange_the_same_refresh_token(tmp_path):
         worker.join(10)
         assert worker.exitcode == 0
     used = log.read_text().splitlines()
-    assert len(used) == 2
-    assert len(set(used)) == 2
-    assert "rotated-original" in used
+    # The second process reuses the access token the first published instead of rotating again.
+    assert used == ["original"]
 
 
 def test_invalid_grant_tells_owner_to_rerun_login():

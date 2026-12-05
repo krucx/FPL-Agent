@@ -37,8 +37,10 @@ checklist if sign-in, apply or read-back fails. In the default dry-run mode, no 
 
 For signed-in team reads and approved applies, run `make fpl-login` on macOS. It prints the
 FPL DevTools console command, imports the copied `oidc.user` JSON from the clipboard, verifies
-the refresh token and stores only the rotated token in Keychain (`fpl-agent` /
-`fpl-oidc-refresh-token`). No token file is created. The signed-in account supplies the team id
+the refresh token and stores only the rotated token in the private credential file
+`~/.config/fpl-agent/refresh-token` (or `FPL_CREDENTIAL_FILE`), which it creates with a 0700
+directory and a 0600 file. It also deletes the retired Keychain item once. The native app and the
+Docker containers share that one file and its lock file (ADR 0007). The signed-in account supplies the team id
 from `/api/me/`; `FPL_TEAM_ID` is only an optional override.
 
 Apply is dry-run by default. To enable an approved apply locally, create the ignored

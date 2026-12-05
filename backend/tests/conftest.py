@@ -8,8 +8,19 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
-def never_read_real_keychain(monkeypatch):
-    """Application tests always see a missing fake token store, never the user's Keychain."""
+def isolated_token_state(tmp_path, monkeypatch):
+    """Token refresh tests never touch the owner's real lock or caches."""
+    from fpl_agent import applier
+
+    monkeypatch.setattr(applier, "TOKEN_LOCK_PATH", tmp_path / "default-token.lock")
+    monkeypatch.setattr(applier, "_access_token_cache", {})
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("FPL_CREDENTIAL_FILE", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def never_read_real_credentials(monkeypatch):
+    """Application tests always see a missing fake token store, never the owner's real file."""
     from fpl_agent import image_cache as image_cache_module
     from fpl_agent.api import app as app_module
     from fpl_agent.applier import MissingCredentials

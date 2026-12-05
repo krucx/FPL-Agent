@@ -1,5 +1,5 @@
 """Backends behind the router (ADR 0002): Claude Code headless and Codex CLI on the owner's
-subscriptions, and a generic OpenAI-compatible HTTP adapter whose key lives in the Keychain.
+subscriptions, and a generic OpenAI-compatible HTTP adapter whose key the caller supplies.
 
 Prompts go over stdin or the request body, never the command line. Errors are redacted so no
 key or token reaches a log or trace.
@@ -202,15 +202,3 @@ class OpenAICompatBackend:
             usage.get("prompt_tokens"),
             usage.get("completion_tokens"),
         )
-
-
-def keychain_secret(service: str, account: str) -> str:
-    """Read a secret from the macOS Keychain; the value is never logged."""
-    p = subprocess.run(
-        ["security", "find-generic-password", "-s", service, "-a", account, "-w"],
-        capture_output=True,
-        text=True,
-    )
-    if p.returncode != 0:
-        raise BackendError(f"no Keychain item {service}/{account}")
-    return p.stdout.strip()

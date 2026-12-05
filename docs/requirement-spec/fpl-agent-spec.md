@@ -113,7 +113,7 @@ Multi-step graph that runs automatically on a schedule before each GW deadline (
 ### 6.5 Applying changes to FPL
 
 - FPL has no official write API. Applying changes uses the same private endpoints the FPL website uses, logged in as me (transfers, picks/captain, chips).
-- The FPL refresh token is stored only in the private credential file (ADR 0007), never in the Keychain, the repo, logs or traces.
+- The FPL refresh token is stored only in the private credential file (ADR 0007), never in the repo, logs or traces.
 - All FPL writes live in **one isolated "FPL applier" module** behind a small interface, so a change on FPL's side only touches that module.
 - **Fallback:** if login or apply fails (bot protection, endpoint change), the agent notifies me with a step-by-step checklist and a direct link to the FPL page, so I can do it by hand in about 30 seconds.
 - After applying, the agent reads my team back from FPL and confirms it matches the approved plan. Any mismatch is reported.

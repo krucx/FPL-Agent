@@ -142,3 +142,35 @@ def _cost_of() -> dict[int, int]:
 
 
 COST_OF = _cost_of()
+
+
+NEXT_GW = GW + 1
+NEXT_DEADLINE = "2026-12-12T13:30:00Z"
+LIVE_TAKEN = datetime(2026, 12, 6, 15, 0, tzinfo=UTC)
+
+
+def rolled_snapshot(
+    players: list[dict[str, Any]] | None = None,
+    fix: list[dict[str, Any]] | None = None,
+    *,
+    finished: bool = False,
+    taken: datetime = LIVE_TAKEN,
+) -> Snapshot:
+    """The same league after GW14's Deadline once FPL has rolled over: GW14 is in play (or
+    finished and confirmed when `finished`), GW15 is next."""
+    base = snapshot(players, fix)
+    boot = json.loads(json.dumps(base.bootstrap))
+    for e in boot["events"]:
+        g = e["id"]
+        e["is_current"], e["is_next"] = g == GW, g == NEXT_GW
+        if g > GW:
+            e["deadline_time"] = NEXT_DEADLINE
+        if g < GW:
+            e["finished"] = e["data_checked"] = False  # keep projections comparable
+        if g == GW:
+            e["finished"] = e["data_checked"] = finished
+    resp = {
+        "/bootstrap-static/": FplResponse("/bootstrap-static/", taken, boot),
+        "/fixtures/": FplResponse("/fixtures/", taken, base.fixtures),
+    }
+    return Snapshot(NEXT_GW, taken, resp)

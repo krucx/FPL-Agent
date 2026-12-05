@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from "react";
 import type { ChipReport } from "./types";
 import "./chips.css";
 
@@ -30,9 +31,39 @@ function ChipGlyph({ iconKey }: { iconKey: string }) {
 }
 
 export function ChipPanel({ chips, showWarnings = true }: { chips: ChipReport; showWarnings?: boolean }) {
+  const [openChip, setOpenChip] = useState<string | null>(null);
+  const panelRef = useRef<HTMLElement>(null);
+  const triggerRefs = useRef(new Map<string, HTMLButtonElement>());
+
+  useEffect(() => {
+    if (!openChip) return;
+    const closeAndRestore = () => {
+      triggerRefs.current.get(openChip)?.focus();
+      setOpenChip(null);
+    };
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.target instanceof Node && !panelRef.current?.contains(event.target)) {
+        event.preventDefault();
+        closeAndRestore();
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        closeAndRestore();
+      }
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [openChip]);
+
   if (chips.slots.length === 0 && (!showWarnings || chips.warnings.length === 0)) return null;
   return (
-    <section aria-label="Chips">
+    <section aria-label="Chips" ref={panelRef}>
       <h2>Chips</h2>
       {showWarnings && chips.warnings.length > 0 && (
         <div role="alert" className="warnings">
@@ -48,10 +79,23 @@ export function ChipPanel({ chips, showWarnings = true }: { chips: ChipReport; s
             chips.recommended.window_start === slot.start && chips.recommended.window_stop === slot.stop;
           const scheduled = chips.schedule?.find((item) => item.name === slot.name && item.window_start === slot.start && item.window_stop === slot.stop);
           const state = statusLabel(slot.status, slot.used_event);
+          const chipId = `${slot.name}-${slot.start}-${slot.stop}-${index}`;
+          const isOpen = openChip === chipId;
           return (
             <li className="chip-item" key={`${slot.name}-${slot.start}-${index}`} data-status={slot.status}>
-              <details className="chip-details">
-                <summary title={advice?.reason ?? `${slot.label}: ${state}`}>
+              <div className="chip-details">
+                <button
+                  className="chip-trigger"
+                  type="button"
+                  title={advice?.reason ?? `${slot.label}: ${state}`}
+                  aria-expanded={isOpen}
+                  aria-controls={`chip-helper-${chipId}`}
+                  ref={(element) => {
+                    if (element) triggerRefs.current.set(chipId, element);
+                    else triggerRefs.current.delete(chipId);
+                  }}
+                  onClick={() => setOpenChip(isOpen ? null : chipId)}
+                >
                   <span className={`chip-icon chip-icon-${slot.status}`}>
                     <ChipGlyph iconKey={slot.icon_key} />
                   </span>
@@ -60,9 +104,9 @@ export function ChipPanel({ chips, showWarnings = true }: { chips: ChipReport; s
                   <span className="chip-window">GW{slot.start}–{slot.stop}</span>
                   {!slot.supported && <span className="chip-unsupported">Unsupported</span>}
                   {recommended && <span className="chip-recommended-mark"><span aria-hidden="true">★</span><span className="chip-sr-only">Recommended</span></span>}
-                </summary>
-                {(advice || recommended || scheduled) && (
-                  <div className="chip-popover" role="note">
+                </button>
+                {isOpen && (advice || recommended || scheduled) && (
+                  <div id={`chip-helper-${chipId}`} className="chip-popover" role="note" aria-label={`${slot.label} details`}>
                     {recommended && <strong>Recommended this Gameweek</strong>}
                     {advice && <p>{advice.reason}</p>}
                     {scheduled && <div className="chip-schedule">
@@ -73,7 +117,7 @@ export function ChipPanel({ chips, showWarnings = true }: { chips: ChipReport; s
                     </div>}
                   </div>
                 )}
-              </details>
+              </div>
             </li>
           );
         })}

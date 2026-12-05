@@ -44,16 +44,16 @@ test("chip icons show all states, open advice by keyboard, pass axe, and fit des
   for (const key of ["bboost", "wildcard", "freehit", "3xc", "manager"]) {
     await expect(panel.locator(`svg[data-icon-key="${key}"]`)).toBeVisible();
   }
-  const first = panel.locator(".chip-details summary").first();
+  const first = panel.locator(".chip-trigger").first();
   await first.focus();
   await page.keyboard.press("Enter");
-  await expect(first.locator("xpath=..")).toHaveAttribute("open", "");
+  await expect(first).toHaveAttribute("aria-expanded", "true");
   await expect(panel.getByText(/projected 25\.6 points/)).toBeVisible();
   await expect(panel.getByText("Scheduled: GW16")).toBeVisible();
   await expect(panel.getByText("Use it or lose it")).toBeVisible();
   await expectNoSeriousA11yIssues(page);
-  await first.click();
-  await first.evaluate((element) => (element as HTMLElement).blur());
+  await page.keyboard.press("Escape");
+  await expect(first).toHaveAttribute("aria-expanded", "false");
   await page.mouse.move(0, 0);
 
   for (const theme of ["light", "dark"] as const) {

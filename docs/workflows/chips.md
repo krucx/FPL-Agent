@@ -14,11 +14,12 @@ The engine recommends whether to play an available [Chip](../GLOSSARY.md#chip) n
 
 ```mermaid
 flowchart LR
-  A[Snapshot chip windows] --> C[Build available and used slots]
-  B[Used-chip record] --> C
-  C --> D[Score current and future targets]
-  D --> E[Show verdict and schedule]
-  E --> F[Owner chip confirmation]
+  A[Recommendation graph chips node] --> B[Snapshot season windows and used chips]
+  B --> C[Score projected current and future targets]
+  C --> D[Chip report saved with Run in agent.db]
+  D --> E[GET /api/review displays advice]
+  E --> F[Owner confirms play_chip on Approval request]
+  F --> G[Applier validates confirmation and availability]
 ```
 
 ## 4. Examples

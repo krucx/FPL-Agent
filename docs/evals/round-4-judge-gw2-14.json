@@ -1,0 +1,1400 @@
+[
+  {
+    "gameweek": 2,
+    "season_start_year": 2026,
+    "prompt_name": "explain",
+    "prompt_version": "explain-v1",
+    "model": "sonnet",
+    "call_cap": 40,
+    "llm_calls": 5,
+    "score": {
+      "realised_points": 54,
+      "captain_hit_rate": false,
+      "chip_value": null,
+      "hit_efficiency": -11,
+      "ungrounded_claims": 0,
+      "schema_valid": true,
+      "preference_adherence": 0.6666666666666666,
+      "judge_explanation_score": 0.75,
+      "agent_points_against_override": -16,
+      "replay_label": "approximate availability"
+    },
+    "preferences": {
+      "strategy": "",
+      "presets": [
+        "bank_transfers"
+      ],
+      "conviction_bets": [
+        {
+          "player_id": 15,
+          "kind": "lock",
+          "until_gw": null
+        },
+        {
+          "player_id": 166,
+          "kind": "lock",
+          "until_gw": 18
+        }
+      ],
+      "formation": [
+        {
+          "position": 2,
+          "min": 3,
+          "max": 4
+        }
+      ],
+      "hit_policy": {
+        "margin": 6.0,
+        "max_hits": 1
+      },
+      "horizon": 4,
+      "auto_apply_unapproved": false
+    },
+    "judge_status": "scored",
+    "judge_error": null,
+    "call_records": [
+      {
+        "node": "explain_plan",
+        "prompt_name": "explain",
+        "provider": "claude",
+        "model": "sonnet",
+        "prompt_version": "explain-v1",
+        "latency_s": 4.539305957994657,
+        "input_tokens": 2,
+        "output_tokens": 397,
+        "outcome": "ok"
+      },
+      {
+        "node": "eval_judge",
+        "prompt_name": "eval-judge-explain",
+        "provider": "claude",
+        "model": "sonnet",
+        "prompt_version": "eval-judge-explain-v1",
+        "latency_s": 14.502901792002376,
+        "input_tokens": 2,
+        "output_tokens": 1143,
+        "outcome": "ok"
+      },
+      {
+        "node": "eval_judge",
+        "prompt_name": "eval-judge-interpret",
+        "provider": "claude",
+        "model": "sonnet",
+        "prompt_version": "eval-judge-interpret-v1",
+        "latency_s": 6.755050459003542,
+        "input_tokens": 2,
+        "output_tokens": 711,
+        "outcome": "ok"
+      },
+      {
+        "node": "eval_judge",
+        "prompt_name": "eval-judge-shortlist-reasons",
+        "provider": "claude",
+        "model": "sonnet",
+        "prompt_version": "eval-judge-shortlist-reasons-v1",
+        "latency_s": 8.523926249996293,
+        "input_tokens": 4,
+        "output_tokens": 804,
+        "outcome": "ok"
+      },
+      {
+        "node": "eval_judge",
+        "prompt_name": "eval-judge-retrospective",
+        "provider": "claude",
+        "model": "sonnet",
+        "prompt_version": "eval-judge-retrospective-v1",
+        "latency_s": 3.6641399590007495,
+        "input_tokens": 2,
+        "output_tokens": 280,
+        "outcome": "ok"
+      }
+    ],
+    "judge_model": "sonnet",
+    "judge_results": {
+      "explain": {
+        "dimensions": {
+          "faithfulness": {
+            "score": 0.8,
+            "reason": "Players and the arithmetic hold up: 277.6-177.3-4=96.3. Names match the snapshot, but the projections, the 1.0m bank and the free-transfer count aren't verifiable from it."
+          },
+          "clarity": {
+            "score": 0.75,
+            "reason": "The moves, gains, captaincy and net are laid out cleanly. It never says which move the 4-point hit pays for, or why a '+0.0 projected' move is included."
+          },
+          "tone": {
+            "score": 0.85,
+            "reason": "Direct, plain and appropriate for a manager, with no hype or jargon."
+          },
+          "strategy": {
+            "score": 0.6,
+            "reason": "It buys the locked N.Jackson (id 166) and stays within max_hits 1 and the 6.0 margin. But it spends a hit on a +0.0 move and uses the free transfers despite the bank_transfers preset, without justifying either."
+          }
+        },
+        "mean": 0.75
+      },
+      "interpret": {
+        "dimensions": {
+          "faithfulness": {
+            "score": 0.93,
+            "reason": "Locks 15 and 166, DEF formation 3-4, hit margin 6, max 1 hit and horizon 4 all match the strategy. No extra bans or players were added. free_transfer_value 2.0 is presumably from the bank_transfers preset."
+          },
+          "clarity": {
+            "score": 0.92,
+            "reason": "Fields are consistent and well-typed. Empty lists are explicit and the formation is keyed by position. Only the free_transfer_value 2.0 origin is not self-evident."
+          },
+          "tone": {
+            "score": 1,
+            "reason": "The settings contain no user-facing language, so there is nothing disrespectful."
+          },
+          "strategy": {
+            "score": 0.88,
+            "reason": "Both locks, the formation limits, the hit policy and the bank-transfers intent are preserved. The until_gw 18 on player 166 is dropped, but it extends past the horizon, so the lock still holds throughout."
+          }
+        },
+        "mean": 0.9325
+      },
+      "shortlist-reasons": {
+        "dimensions": {
+          "faithfulness": {
+            "score": 0.3,
+            "reason": "Form values mostly match the snapshot (e.g. 572 form 10, 82 form 7), but some IDs are absent, and 'a status.' is a meaningless fragment. 'Consider starting him' for 113/136/497/357 conflicts with form 0, 0 minutes or illness news."
+          },
+          "clarity": {
+            "score": 0.1,
+            "reason": "Reasons like 'form 10; a status.' are truncated templates with no useful content. They are repetitive and uninformative."
+          },
+          "tone": {
+            "score": 0.6,
+            "reason": "Nothing is rude or pressuring. 'Consider starting him' is soft, though odd given form 0 and 357's illness news."
+          },
+          "strategy": {
+            "score": 0.1,
+            "reason": "Nothing addresses bank_transfers, the locks on 15 and 166, the 3-4 defender formation, the horizon, or the hit policy. Recommending form-0 players is unjustified."
+          }
+        },
+        "mean": 0.275
+      },
+      "retrospective": {
+        "dimensions": {
+          "faithfulness": {
+            "score": 0.5,
+            "reason": "No claims are made, so nothing contradicts the data, but it ignores the available comparison data entirely."
+          },
+          "clarity": {
+            "score": 0,
+            "reason": "All sections (went_well, went_wrong, improve) are empty, so it explains nothing about what happened."
+          },
+          "tone": {
+            "score": 0.5,
+            "reason": "Nothing disrespectful, but there is no constructive content to judge."
+          },
+          "strategy": {
+            "score": 0,
+            "reason": "No evaluation of the Plan against the owner's locks, hit policy, horizon, or bank_transfers preset."
+          }
+        },
+        "mean": 0.25
+      }
+    },
+    "generator_model": "sonnet",
+    "passed": true
+  },
+  {
+    "gameweek": 3,
+    "season_start_year": 2026,
+    "prompt_name": "explain",
+    "prompt_version": "explain-v1",
+    "model": "sonnet",
+    "call_cap": 40,
+    "llm_calls": 5,
+    "score": {
+      "realised_points": 55,
+      "captain_hit_rate": true,
+      "chip_value": null,
+      "hit_efficiency": 0,
+      "ungrounded_claims": 0,
+      "schema_valid": true,
+      "preference_adherence": 0.6666666666666666,
+      "judge_explanation_score": null,
+      "agent_points_against_override": -20,
+      "replay_label": "approximate availability"
+    },
+    "preferences": {
+      "strategy": "",
+      "presets": [
+        "bank_transfers"
+      ],
+      "conviction_bets": [
+        {
+          "player_id": 15,
+          "kind": "lock",
+          "until_gw": null
+        },
+        {
+          "player_id": 166,
+          "kind": "lock",
+          "until_gw": 18
+        }
+      ],
+      "formation": [
+        {
+          "position": 2,
+          "min": 3,
+          "max": 4
+        }
+      ],
+      "hit_policy": {
+        "margin": 6.0,
+        "max_hits": 1
+      },
+      "horizon": 4,
+      "auto_apply_unapproved": false
+    },
+    "judge_status": "unavailable",
+    "judge_error": "no provider could answer; continue with no narrative",
+    "call_records": [
+      {
+        "node": "explain_plan",
+        "prompt_name": "explain",
+        "provider": "claude",
+        "model": "sonnet",
+        "prompt_version": "explain-v1",
+        "latency_s": 5.7061544170137495,
+        "input_tokens": 2,
+        "output_tokens": 407,
+        "outcome": "ok"
+      },
+      {
+        "node": "eval_judge",
+        "prompt_name": "eval-judge-explain",
+        "provider": "claude",
+        "model": "sonnet",
+        "prompt_version": "eval-judge-explain-v1",
+        "latency_s": 15.26772666699253,
+        "input_tokens": 2,
+        "output_tokens": 1221,
+        "outcome": "ok"
+      },
+      {
+        "node": "eval_judge",
+        "prompt_name": "eval-judge-interpret",
+        "provider": "claude",
+        "model": "sonnet",
+        "prompt_version": "eval-judge-interpret-v1",
+        "latency_s": 12.439272124989657,
+        "input_tokens": 2,
+        "output_tokens": 1055,
+        "outcome": "ok"
+      },
+      {
+        "node": "eval_judge",
+        "prompt_name": "eval-judge-shortlist-reasons",
+        "provider": "claude",
+        "model": "sonnet",
+        "prompt_version": "eval-judge-shortlist-reasons-v1",
+        "latency_s": 1.915954166004667,
+        "input_tokens": null,
+        "output_tokens": null,
+        "outcome": "error"
+      },
+      {
+        "node": "eval_judge",
+        "prompt_name": "eval-judge-shortlist-reasons",
+        "provider": "codex",
+        "model": "sonnet",
+        "prompt_version": "eval-judge-shortlist-reasons-v1",
+        "latency_s": 4.189967291022185,
+        "input_tokens": null,
+        "output_tokens": null,
+        "outcome": "error"
+      }
+    ],
+    "judge_model": "sonnet",
+    "judge_results": {
+      "explain": {
+        "dimensions": {
+          "faithfulness": {
+            "score": 0.6,
+            "reason": "Players exist in the snapshot, but the 258.8 vs 210.8 projections and the free-transfer count can't be checked. 48.0 minus the 4-point hit is 44.0, not the stated 44.1."
+          },
+          "clarity": {
+            "score": 0.7,
+            "reason": "The three swaps, the hit, the captain and the bank are listed plainly. It never says why a bench player (N.Jackson) justifies a transfer, or why Cherki is captain."
+          },
+          "tone": {
+            "score": 0.8,
+            "reason": "Concise, neutral and professional, with no hype or jargon."
+          },
+          "strategy": {
+            "score": 0.4,
+            "reason": "Spending all free transfers plus a hit conflicts with the 'bank_transfers' preset. It stays within max_hits 1 and the hit margin, and it brings in locked N.Jackson, but it doesn't mention the 4-week horizon or the preset."
+          }
+        },
+        "mean": 0.625
+      },
+      "interpret": {
+        "dimensions": {
+          "faithfulness": {
+            "score": 0.9,
+            "reason": "Locks 15 and 166, DEF 3-4, margin 6, max_hits 1 and horizon 4 all match the strategy. free_transfer_value 2.0 is not stated, but it plausibly comes from the bank_transfers preset."
+          },
+          "clarity": {
+            "score": 0.9,
+            "reason": "The fields are consistent and unambiguous, with empty lists for unused options. The reason for free_transfer_value 2.0 isn't visible."
+          },
+          "tone": {
+            "score": 1,
+            "reason": "The settings contain no user-facing language, so there is nothing disrespectful."
+          },
+          "strategy": {
+            "score": 0.88,
+            "reason": "Both locks, the formation limits, the hit policy and the bank_transfers intent are preserved. The until_gw 18 limit on player 166 is dropped, but it covers the whole 4-GW horizon (GW15-18), so the effect is minimal."
+          }
+        },
+        "mean": 0.92
+      }
+    },
+    "generator_model": "sonnet",
+    "passed": true
+  },
+  {
+    "gameweek": 4,
+    "season_start_year": 2026,
+    "prompt_name": "explain",
+    "prompt_version": "explain-v1",
+    "model": "sonnet",
+    "call_cap": 40,
+    "llm_calls": 4,
+    "score": {
+      "realised_points": 52,
+      "captain_hit_rate": true,
+      "chip_value": null,
+      "hit_efficiency": -6,
+      "ungrounded_claims": 0,
+      "schema_valid": true,
+      "preference_adherence": 0.6666666666666666,
+      "judge_explanation_score": null,
+      "agent_points_against_override": -13,
+      "replay_label": "approximate availability"
+    },
+    "preferences": {
+      "strategy": "",
+      "presets": [
+        "bank_transfers"
+      ],
+      "conviction_bets": [
+        {
+          "player_id": 15,
+          "kind": "lock",
+          "until_gw": null
+        },
+        {
+          "player_id": 166,
+          "kind": "lock",
+          "until_gw": 18
+        }
+      ],
+      "formation": [
+        {
+          "position": 2,
+          "min": 3,
+          "max": 4
+        }
+      ],
+      "hit_policy": {
+        "margin": 6.0,
+        "max_hits": 1
+      },
+      "horizon": 4,
+      "auto_apply_unapproved": false
+    },
+    "judge_status": "unavailable",
+    "judge_error": "no provider could answer; continue with no narrative",
+    "call_records": [
+      {
+        "node": "explain_plan",
+        "prompt_name": "explain",
+        "provider": "claude",
+        "model": "sonnet",
+        "prompt_version": "explain-v1",
+        "latency_s": 2.103893749997951,
+        "input_tokens": null,
+        "output_tokens": null,
+        "outcome": "error"
+      },
+      {
+        "node": "explain_plan",
+        "prompt_name": "explain",
+        "provider": "codex",
+        "model": "sonnet",
+        "prompt_version": "explain-v1",
+        "latency_s": 3.1106413749803323,
+        "input_tokens": null,
+        "output_tokens": null,
+        "outcome": "error"
+      },
+      {
+        "node": "eval_judge",
+        "prompt_name": "eval-judge-explain",
+        "provider": "claude",
+        "model": "sonnet",
+        "prompt_version": "eval-judge-explain-v1",
+        "latency_s": 1.654113333002897,
+        "input_tokens": null,
+        "output_tokens": null,
+        "outcome": "error"
+      },
+      {
+        "node": "eval_judge",
+        "prompt_name": "eval-judge-explain",
+        "provider": "codex",
+        "model": "sonnet",
+        "prompt_version": "eval-judge-explain-v1",
+        "latency_s": 3.7369489170087036,
+        "input_tokens": null,
+        "output_tokens": null,
+        "outcome": "error"
+      }
+    ],
+    "judge_model": "sonnet",
+    "judge_results": {},
+    "generator_model": "sonnet",
+    "passed": true
+  },
+  {
+    "gameweek": 5,
+    "season_start_year": 2026,
+    "prompt_name": "explain",
+    "prompt_version": "explain-v1",
+    "model": "sonnet",
+    "call_cap": 40,
+    "llm_calls": 4,
+    "score": {
+      "realised_points": 56,
+      "captain_hit_rate": true,
+      "chip_value": null,
+      "hit_efficiency": 16,
+      "ungrounded_claims": 0,
+      "schema_valid": true,
+      "preference_adherence": 0.6666666666666666,
+      "judge_explanation_score": null,
+      "agent_points_against_override": 1,
+      "replay_label": "approximate availability"
+    },
+    "preferences": {
+      "strategy": "",
+      "presets": [
+        "bank_transfers"
+      ],
+      "conviction_bets": [
+        {
+          "player_id": 15,
+          "kind": "lock",
+          "until_gw": null
+        },
+        {
+          "player_id": 166,
+          "kind": "lock",
+          "until_gw": 18
+        }
+      ],
+      "formation": [
+        {
+          "position": 2,
+          "min": 3,
+          "max": 4
+        }
+      ],
+      "hit_policy": {
+        "margin": 6.0,
+        "max_hits": 1
+      },
+      "horizon": 4,
+      "auto_apply_unapproved": false
+    },
+    "judge_status": "unavailable",
+    "judge_error": "no provider could answer; continue with no narrative",
+    "call_records": [
+      {
+        "node": "explain_plan",
+        "prompt_name": "explain",
+        "provider": "claude",
+        "model": "sonnet",
+        "prompt_version": "explain-v1",
+        "latency_s": 1.5491800000017975,
+        "input_tokens": null,
+        "output_tokens": null,
+        "outcome": "error"
+      },
+      {
+        "node": "explain_plan",
+        "prompt_name": "explain",
+        "provider": "codex",
+        "model": "sonnet",
+        "prompt_version": "explain-v1",
+        "latency_s": 3.3393529579916503,
+        "input_tokens": null,
+        "output_tokens": null,
+        "outcome": "error"
+      },
+      {
+        "node": "eval_judge",
+        "prompt_name": "eval-judge-explain",
+        "provider": "claude",
+        "model": "sonnet",
+        "prompt_version": "eval-judge-explain-v1",
+        "latency_s": 2.017224917013664,
+        "input_tokens": null,
+        "output_tokens": null,
+        "outcome": "error"
+      },
+      {
+        "node": "eval_judge",
+        "prompt_name": "eval-judge-explain",
+        "provider": "codex",
+        "model": "sonnet",
+        "prompt_version": "eval-judge-explain-v1",
+        "latency_s": 4.0852235830097925,
+        "input_tokens": null,
+        "output_tokens": null,
+        "outcome": "error"
+      }
+    ],
+    "judge_model": "sonnet",
+    "judge_results": {},
+    "generator_model": "sonnet",
+    "passed": true
+  },
+  {
+    "gameweek": 6,
+    "season_start_year": 2026,
+    "prompt_name": "explain",
+    "prompt_version": "explain-v1",
+    "model": "sonnet",
+    "call_cap": 40,
+    "llm_calls": 4,
+    "score": {
+      "realised_points": 48,
+      "captain_hit_rate": true,
+      "chip_value": null,
+      "hit_efficiency": 3,
+      "ungrounded_claims": 0,
+      "schema_valid": true,
+      "preference_adherence": 0.6666666666666666,
+      "judge_explanation_score": null,
+      "agent_points_against_override": -21,
+      "replay_label": "approximate availability"
+    },
+    "preferences": {
+      "strategy": "",
+      "presets": [
+        "bank_transfers"
+      ],
+      "conviction_bets": [
+        {
+          "player_id": 15,
+          "kind": "lock",
+          "until_gw": null
+        },
+        {
+          "player_id": 166,
+          "kind": "lock",
+          "until_gw": 18
+        }
+      ],
+      "formation": [
+        {
+          "position": 2,
+          "min": 3,
+          "max": 4
+        }
+      ],
+      "hit_policy": {
+        "margin": 6.0,
+        "max_hits": 1
+      },
+      "horizon": 4,
+      "auto_apply_unapproved": false
+    },
+    "judge_status": "unavailable",
+    "judge_error": "no provider could answer; continue with no narrative",
+    "call_records": [
+      {
+        "node": "explain_plan",
+        "prompt_name": "explain",
+        "provider": "claude",
+        "model": "sonnet",
+        "prompt_version": "explain-v1",
+        "latency_s": 1.587891416013008,
+        "input_tokens": null,
+        "output_tokens": null,
+        "outcome": "error"
+      },
+      {
+        "node": "explain_plan",
+        "prompt_name": "explain",
+        "provider": "codex",
+        "model": "sonnet",
+        "prompt_version": "explain-v1",
+        "latency_s": 4.0902775839786045,
+        "input_tokens": null,
+        "output_tokens": null,
+        "outcome": "error"
+      },
+      {
+        "node": "eval_judge",
+        "prompt_name": "eval-judge-explain",
+        "provider": "claude",
+        "model": "sonnet",
+        "prompt_version": "eval-judge-explain-v1",
+        "latency_s": 1.8037070000136737,
+        "input_tokens": null,
+        "output_tokens": null,
+        "outcome": "error"
+      },
+      {
+        "node": "eval_judge",
+        "prompt_name": "eval-judge-explain",
+        "provider": "codex",
+        "model": "sonnet",
+        "prompt_version": "eval-judge-explain-v1",
+        "latency_s": 4.0102675830130465,
+        "input_tokens": null,
+        "output_tokens": null,
+        "outcome": "error"
+      }
+    ],
+    "judge_model": "sonnet",
+    "judge_results": {},
+    "generator_model": "sonnet",
+    "passed": true
+  },
+  {
+    "gameweek": 7,
+    "season_start_year": 2026,
+    "prompt_name": "explain",
+    "prompt_version": "explain-v1",
+    "model": "sonnet",
+    "call_cap": 40,
+    "llm_calls": 4,
+    "score": {
+      "realised_points": 61,
+      "captain_hit_rate": true,
+      "chip_value": null,
+      "hit_efficiency": -2,
+      "ungrounded_claims": 0,
+      "schema_valid": true,
+      "preference_adherence": 0.6666666666666666,
+      "judge_explanation_score": null,
+      "agent_points_against_override": -10,
+      "replay_label": "approximate availability"
+    },
+    "preferences": {
+      "strategy": "",
+      "presets": [
+        "bank_transfers"
+      ],
+      "conviction_bets": [
+        {
+          "player_id": 15,
+          "kind": "lock",
+          "until_gw": null
+        },
+        {
+          "player_id": 166,
+          "kind": "lock",
+          "until_gw": 18
+        }
+      ],
+      "formation": [
+        {
+          "position": 2,
+          "min": 3,
+          "max": 4
+        }
+      ],
+      "hit_policy": {
+        "margin": 6.0,
+        "max_hits": 1
+      },
+      "horizon": 4,
+      "auto_apply_unapproved": false
+    },
+    "judge_status": "unavailable",
+    "judge_error": "no provider could answer; continue with no narrative",
+    "call_records": [
+      {
+        "node": "explain_plan",
+        "prompt_name": "explain",
+        "provider": "claude",
+        "model": "sonnet",
+        "prompt_version": "explain-v1",
+        "latency_s": 1.8597633329918608,
+        "input_tokens": null,
+        "output_tokens": null,
+        "outcome": "error"
+      },
+      {
+        "node": "explain_plan",
+        "prompt_name": "explain",
+        "provider": "codex",
+        "model": "sonnet",
+        "prompt_version": "explain-v1",
+        "latency_s": 4.096009917004267,
+        "input_tokens": null,
+        "output_tokens": null,
+        "outcome": "error"
+      },
+      {
+        "node": "eval_judge",
+        "prompt_name": "eval-judge-explain",
+        "provider": "claude",
+        "model": "sonnet",
+        "prompt_version": "eval-judge-explain-v1",
+        "latency_s": 1.9460541669977829,
+        "input_tokens": null,
+        "output_tokens": null,
+        "outcome": "error"
+      },
+      {
+        "node": "eval_judge",
+        "prompt_name": "eval-judge-explain",
+        "provider": "codex",
+        "model": "sonnet",
+        "prompt_version": "eval-judge-explain-v1",
+        "latency_s": 3.861533084011171,
+        "input_tokens": null,
+        "output_tokens": null,
+        "outcome": "error"
+      }
+    ],
+    "judge_model": "sonnet",
+    "judge_results": {},
+    "generator_model": "sonnet",
+    "passed": true
+  },
+  {
+    "gameweek": 8,
+    "season_start_year": 2026,
+    "prompt_name": "explain",
+    "prompt_version": "explain-v1",
+    "model": "sonnet",
+    "call_cap": 40,
+    "llm_calls": 4,
+    "score": {
+      "realised_points": 36,
+      "captain_hit_rate": true,
+      "chip_value": null,
+      "hit_efficiency": 0,
+      "ungrounded_claims": 0,
+      "schema_valid": true,
+      "preference_adherence": 0.6666666666666666,
+      "judge_explanation_score": null,
+      "agent_points_against_override": -16,
+      "replay_label": "approximate availability"
+    },
+    "preferences": {
+      "strategy": "",
+      "presets": [
+        "bank_transfers"
+      ],
+      "conviction_bets": [
+        {
+          "player_id": 15,
+          "kind": "lock",
+          "until_gw": null
+        },
+        {
+          "player_id": 166,
+          "kind": "lock",
+          "until_gw": 18
+        }
+      ],
+      "formation": [
+        {
+          "position": 2,
+          "min": 3,
+          "max": 4
+        }
+      ],
+      "hit_policy": {
+        "margin": 6.0,
+        "max_hits": 1
+      },
+      "horizon": 4,
+      "auto_apply_unapproved": false
+    },
+    "judge_status": "unavailable",
+    "judge_error": "no provider could answer; continue with no narrative",
+    "call_records": [
+      {
+        "node": "explain_plan",
+        "prompt_name": "explain",
+        "provider": "claude",
+        "model": "sonnet",
+        "prompt_version": "explain-v1",
+        "latency_s": 1.6482019999821205,
+        "input_tokens": null,
+        "output_tokens": null,
+        "outcome": "error"
+      },
+      {
+        "node": "explain_plan",
+        "prompt_name": "explain",
+        "provider": "codex",
+        "model": "sonnet",
+        "prompt_version": "explain-v1",
+        "latency_s": 4.2105605409888085,
+        "input_tokens": null,
+        "output_tokens": null,
+        "outcome": "error"
+      },
+      {
+        "node": "eval_judge",
+        "prompt_name": "eval-judge-explain",
+        "provider": "claude",
+        "model": "sonnet",
+        "prompt_version": "eval-judge-explain-v1",
+        "latency_s": 1.6678169580118265,
+        "input_tokens": null,
+        "output_tokens": null,
+        "outcome": "error"
+      },
+      {
+        "node": "eval_judge",
+        "prompt_name": "eval-judge-explain",
+        "provider": "codex",
+        "model": "sonnet",
+        "prompt_version": "eval-judge-explain-v1",
+        "latency_s": 4.0646173330023885,
+        "input_tokens": null,
+        "output_tokens": null,
+        "outcome": "error"
+      }
+    ],
+    "judge_model": "sonnet",
+    "judge_results": {},
+    "generator_model": "sonnet",
+    "passed": true
+  },
+  {
+    "gameweek": 9,
+    "season_start_year": 2026,
+    "prompt_name": "explain",
+    "prompt_version": "explain-v1",
+    "model": "sonnet",
+    "call_cap": 40,
+    "llm_calls": 4,
+    "score": {
+      "realised_points": 59,
+      "captain_hit_rate": true,
+      "chip_value": null,
+      "hit_efficiency": 16,
+      "ungrounded_claims": 0,
+      "schema_valid": true,
+      "preference_adherence": 0.6666666666666666,
+      "judge_explanation_score": null,
+      "agent_points_against_override": 15,
+      "replay_label": "approximate availability"
+    },
+    "preferences": {
+      "strategy": "",
+      "presets": [
+        "bank_transfers"
+      ],
+      "conviction_bets": [
+        {
+          "player_id": 15,
+          "kind": "lock",
+          "until_gw": null
+        },
+        {
+          "player_id": 166,
+          "kind": "lock",
+          "until_gw": 18
+        }
+      ],
+      "formation": [
+        {
+          "position": 2,
+          "min": 3,
+          "max": 4
+        }
+      ],
+      "hit_policy": {
+        "margin": 6.0,
+        "max_hits": 1
+      },
+      "horizon": 4,
+      "auto_apply_unapproved": false
+    },
+    "judge_status": "unavailable",
+    "judge_error": "no provider could answer; continue with no narrative",
+    "call_records": [
+      {
+        "node": "explain_plan",
+        "prompt_name": "explain",
+        "provider": "claude",
+        "model": "sonnet",
+        "prompt_version": "explain-v1",
+        "latency_s": 1.5672064159880392,
+        "input_tokens": null,
+        "output_tokens": null,
+        "outcome": "error"
+      },
+      {
+        "node": "explain_plan",
+        "prompt_name": "explain",
+        "provider": "codex",
+        "model": "sonnet",
+        "prompt_version": "explain-v1",
+        "latency_s": 3.9621526669943705,
+        "input_tokens": null,
+        "output_tokens": null,
+        "outcome": "error"
+      },
+      {
+        "node": "eval_judge",
+        "prompt_name": "eval-judge-explain",
+        "provider": "claude",
+        "model": "sonnet",
+        "prompt_version": "eval-judge-explain-v1",
+        "latency_s": 1.7226820829964709,
+        "input_tokens": null,
+        "output_tokens": null,
+        "outcome": "error"
+      },
+      {
+        "node": "eval_judge",
+        "prompt_name": "eval-judge-explain",
+        "provider": "codex",
+        "model": "sonnet",
+        "prompt_version": "eval-judge-explain-v1",
+        "latency_s": 3.9248050409951247,
+        "input_tokens": null,
+        "output_tokens": null,
+        "outcome": "error"
+      }
+    ],
+    "judge_model": "sonnet",
+    "judge_results": {},
+    "generator_model": "sonnet",
+    "passed": true
+  },
+  {
+    "gameweek": 10,
+    "season_start_year": 2026,
+    "prompt_name": "explain",
+    "prompt_version": "explain-v1",
+    "model": "sonnet",
+    "call_cap": 40,
+    "llm_calls": 4,
+    "score": {
+      "realised_points": 78,
+      "captain_hit_rate": true,
+      "chip_value": null,
+      "hit_efficiency": 15,
+      "ungrounded_claims": 0,
+      "schema_valid": true,
+      "preference_adherence": 1.0,
+      "judge_explanation_score": null,
+      "agent_points_against_override": 29,
+      "replay_label": "approximate availability"
+    },
+    "preferences": {
+      "strategy": "",
+      "presets": [
+        "bank_transfers"
+      ],
+      "conviction_bets": [
+        {
+          "player_id": 15,
+          "kind": "lock",
+          "until_gw": null
+        },
+        {
+          "player_id": 166,
+          "kind": "lock",
+          "until_gw": 18
+        }
+      ],
+      "formation": [
+        {
+          "position": 2,
+          "min": 3,
+          "max": 4
+        }
+      ],
+      "hit_policy": {
+        "margin": 6.0,
+        "max_hits": 1
+      },
+      "horizon": 4,
+      "auto_apply_unapproved": false
+    },
+    "judge_status": "unavailable",
+    "judge_error": "no provider could answer; continue with no narrative",
+    "call_records": [
+      {
+        "node": "explain_plan",
+        "prompt_name": "explain",
+        "provider": "claude",
+        "model": "sonnet",
+        "prompt_version": "explain-v1",
+        "latency_s": 1.6176769170269836,
+        "input_tokens": null,
+        "output_tokens": null,
+        "outcome": "error"
+      },
+      {
+        "node": "explain_plan",
+        "prompt_name": "explain",
+        "provider": "codex",
+        "model": "sonnet",
+        "prompt_version": "explain-v1",
+        "latency_s": 4.182571582990931,
+        "input_tokens": null,
+        "output_tokens": null,
+        "outcome": "error"
+      },
+      {
+        "node": "eval_judge",
+        "prompt_name": "eval-judge-explain",
+        "provider": "claude",
+        "model": "sonnet",
+        "prompt_version": "eval-judge-explain-v1",
+        "latency_s": 1.8794507500133477,
+        "input_tokens": null,
+        "output_tokens": null,
+        "outcome": "error"
+      },
+      {
+        "node": "eval_judge",
+        "prompt_name": "eval-judge-explain",
+        "provider": "codex",
+        "model": "sonnet",
+        "prompt_version": "eval-judge-explain-v1",
+        "latency_s": 4.3425418339902535,
+        "input_tokens": null,
+        "output_tokens": null,
+        "outcome": "error"
+      }
+    ],
+    "judge_model": "sonnet",
+    "judge_results": {},
+    "generator_model": "sonnet",
+    "passed": true
+  },
+  {
+    "gameweek": 11,
+    "season_start_year": 2026,
+    "prompt_name": "explain",
+    "prompt_version": "explain-v1",
+    "model": "sonnet",
+    "call_cap": 40,
+    "llm_calls": 4,
+    "score": {
+      "realised_points": 37,
+      "captain_hit_rate": true,
+      "chip_value": null,
+      "hit_efficiency": 2,
+      "ungrounded_claims": 0,
+      "schema_valid": true,
+      "preference_adherence": 1.0,
+      "judge_explanation_score": null,
+      "agent_points_against_override": 2,
+      "replay_label": "approximate availability"
+    },
+    "preferences": {
+      "strategy": "",
+      "presets": [
+        "bank_transfers"
+      ],
+      "conviction_bets": [
+        {
+          "player_id": 15,
+          "kind": "lock",
+          "until_gw": null
+        },
+        {
+          "player_id": 166,
+          "kind": "lock",
+          "until_gw": 18
+        }
+      ],
+      "formation": [
+        {
+          "position": 2,
+          "min": 3,
+          "max": 4
+        }
+      ],
+      "hit_policy": {
+        "margin": 6.0,
+        "max_hits": 1
+      },
+      "horizon": 4,
+      "auto_apply_unapproved": false
+    },
+    "judge_status": "unavailable",
+    "judge_error": "no provider could answer; continue with no narrative",
+    "call_records": [
+      {
+        "node": "explain_plan",
+        "prompt_name": "explain",
+        "provider": "claude",
+        "model": "sonnet",
+        "prompt_version": "explain-v1",
+        "latency_s": 1.8994487499876413,
+        "input_tokens": null,
+        "output_tokens": null,
+        "outcome": "error"
+      },
+      {
+        "node": "explain_plan",
+        "prompt_name": "explain",
+        "provider": "codex",
+        "model": "sonnet",
+        "prompt_version": "explain-v1",
+        "latency_s": 3.8101481659978162,
+        "input_tokens": null,
+        "output_tokens": null,
+        "outcome": "error"
+      },
+      {
+        "node": "eval_judge",
+        "prompt_name": "eval-judge-explain",
+        "provider": "claude",
+        "model": "sonnet",
+        "prompt_version": "eval-judge-explain-v1",
+        "latency_s": 1.754841625021072,
+        "input_tokens": null,
+        "output_tokens": null,
+        "outcome": "error"
+      },
+      {
+        "node": "eval_judge",
+        "prompt_name": "eval-judge-explain",
+        "provider": "codex",
+        "model": "sonnet",
+        "prompt_version": "eval-judge-explain-v1",
+        "latency_s": 4.044729667017236,
+        "input_tokens": null,
+        "output_tokens": null,
+        "outcome": "error"
+      }
+    ],
+    "judge_model": "sonnet",
+    "judge_results": {},
+    "generator_model": "sonnet",
+    "passed": true
+  },
+  {
+    "gameweek": 12,
+    "season_start_year": 2026,
+    "prompt_name": "explain",
+    "prompt_version": "explain-v1",
+    "model": "sonnet",
+    "call_cap": 40,
+    "llm_calls": 4,
+    "score": {
+      "realised_points": 43,
+      "captain_hit_rate": true,
+      "chip_value": null,
+      "hit_efficiency": -2,
+      "ungrounded_claims": 0,
+      "schema_valid": true,
+      "preference_adherence": 1.0,
+      "judge_explanation_score": null,
+      "agent_points_against_override": -13,
+      "replay_label": "approximate availability"
+    },
+    "preferences": {
+      "strategy": "",
+      "presets": [
+        "bank_transfers"
+      ],
+      "conviction_bets": [
+        {
+          "player_id": 15,
+          "kind": "lock",
+          "until_gw": null
+        },
+        {
+          "player_id": 166,
+          "kind": "lock",
+          "until_gw": 18
+        }
+      ],
+      "formation": [
+        {
+          "position": 2,
+          "min": 3,
+          "max": 4
+        }
+      ],
+      "hit_policy": {
+        "margin": 6.0,
+        "max_hits": 1
+      },
+      "horizon": 4,
+      "auto_apply_unapproved": false
+    },
+    "judge_status": "unavailable",
+    "judge_error": "no provider could answer; continue with no narrative",
+    "call_records": [
+      {
+        "node": "explain_plan",
+        "prompt_name": "explain",
+        "provider": "claude",
+        "model": "sonnet",
+        "prompt_version": "explain-v1",
+        "latency_s": 1.6223002089827787,
+        "input_tokens": null,
+        "output_tokens": null,
+        "outcome": "error"
+      },
+      {
+        "node": "explain_plan",
+        "prompt_name": "explain",
+        "provider": "codex",
+        "model": "sonnet",
+        "prompt_version": "explain-v1",
+        "latency_s": 4.654104749992257,
+        "input_tokens": null,
+        "output_tokens": null,
+        "outcome": "error"
+      },
+      {
+        "node": "eval_judge",
+        "prompt_name": "eval-judge-explain",
+        "provider": "claude",
+        "model": "sonnet",
+        "prompt_version": "eval-judge-explain-v1",
+        "latency_s": 1.9067682920140214,
+        "input_tokens": null,
+        "output_tokens": null,
+        "outcome": "error"
+      },
+      {
+        "node": "eval_judge",
+        "prompt_name": "eval-judge-explain",
+        "provider": "codex",
+        "model": "sonnet",
+        "prompt_version": "eval-judge-explain-v1",
+        "latency_s": 4.215911375009455,
+        "input_tokens": null,
+        "output_tokens": null,
+        "outcome": "error"
+      }
+    ],
+    "judge_model": "sonnet",
+    "judge_results": {},
+    "generator_model": "sonnet",
+    "passed": true
+  },
+  {
+    "gameweek": 13,
+    "season_start_year": 2026,
+    "prompt_name": "explain",
+    "prompt_version": "explain-v1",
+    "model": "sonnet",
+    "call_cap": 40,
+    "llm_calls": 4,
+    "score": {
+      "realised_points": 47,
+      "captain_hit_rate": true,
+      "chip_value": null,
+      "hit_efficiency": -2,
+      "ungrounded_claims": 0,
+      "schema_valid": true,
+      "preference_adherence": 1.0,
+      "judge_explanation_score": null,
+      "agent_points_against_override": -1,
+      "replay_label": "approximate availability"
+    },
+    "preferences": {
+      "strategy": "",
+      "presets": [
+        "bank_transfers"
+      ],
+      "conviction_bets": [
+        {
+          "player_id": 15,
+          "kind": "lock",
+          "until_gw": null
+        },
+        {
+          "player_id": 166,
+          "kind": "lock",
+          "until_gw": 18
+        }
+      ],
+      "formation": [
+        {
+          "position": 2,
+          "min": 3,
+          "max": 4
+        }
+      ],
+      "hit_policy": {
+        "margin": 6.0,
+        "max_hits": 1
+      },
+      "horizon": 4,
+      "auto_apply_unapproved": false
+    },
+    "judge_status": "unavailable",
+    "judge_error": "no provider could answer; continue with no narrative",
+    "call_records": [
+      {
+        "node": "explain_plan",
+        "prompt_name": "explain",
+        "provider": "claude",
+        "model": "sonnet",
+        "prompt_version": "explain-v1",
+        "latency_s": 1.5812281669932418,
+        "input_tokens": null,
+        "output_tokens": null,
+        "outcome": "error"
+      },
+      {
+        "node": "explain_plan",
+        "prompt_name": "explain",
+        "provider": "codex",
+        "model": "sonnet",
+        "prompt_version": "explain-v1",
+        "latency_s": 4.000552208017325,
+        "input_tokens": null,
+        "output_tokens": null,
+        "outcome": "error"
+      },
+      {
+        "node": "eval_judge",
+        "prompt_name": "eval-judge-explain",
+        "provider": "claude",
+        "model": "sonnet",
+        "prompt_version": "eval-judge-explain-v1",
+        "latency_s": 1.8702981249953154,
+        "input_tokens": null,
+        "output_tokens": null,
+        "outcome": "error"
+      },
+      {
+        "node": "eval_judge",
+        "prompt_name": "eval-judge-explain",
+        "provider": "codex",
+        "model": "sonnet",
+        "prompt_version": "eval-judge-explain-v1",
+        "latency_s": 4.0514390419994015,
+        "input_tokens": null,
+        "output_tokens": null,
+        "outcome": "error"
+      }
+    ],
+    "judge_model": "sonnet",
+    "judge_results": {},
+    "generator_model": "sonnet",
+    "passed": true
+  }
+]

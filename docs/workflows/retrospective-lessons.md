@@ -14,11 +14,14 @@ The comparison reports what was projected, what the agent recommended, what the 
 
 ```mermaid
 flowchart LR
-  A[Fetch finished GW actuals] --> C[Compare Plan and actuals]
-  B[Saved Run, Swipes, Lessons] --> C
-  C --> D[Derive bounded Lesson]
-  D --> E[Narrative<br/>LLM optional]
-  E --> F[Store report and Lesson]
+  A[POST /api/retrospectives/gw] --> B[Fetch finished picks, live points and fixtures]
+  C[Load saved Plan, Run and Swipes from agent.db] --> D[Deterministic comparison and attribution]
+  B --> D
+  D --> E[Optional grounded retrospective narrative]
+  E --> F[Write report to retrospectives.json]
+  F --> G[Derive bounded Lessons]
+  G --> H[Save Lessons and settings in agent.db]
+  H --> I[Next Recommendation lessons node]
 ```
 
 ## 4. Examples

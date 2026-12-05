@@ -44,7 +44,7 @@ test("during the live Gameweek the Plan is for the next one and the locked one i
   await eachLayout(page, "live", async () => {
     await expect(page.getByRole("heading", { name: "Gameweek 15" })).toBeVisible();
     await expect(page.getByText("Gameweek 14 is in play and locked. This Plan is for Gameweek 15.")).toBeVisible();
-    await expect(page.getByText(/Projections use finished Gameweeks only/)).toBeVisible();
+    await expect(page.getByText(/Projections use the statistics FPL has published so far/)).toBeVisible();
     await expect(page.getByRole("button", { name: /^Approve$/ })).toBeEnabled();
     const lock = await page.locator(".gw-lock-note").boundingBox();
     const status = await page.locator(".run-status").boundingBox();

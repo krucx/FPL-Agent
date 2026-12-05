@@ -66,7 +66,8 @@ class SnapshotExpiredError(Exception):
         self.in_play, self.target = in_play, target
         locked = f"Gameweek {in_play}" if in_play else "The Gameweek"
         nxt = f"Gameweek {target}" if target else "the next Gameweek"
-        self.message = f"{locked} is in play and locked. Getting FPL data for {nxt}."
+        self.locked = f"{locked} is in play and locked"
+        self.message = f"{self.locked}. Getting FPL data for {nxt}."
         super().__init__(self.message)
 
 
@@ -763,8 +764,8 @@ class ReviewService:
                 ]
             ) from e
         except SnapshotExpiredError as e:
-            locked = e.message.split(". ")[0]
-            raise StalePlanError([f"{locked}. Run the recommendation to plan the next one."]) from e
+            reason = f"{e.locked}. Run the recommendation to plan the next one."
+            raise StalePlanError([reason]) from e
         blocked = _approval(latest)["reason"]
         if blocked:
             reasons.append(blocked)

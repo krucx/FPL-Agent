@@ -50,7 +50,7 @@ export function RetrospectivePage() {
       setJobProgress({ stage: "fetch results", context: "Getting the final scores and your decisions.", percent: 0, state: "running" });
       setJobId(job.job_id);
     } catch (e) {
-      // The Gameweek in play has no results yet: that is a wait, not a failure (#118).
+      // The Gameweek in play has no results yet: that is a wait, not a failure.
       const detail = e instanceof ApiError ? (e.detail as { code?: string; message?: string } | null) : null;
       if (detail?.code === "not_finished" && detail.message) setNotice(detail.message);
       else setError((e as Error).message);

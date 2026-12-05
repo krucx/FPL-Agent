@@ -40,7 +40,7 @@ class ApproveRequest(BaseModel):
 
 
 def _past_deadline(e: Exception) -> HTTPException:
-    """Past a Deadline is not a failure: the client refreshes or retries (#118)."""
+    """Past a Deadline is not a failure: the client refreshes or retries."""
     if isinstance(e, SnapshotExpiredError):
         return HTTPException(
             409,

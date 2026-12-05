@@ -18,7 +18,7 @@ import "./review.css";
 // How long to wait before asking again while FPL has not opened the next Gameweek.
 export const PAST_DEADLINE_RETRY_MS = 30_000;
 
-// The review answers past a Deadline with one of these instead of a failure (#118).
+// Past a Deadline the review answers with one of these instead of a failure.
 type PastDeadline = { code: "snapshot_expired" | "gameweek_not_open"; gameweek: number | null; gameweek_in_play?: number | null; message: string };
 
 function pastDeadline(e: unknown): PastDeadline | null {
@@ -55,7 +55,15 @@ export function ReviewPage() {
       setError(null);
       api<{ stale: boolean; reasons: string[] }>("/review/revalidate", { method: "POST" })
         .then((result) => setStaleReasons(result.stale ? result.reasons : []))
-        .catch(() => undefined);
+        .catch((e: Error) => {
+          // The open Plan's Gameweek is locked now: drop it and refresh for the next one.
+          const past = pastDeadline(e);
+          if (!past) return;
+          cachedReview = null;
+          setReview(null);
+          setPlan(null);
+          setWaiting(past);
+        });
     } else {
       setError(null);
       api<Review>("/review")
@@ -187,7 +195,7 @@ export function ReviewPage() {
         {review.deadline && <p className="muted">Deadline {new Date(review.deadline).toLocaleString()}</p>}
         {lockedGameweek && <>
           <p className="gw-lock-note">Gameweek {lockedGameweek} is in play and locked. This Plan is for Gameweek {review.gameweek}.</p>
-          <p className="muted">Projections use finished Gameweeks only; Gameweek {lockedGameweek} results are not in yet.</p>
+          <p className="muted">Projections use the statistics FPL has published so far; Gameweek {lockedGameweek} is not finished, so its results are not final.</p>
         </>}</div>
         <span className="run-status">{runStatus}</span></header>
       <nav className="gw-steps" aria-label="Gameweek steps">

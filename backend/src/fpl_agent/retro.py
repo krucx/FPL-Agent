@@ -18,6 +18,7 @@ from fpl_agent.fpl_client import FplClient, FplResponse
 from fpl_agent.llm.grounding import check_grounding
 from fpl_agent.llm.prompts import load_prompt
 from fpl_agent.progress import RETROSPECTIVE_STAGES, progress_for
+from fpl_agent.rules import is_final
 from fpl_agent.shortlist.store import list_swipes
 from fpl_agent.snapshot import Snapshot
 from fpl_agent.workflow.lessons import Lesson
@@ -560,7 +561,7 @@ class RetrospectiveService:
     @staticmethod
     def _require_final(gameweek: int, boot: dict[str, Any]) -> None:
         event = next((e for e in boot.get("events", []) if e["id"] == gameweek), None)
-        if not event or not event.get("finished") or not event.get("data_checked"):
+        if not event or not is_final(event):
             raise GameweekNotFinishedError(gameweek)
 
     def list(self) -> list[dict[str, Any]]:

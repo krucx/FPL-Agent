@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { clearReviewMemoryCache, PAST_DEADLINE_RETRY_MS, ReviewPage } from "./ReviewPage";
 import { review } from "./fixtures";
 
-// Past a Deadline (#118): the review plans the next Gameweek and never shows a failure.
+// Past a Deadline: the review plans the next Gameweek and never shows a failure.
 type Handler = () => { status?: number; json: unknown };
 let routes: Record<string, Handler>;
 let calls: string[];
@@ -43,7 +43,7 @@ test("labels the locked Gameweek in play and the Gameweek the Plan is for", asyn
   render(<ReviewPage />);
   expect(await screen.findByRole("heading", { name: "Gameweek 15" })).toBeTruthy();
   expect(screen.getByText("Gameweek 14 is in play and locked. This Plan is for Gameweek 15.")).toBeTruthy();
-  expect(screen.getByText(/Projections use finished Gameweeks only/)).toBeTruthy();
+  expect(screen.getByText(/Projections use the statistics FPL has published so far/)).toBeTruthy();
   expect(screen.getByText("NEXT GAMEWEEK")).toBeTruthy();
   await waitFor(() => expect((screen.getByRole("button", { name: "Approve" }) as HTMLButtonElement).disabled).toBe(false));
 });
@@ -86,4 +86,19 @@ test("Approve says why when FPL does not allow it yet", async () => {
   const approve = await screen.findByRole("button", { name: "Approve" });
   await waitFor(() => expect(screen.getByText(/Approve becomes possible as soon as FPL opens it/)).toBeTruthy());
   expect((approve as HTMLButtonElement).disabled).toBe(true);
+});
+
+test("a review already open in the tab refreshes itself once its Deadline has passed", async () => {
+  routes["GET /api/review"] = () => ({ json: review });
+  routes["GET /api/runs/latest"] = () => ({ json: run(14) });
+  const first = render(<ReviewPage />);
+  await screen.findByRole("heading", { name: "Gameweek 14" });
+  first.unmount();
+  routes["POST /api/review/revalidate"] = () => ({ status: 409, json: { detail: { code: "snapshot_expired", gameweek_in_play: 14, gameweek: 15, message: "Gameweek 14 is in play and locked. Getting FPL data for Gameweek 15." } } });
+  routes["POST /api/runs"] = () => ({ status: 202, json: { run_id: "refresh" } });
+  routes["GET /api/runs/refresh"] = () => ({ json: { ...run(15, "running"), run_id: "refresh" } });
+  render(<ReviewPage />);
+  expect(await screen.findByText("Gameweek 14 is in play and locked. Getting FPL data for Gameweek 15.")).toBeTruthy();
+  expect(screen.queryByRole("heading", { name: "Gameweek 14" })).toBeNull();
+  await waitFor(() => expect(calls).toContain("POST /api/runs"));
 });

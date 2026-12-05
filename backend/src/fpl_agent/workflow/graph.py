@@ -38,6 +38,7 @@ from fpl_agent.plan.optimiser import make_plan
 from fpl_agent.plan.projections import project
 from fpl_agent.progress import RUN_STAGE_BY_NODE, completed_percent, run_progress
 from fpl_agent.rules import gameweek_window
+from fpl_agent.shadow import DisabledOddsSource, OddsSource, ShadowLog, make_run_records
 from fpl_agent.shortlist import Reaction, apply_reactions, build_shortlist, reason_cards
 from fpl_agent.snapshot import (
     GameweekNotOpenError,
@@ -145,6 +146,7 @@ class RecommendationWorkflow:
         fetch_team: TeamSource,
         router_factory: Callable[[], Router],
         fetch_used_chips: Callable[[], list[UsedChip] | None] | None = None,
+        odds_source: OddsSource | None = None,
         fetch_attempts: int = 3,
         retry_delay_s: float = 10.0,
         open_wait_attempts: int = 120,  # an hour: FPL took 33 minutes after the GW14 Deadline
@@ -162,6 +164,7 @@ class RecommendationWorkflow:
     ) -> None:
         self.store, self.snapshots = store, snapshots
         self._fetch_snapshot, self._fetch_team = fetch_snapshot, fetch_team
+        self._odds_source = odds_source or DisabledOddsSource()
         self._fetch_used_chips = fetch_used_chips or (
             lambda: load_used_chips(self.store.path.parent / "team.json")
         )
@@ -687,16 +690,54 @@ class RecommendationWorkflow:
                 router,
                 prompt_version=self._prompt_version_for("shortlist-reasons"),
             )
-        return {
-            "shortlist": cards,
-            "waiting_for_swipes": True,
-            "paused_at": self._now().isoformat(),
-            "notices": [
+        run_notices = (
+            [
                 "Shortlist reasons use deterministic facts because the LLM could not be used "
                 f"({notice})."
             ]
             if notice
-            else [],
+            else []
+        )
+        try:
+            team = _team_from(s["team"])
+            projections = _proj_from(s["projections"])
+            horizon = to_plan_rules(s["rules"]).horizon
+            fixtures = [
+                fixture
+                for fixture in snap.fixtures
+                if fixture.get("event") in range(snap.gameweek, snap.gameweek + horizon)
+            ]
+            try:
+                fixture_odds = self._odds_source.fetch(fixtures)
+            except Exception as error:
+                fixture_odds = {}
+                run_notices.append(
+                    f"Betting odds unavailable; the Run continued ({type(error).__name__})."
+                )
+            ShadowLog(self.store.path.parent).append(
+                make_run_records(
+                    run_id=s["run_id"],
+                    gameweek=snap.gameweek,
+                    started_at=s["started_at"],
+                    horizon=horizon,
+                    team_ids={player.player_id for player in team.players},
+                    candidate_ids={int(str(card["player_id"])) for card in cards},
+                    elements=snap.bootstrap["elements"],
+                    projections={
+                        player_id: projection.by_gameweek
+                        for player_id, projection in projections.items()
+                    },
+                    fixtures=fixtures,
+                    fixture_odds=fixture_odds,
+                )
+            )
+        except OSError as error:
+            run_notices.append(f"shadow signal log could not be written ({type(error).__name__})")
+        return {
+            "shortlist": cards,
+            "waiting_for_swipes": True,
+            "paused_at": self._now().isoformat(),
+            "notices": run_notices,
             "llm_calls": _calls(router) - before,
         }
 

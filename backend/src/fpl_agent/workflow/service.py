@@ -31,6 +31,7 @@ from fpl_agent.llm.router import Router
 from fpl_agent.plan import PlanRules, Team
 from fpl_agent.plan.cli import load_team
 from fpl_agent.retro import RETRO_NODE
+from fpl_agent.shadow import OddsSource
 from fpl_agent.shortlist import REASON_NODE, Reaction
 from fpl_agent.snapshot import Snapshot, SnapshotStore
 from fpl_agent.workflow.explain import NODE as EXPLAIN_NODE
@@ -113,6 +114,7 @@ class WorkflowService:
         fetch_snapshot: SnapshotSource | None = None,
         fetch_team: TeamSource | None = None,
         fetch_used_chips: Callable[[], list[UsedChip] | None] | None = None,
+        odds_source: OddsSource | None = None,
         router_factory: Callable[[], Router] | None = None,
         tracer: Tracer | None = None,
         background: bool = True,
@@ -133,6 +135,7 @@ class WorkflowService:
             fetch_snapshot=fetch_snapshot or live_snapshot(tracer=self._tracer, now=now),
             fetch_team=fetch_team or signed_team_source(self.data_dir / "team.json"),
             fetch_used_chips=fetch_used_chips,
+            odds_source=odds_source,
             router_factory=self.router_factory,
             tracer=self._tracer,
             review_swipes=review_swipes,

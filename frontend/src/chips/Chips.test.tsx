@@ -74,6 +74,31 @@ test("a Plan without a selected chip shows the verdict inline", async () => {
   expect(await screen.findByText("Hold: No chip meets its threshold today.")).toBeTruthy();
 });
 
+test("chip helpers are exclusive and close on outside click or Escape with focus restored", async () => {
+  const user = userEvent.setup();
+  render(<ReviewPage />);
+  await user.click(await screen.findByRole("button", { name: "Chip status" }));
+  const panel = await screen.findByRole("region", { name: "Chips" });
+  const first = within(panel).getByRole("button", { name: /Bench Boost/ });
+  const second = within(panel).getByRole("button", { name: /Wildcard/ });
+
+  await user.hover(first);
+  expect(within(panel).queryByText(/projected 25\.6 points/)).toBeNull();
+  await user.click(first);
+  expect(first.getAttribute("aria-expanded")).toBe("true");
+  await user.click(second);
+  expect(first.getAttribute("aria-expanded")).toBe("false");
+  expect(second.getAttribute("aria-expanded")).toBe("true");
+  await user.keyboard("{Escape}");
+  expect(second.getAttribute("aria-expanded")).toBe("false");
+  expect(document.activeElement).toBe(second);
+
+  await user.click(first);
+  await user.click(screen.getByRole("heading", { name: "Gameweek 14" }));
+  expect(first.getAttribute("aria-expanded")).toBe("false");
+  expect(document.activeElement).toBe(first);
+});
+
 test("approving does not play the chip unless it is confirmed separately", async () => {
   const user = userEvent.setup();
   render(<ReviewPage />);

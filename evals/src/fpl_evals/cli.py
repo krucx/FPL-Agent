@@ -19,6 +19,7 @@ from fpl_agent.workflow.store import AgentStore
 from fpl_evals.deterministic import evaluate_bundle
 from fpl_evals.history import HistoryReplaySource
 from fpl_evals.runner import DEFAULT_CALL_CAP, run_evaluation
+from fpl_evals.season import VARIANTS, compare, format_comparison, replay_from_fpl, variant
 from fpl_evals.workflow import WorkflowReplayEngine
 
 
@@ -48,7 +49,26 @@ def main(
         help="your estimated cost per LLM call in account currency (used for before/after estimate)",
     )
     replay.add_argument("--data-dir", type=Path, default=argparse.SUPPRESS)
+    names = sorted(VARIANTS)
+    season = commands.add_parser(
+        "season", help="replay finished Gameweeks with one variant, no LLM calls"
+    )
+    season.add_argument("--variant", choices=names, default="baseline")
+    compare_cmd = commands.add_parser(
+        "compare", help="replay two variants on the same Gameweeks and compare their points"
+    )
+    compare_cmd.add_argument("base", choices=names)
+    compare_cmd.add_argument("other", choices=names)
+    for command in (season, compare_cmd):
+        command.add_argument("--team-id", type=int, help="defaults to FPL_TEAM_ID or sign-in")
+        command.add_argument(
+            "--gameweeks", help="for example 2-14 (default: every finished Gameweek)"
+        )
+        command.add_argument("--output", type=Path, help="write the JSON result here")
+        command.add_argument("--data-dir", type=Path, default=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    if args.command in ("season", "compare"):
+        return _season_command(args, client)
     if args.command == "ci":
         try:
             result = evaluate_bundle(json.loads(args.input.read_text()))
@@ -97,7 +117,6 @@ def main(
         history = HistoryReplaySource(
             api,
             cache_dir=args.data_dir / "eval-cache",
-            candidate_limit_per_position=4,
         ).load(
             args.gameweek,
             team_id=team_id,
@@ -132,6 +151,44 @@ def main(
                 f"{result.llm_calls * args.estimated_cost_per_call:.4f} account-currency units"
             )
     return 0 if result.passed else 1
+
+
+def _season_command(args: argparse.Namespace, client: FplClient | None) -> int:
+    names = [args.variant] if args.command == "season" else [args.base, args.other]
+    try:
+        team_id = args.team_id or resolve_team_id()
+        gameweeks = _gameweek_range(args.gameweeks) if args.gameweeks else None
+    except (ApplyError, ValueError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+    api = client or FplClient()
+    results = replay_from_fpl(
+        api,
+        data_dir=args.data_dir,
+        team_id=team_id,
+        variants=[variant(name) for name in dict.fromkeys(names)],
+        gameweeks=gameweeks,
+    )
+    if args.command == "season":
+        output: dict[str, Any] = results[args.variant]
+        summary = {k: v for k, v in output.items() if k not in {"gameweeks", "skipped"}}
+        print(json.dumps(summary, indent=2))
+        print(f"Replayed {len(output['gameweeks'])} Gameweeks; skipped {output['skipped']}")
+    else:
+        comparison = compare(results[args.base], results[args.other])
+        output = {"comparison": comparison, "seasons": results}
+        print(format_comparison(comparison))
+    if args.output:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(json.dumps(output, indent=2) + "\n")
+    return 0
+
+
+def _gameweek_range(text: str) -> list[int]:
+    first, _, last = text.partition("-")
+    if not first.isdigit() or (last and not last.isdigit()):
+        raise ValueError("--gameweeks must look like 5 or 2-14")
+    return list(range(int(first), int(last or first) + 1))
 
 
 def resolve_team_id() -> int:

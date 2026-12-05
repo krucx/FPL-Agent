@@ -6,6 +6,7 @@ import fcntl
 import json
 import os
 import subprocess
+import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterator, Mapping
@@ -121,6 +122,45 @@ class KeychainTokenStore:
             )
         except (OSError, subprocess.CalledProcessError) as error:
             raise ApplyError("FPL sign-in could not be saved to Keychain") from error
+
+
+class SecretFileTokenStore:
+    """Refresh-token store for containers; path is mounted from outside the repository."""
+
+    def __init__(self, path: Path | str) -> None:
+        self.path = Path(path)
+        self.cache_key = ("secret-file", str(self.path.resolve()), KEYCHAIN_ACCOUNT)
+
+    def get(self) -> str:
+        try:
+            token = self.path.read_text(encoding="utf-8").strip()
+        except OSError as error:
+            raise MissingCredentials("FPL sign-in secret file is unavailable") from error
+        if not token:
+            raise MissingCredentials("FPL sign-in secret file is empty")
+        return token
+
+    def set(self, token: str) -> None:
+        temp_name = ""
+        try:
+            fd, temp_name = tempfile.mkstemp(dir=self.path.parent, prefix=".fpl-token.")
+            with os.fdopen(fd, "w", encoding="utf-8") as file:
+                file.write(token)
+                file.flush()
+                os.fsync(file.fileno())
+            os.chmod(temp_name, 0o600)
+            os.replace(temp_name, self.path)
+        except OSError as error:
+            raise ApplyError("FPL sign-in could not be updated in the secret file") from error
+        finally:
+            if temp_name:
+                Path(temp_name).unlink(missing_ok=True)
+
+
+def default_token_store() -> TokenStore:
+    """Use a mounted token file in containers and Keychain for the native Mac runtime."""
+    path = os.getenv("FPL_CREDENTIAL_FILE")
+    return SecretFileTokenStore(path) if path else KeychainTokenStore()
 
 
 def oidc_credentials_from_clipboard(value: str) -> tuple[str, str]:
@@ -263,11 +303,20 @@ class SignedInTeam:
 
     @property
     def used_chips(self) -> list[dict[str, Any]]:
-        return [
-            {"name": chip["name"], "event": chip["event"]}
-            for chip in self.document.get("chips", [])
-            if chip.get("status_for_entry") == "played" and chip.get("event") is not None
-        ]
+        used: list[dict[str, Any]] = []
+        for chip in self.document.get("chips", []):
+            if chip.get("status_for_entry") != "played":
+                continue
+            events = chip.get("played_by_entry")
+            if events is not None:
+                if not isinstance(events, list) or not events:
+                    raise ValueError("played chip is missing played_by_entry Gameweeks")
+                used.extend({"name": chip["name"], "event": event} for event in events)
+            elif chip.get("event") is not None:
+                used.append({"name": chip["name"], "event": chip["event"]})
+            else:
+                raise ValueError("played chip is missing its Gameweek")
+        return used
 
     def as_review_team(self) -> tuple[Team, int | None, int | None]:
         picks = self.document["picks"]
@@ -331,6 +380,34 @@ class FplAccountReader:
             if self.http is None:
                 client.close()
 
+    def manager_history_chips(self, entry_id: int) -> list[dict[str, Any]]:
+        """Read the public manager chip history to cross-check private my-team state."""
+        client = self.http or httpx.Client(timeout=20)
+        try:
+            token = AuthSession(
+                self.store,
+                authority=self.authority,
+                client_id=self.client_id,
+                http=client,
+            ).access_token()
+            response = client.get(
+                f"{self.base_url}/entry/{entry_id}/history/",
+                headers={
+                    "X-API-Authorization": f"Bearer {token}",
+                    "User-Agent": "Mozilla/5.0 (compatible; fpl-agent)",
+                },
+            )
+            response.raise_for_status()
+            chips = response.json().get("chips")
+            if not isinstance(chips, list):
+                raise ValueError("manager history has no chips list")
+            return [{"name": str(chip["name"]), "event": int(chip["event"])} for chip in chips]
+        except (httpx.HTTPError, ValueError, TypeError, KeyError) as error:
+            raise ApplyError(f"FPL chip history read failed ({type(error).__name__})") from error
+        finally:
+            if self.http is None:
+                client.close()
+
     def save_picks(self, team_id: int, payload: dict[str, Any]) -> None:
         client = self.http or httpx.Client(timeout=20)
         try:
@@ -364,6 +441,23 @@ def used_chips_from_my_team(team: SignedInTeam) -> list[Any]:
     from fpl_agent.chips import UsedChip
 
     return [UsedChip(str(c["name"]), int(c["event"])) for c in team.used_chips]
+
+
+def cross_check_used_chips(
+    team: SignedInTeam, history: list[dict[str, Any]] | None
+) -> list[Any] | None:
+    """Trust my-team chip instances unless available manager history contradicts them."""
+    try:
+        from_team = used_chips_from_my_team(team)
+        if history is None:
+            return from_team
+        from_history = [(str(chip["name"]), int(chip["event"])) for chip in history]
+        team_records = sorted((chip.name, chip.event) for chip in from_team)
+        if team_records != sorted(from_history):
+            return None
+        return from_team
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
 @dataclass(frozen=True)
@@ -582,7 +676,7 @@ def run_fpl_login(
         lambda: subprocess.run(["pbpaste"], check=True, capture_output=True, text=True).stdout
     )
     prompt = read_input or input
-    token_store = store or KeychainTokenStore()
+    token_store = store or default_token_store()
     for attempt in range(3):
         prompt("Copy the value in DevTools, then press Enter here: ")
         try:

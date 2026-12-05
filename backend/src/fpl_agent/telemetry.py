@@ -12,10 +12,15 @@ import logging
 import os
 from urllib.parse import urlsplit
 
+from opentelemetry import metrics
+from opentelemetry.sdk.metrics import MeterProvider
+from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SpanExporter
 from opentelemetry.sdk.trace.sampling import ALWAYS_OFF
+
+_metrics_provider: MeterProvider | None = None
 
 
 def setup_tracing(
@@ -34,6 +39,8 @@ def setup_tracing(
         sampler=None if active else ALWAYS_OFF,
     )
     if not active:
+        if os.getenv("FPL_METRICS_ENABLED") == "1" and _metrics_provider is None:
+            setup_metrics()
         return provider
     root_logger = logging.getLogger()
     if not root_logger.handlers:
@@ -74,7 +81,50 @@ def setup_tracing(
         from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 
         provider.add_span_processor(SimpleSpanProcessor(exporter))
+    if os.getenv("FPL_METRICS_ENABLED") == "1" and _metrics_provider is None:
+        setup_metrics()
     return provider
+
+
+def setup_metrics() -> MeterProvider:
+    """Export operational OTel metrics to the local collector via OTLP/HTTP."""
+    global _metrics_provider
+    if _metrics_provider is not None:
+        return _metrics_provider
+    from opentelemetry.exporter.otlp.proto.http.metric_exporter import OTLPMetricExporter
+
+    endpoint = os.getenv("OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "http://localhost:4318/v1/metrics")
+    if not _is_local_http_url(endpoint):
+        raise RuntimeError("OTel metrics endpoint must use localhost or a loopback address")
+    reader = PeriodicExportingMetricReader(OTLPMetricExporter(endpoint=endpoint))
+    meter_provider = MeterProvider(
+        resource=Resource.create({"service.name": "fpl-agent"}), metric_readers=[reader]
+    )
+    metrics.set_meter_provider(meter_provider)
+    _metrics_provider = meter_provider
+    return meter_provider
+
+
+def shutdown_metrics() -> None:
+    """Flush and stop the process-wide metrics exporter during graceful shutdown."""
+    if _metrics_provider is not None:
+        _metrics_provider.shutdown()
+
+
+def record_llm_metrics(
+    *, provider: str, outcome: str, input_tokens: int | None, output_tokens: int | None
+) -> None:
+    """Record only bounded provider/outcome dimensions and numeric token/cost values."""
+    meter = metrics.get_meter("fpl_agent.llm")
+    meter.create_counter("fpl_llm_calls_total").add(1, {"provider": provider, "outcome": outcome})
+    if input_tokens is not None:
+        meter.create_counter("fpl_llm_input_tokens_total").add(input_tokens)
+    if output_tokens is not None:
+        meter.create_counter("fpl_llm_output_tokens_total").add(output_tokens)
+    input_rate = float(os.getenv("FPL_LLM_INPUT_COST_PER_MILLION", "0"))
+    output_rate = float(os.getenv("FPL_LLM_OUTPUT_COST_PER_MILLION", "0"))
+    cost = ((input_tokens or 0) * input_rate + (output_tokens or 0) * output_rate) / 1_000_000
+    meter.create_counter("fpl_llm_cost_units_total").add(cost)
 
 
 def trace_url(trace_id: str | None) -> str | None:
@@ -92,7 +142,7 @@ def _is_local_http_url(value: str) -> bool:
     parsed = urlsplit(value)
     return (
         parsed.scheme in {"http", "https"}
-        and parsed.hostname in {"localhost", "127.0.0.1", "::1"}
+        and parsed.hostname in {"localhost", "127.0.0.1", "::1", "otel-collector", "langfuse-web"}
         and parsed.username is None
         and parsed.password is None
     )

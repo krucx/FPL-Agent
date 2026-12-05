@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
+import { LoadError } from "../ui/LoadError";
 import "./history.css";
 
 type RunRecord = {
@@ -20,11 +21,8 @@ export function RunHistory() {
   const [runs, setRuns] = useState<RunRecord[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    api<RunRecord[]>("/runs")
-      .then(setRuns)
-      .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not load run history"));
-  }, []);
+  const load = () => { setRuns(null); void api<RunRecord[]>("/runs").then((value) => { setRuns(value); setError(null); }).catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not load run history")); };
+  useEffect(() => { load(); }, []);
 
   return (
     <section className="history-page" aria-labelledby="run-history-title">
@@ -32,7 +30,7 @@ export function RunHistory() {
         <div><p className="eyebrow">PAST RECOMMENDATIONS</p><h1 id="run-history-title">Run history</h1></div>
         <p>Review each run, its Gameweek, result and trace.</p>
       </header>
-      {error ? <div className="history-state history-error" role="alert"><strong>Run history is unavailable</strong><span>{error}</span></div> : null}
+      {error ? <LoadError label="Run history is unavailable" message={error} onRetry={load} /> : null}
       {runs === null && !error ? <p className="history-state" role="status">Loading run history…</p> : null}
       {runs?.length === 0 ? <div className="history-state"><strong>No runs yet</strong><span>Completed runs will appear here with their outcomes and traces.</span></div> : null}
       {runs && runs.length > 0 ? <div className="history-table-wrap" role="region" aria-label="Past agent runs table" tabIndex={0}>

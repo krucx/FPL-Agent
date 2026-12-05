@@ -5,7 +5,7 @@ import { expectNoSeriousA11yIssues } from "./accessibility";
 test("button hierarchy stays visible, accessible, and responsive in both themes", async ({ page }) => {
   mkdirSync("../docs/screenshots/ui/polish-q6", { recursive: true });
   await page.route("**/api/runs/latest", (route) => route.fulfill({ json: {
-    run_id: "button-hierarchy", status: "paused", started_at: "2026-12-04T12:00:00Z", gameweek: 14,
+    run_id: "button-hierarchy", status: "done", started_at: "2026-12-04T12:00:00Z", gameweek: 14,
     plan: null, rules: null, explanation: null, notices: [], lessons_applied: [], failure: null,
     llm_calls: 0, finished_at: "2026-12-04T12:01:00Z", elapsed_s: 60, approved: false, swipes: [], shortlist: [
       { player_id: 901, name: "Alex Star", team: "ARS", position: 3, price: 7.2, form: 5.1, xgi: 3.2, availability: "Available", reason: "Strong fixtures.", category: "transfer", fixtures: [] },

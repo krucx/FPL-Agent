@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import threading
 import time
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
@@ -25,21 +26,22 @@ from fpl_agent.api.settings import settings_router
 from fpl_agent.applier import (
     CommunityTransferWriter,
     FplAccountReader,
-    KeychainTokenStore,
     MissingCredentials,
     PlanApplier,
     configured_team_id_override,
-    used_chips_from_my_team,
+    cross_check_used_chips,
+    default_token_store,
 )
 from fpl_agent.chips import UsedChip, load_used_chips
 from fpl_agent.image_cache import ImageCache
-from fpl_agent.notifications import MacOSNotifier
+from fpl_agent.notifications import configured_notifier
 from fpl_agent.plan import Team
+from fpl_agent.progress import IMAGE_WARMUP_STAGE, progress_for
 from fpl_agent.retro import RetrospectiveService
 from fpl_agent.review.service import ReviewService, load_team
 from fpl_agent.schedule import REVIEW_URL, Scheduler
 from fpl_agent.snapshot import Snapshot
-from fpl_agent.telemetry import setup_tracing
+from fpl_agent.telemetry import setup_tracing, shutdown_metrics
 from fpl_agent.workflow.api import workflow_router
 from fpl_agent.workflow.graph import SnapshotSource, live_snapshot
 from fpl_agent.workflow.service import WorkflowService, team_file
@@ -73,6 +75,7 @@ def create_app(
     review_swipes: bool = True,
     notify: Any | None = None,
     review_url: str = REVIEW_URL,
+    now: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> FastAPI:
     provider = setup_tracing()
     image_cache = ImageCache(Path(data_dir))
@@ -89,10 +92,41 @@ def create_app(
                     signature = (snap.gameweek, snap.taken_at.isoformat()) if snap else None
                     now = time.monotonic()
                     if snap is not None and (signature != last_seen or now - last_attempt >= 900):
-                        image_cache.warm(snap)
+                        visible_players: list[int] = []
+                        try:
+                            review = _app.state.review.review()
+                            visible_players.extend(
+                                int(player["id"])
+                                for player in review.get("plan", {}).get("xi", [])
+                                + review.get("plan", {}).get("bench", [])
+                            )
+                            visible_players.extend(
+                                int(player["id"]) for player in review.get("swap_candidates", [])
+                            )
+                        except Exception:
+                            pass
+
+                        _app.state.image_warm_progress = progress_for(
+                            (IMAGE_WARMUP_STAGE,), "image warm-up", 0
+                        )
+
+                        def report(done: int, total: int) -> None:
+                            percent = min(99, int(done * 100 / total)) if total else 99
+                            _app.state.image_warm_progress = progress_for(
+                                (IMAGE_WARMUP_STAGE,), "image warm-up", percent
+                            )
+
+                        image_cache.warm(snap, priority_players=visible_players, progress=report)
+                        _app.state.image_warm_progress = progress_for(
+                            (IMAGE_WARMUP_STAGE,), "image warm-up", 100, state="complete"
+                        )
                         last_seen = signature
                         last_attempt = time.monotonic()
                 except Exception as error:
+                    _app.state.image_warm_progress = {
+                        **_app.state.image_warm_progress,
+                        "state": "failed",
+                    }
                     logging.getLogger("fpl_agent.images").warning(
                         "image warm-up failed (%s)", type(error).__name__
                     )
@@ -106,15 +140,30 @@ def create_app(
             stop_warmup.set()
             worker.join(timeout=1)
             provider.shutdown()
+            shutdown_metrics()
 
     app = FastAPI(title="FPL Agent", docs_url=None, redoc_url=None, lifespan=lifespan)
+
+    @app.get("/api/health")
+    def health() -> dict[str, str]:
+        return {"status": "ok"}
+
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=LOCAL_HOSTS)
     snapshot_source = fetch_snapshot or (
-        live_snapshot(tracer=provider.get_tracer("fpl_agent")) if schedule_enabled else None
+        live_snapshot(tracer=provider.get_tracer("fpl_agent"), now=now)
+        if schedule_enabled
+        else None
     )
-    account_reader = account_reader or FplAccountReader(KeychainTokenStore())
+    account_reader = account_reader or FplAccountReader(default_token_store())
     app.state.account_reader = account_reader
     app.state.data_dir = Path(data_dir)
+    app.state.image_warm_progress = progress_for(
+        (IMAGE_WARMUP_STAGE,), "image warm-up", 0, state="idle"
+    )
+
+    @app.get("/api/images/warmup")
+    def image_warmup_progress() -> dict[str, Any]:
+        return cast(dict[str, Any], app.state.image_warm_progress)
 
     def fetch_current_team(snap: Snapshot) -> Team:
         try:
@@ -122,13 +171,28 @@ def create_app(
         except MissingCredentials:
             return team_file(Path(data_dir) / "team.json")(snap)
 
+    def fetch_used_chips() -> list[UsedChip] | None:
+        try:
+            signed_team = account_reader.my_team(_team_id_override())
+        except MissingCredentials:
+            return load_used_chips(Path(data_dir) / "team.json")
+        except Exception:
+            return None
+        try:
+            history = account_reader.manager_history_chips(signed_team.entry_id)
+        except Exception:
+            history = None
+        return cross_check_used_chips(signed_team, history)
+
     workflow = WorkflowService(
         Path(data_dir),
         fetch_snapshot=snapshot_source,
         fetch_team=fetch_current_team,
+        fetch_used_chips=fetch_used_chips,
         router_factory=router_factory,
         tracer=provider.get_tracer("fpl_agent"),
         review_swipes=review_swipes,
+        now=now,
     )
     # the review's Plan follows the owner's Preferences, as the latest Run interpreted them
     static = list(fallbacks or [])
@@ -147,14 +211,22 @@ def create_app(
     )
     app.state.applier = applier
 
-    def fetch_account() -> tuple[Team, int | None, int | None, list[UsedChip]]:
+    def fetch_account() -> tuple[Team, int | None, int | None, list[UsedChip] | None]:
         try:
             signed_team = account_reader.my_team(_team_id_override())
             team, captain, vice = signed_team.as_review_team()
-            return team, captain, vice, used_chips_from_my_team(signed_team)
+            try:
+                history = account_reader.manager_history_chips(signed_team.entry_id)
+            except Exception:
+                history = None
+            return team, captain, vice, cross_check_used_chips(signed_team, history)
         except MissingCredentials:
             team, captain, vice = load_team(Path(data_dir) / "team.json")
             return team, captain, vice, load_used_chips(Path(data_dir) / "team.json")
+
+    def latest_run_id() -> str | None:
+        run = workflow.store.latest_run()
+        return run.run_id if run is not None else None
 
     app.state.review = ReviewService(
         Path(data_dir),
@@ -165,6 +237,8 @@ def create_app(
         applier=applier,
         dry_run=apply_settings["dry_run"],
         transfers_write_verified=apply_settings["transfers_write_verified"],
+        latest_run_id=latest_run_id,
+        now=now,
     )
     app.include_router(review_router, prefix="/api")
     app.include_router(settings_router, prefix="/api")
@@ -187,15 +261,27 @@ def create_app(
         if kind not in {"players", "clubs"} or not re.fullmatch(r"[A-Za-z0-9]+", image_code):
             raise HTTPException(404, "image not found")
         content = image_cache.get(kind, image_code)
-        if content is None and not image_cache.fetch(kind, image_code):
-            raise HTTPException(404, "image unavailable")
-        content = content or image_cache.get(kind, image_code)
+        if os.getenv("FPL_METRICS_ENABLED") == "1":
+            from opentelemetry import metrics
+
+            metrics.get_meter("fpl_agent.images").create_counter(
+                "fpl_image_cache_requests_total"
+            ).add(1, {"result": "hit" if content is not None else "miss", "kind": kind})
         if content is None:
-            raise HTTPException(404, "image unavailable")
+            raise HTTPException(404, "image is not cached yet")
         return Response(
             content,
             media_type="image/png",
             headers={"Cache-Control": "public, max-age=604800"},
+        )
+
+    @app.get("/api/images/status")
+    def image_status() -> dict[str, int]:
+        snap = workflow.snapshots.latest()
+        return (
+            image_cache.counts(snap)
+            if snap
+            else {"cached": 0, "missing": 0, "no_photo": 0, "upstream_denied": 0, "total": 0}
         )
 
     if schedule_enabled:
@@ -208,7 +294,7 @@ def create_app(
             latest_run=workflow.latest_run,
             get_run=workflow.get_run,
             approved=lambda gw, plan: _is_approved(Path(data_dir), gw, plan),
-            notify=notify or MacOSNotifier(),
+            notify=notify or configured_notifier(),
             review_url=review_url,
             continue_overdue_swipes=workflow.continue_overdue_swipes,
             auto_apply_enabled=lambda: bool(
@@ -277,7 +363,7 @@ def _load_apply_settings(data_dir: Path) -> dict[str, bool]:
     path = data_dir / "apply-settings.json"
     settings = json.loads(path.read_text()) if path.exists() else {}
     defaults = {
-        "dry_run": True,
+        "dry_run": os.getenv("FPL_DRY_RUN", "1") != "0",
         "transfers_write_verified": False,
     }
     for key, default in defaults.items():

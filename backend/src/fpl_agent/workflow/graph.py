@@ -11,10 +11,12 @@ from __future__ import annotations
 
 import json
 import operator
+import os
 import sqlite3
+import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -23,21 +25,28 @@ from typing import Annotated, Any, TypedDict
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
-from opentelemetry import trace
+from opentelemetry import metrics, trace
 from opentelemetry.trace import Tracer
 
+from fpl_agent.chips import ChipRules, UsedChip, load_used_chips
+from fpl_agent.chips import advise as advise_chips
 from fpl_agent.fpl_client import FplApiError, FplClient
 from fpl_agent.llm.backends import redact
 from fpl_agent.llm.router import Router
 from fpl_agent.plan import LocksClashError, OwnedPlayer, Plan, Projection, Team, Transfer
 from fpl_agent.plan.optimiser import make_plan
 from fpl_agent.plan.projections import project
+from fpl_agent.progress import RUN_STAGE_BY_NODE, completed_percent, run_progress
+from fpl_agent.rules import gameweek_window
 from fpl_agent.shortlist import Reaction, apply_reactions, build_shortlist, reason_cards
 from fpl_agent.snapshot import (
+    GameweekNotOpenError,
     Snapshot,
     SnapshotStore,
     StaleSnapshotError,
     build_snapshot,
+    check_open,
+    not_open_message,
     validate,
 )
 from fpl_agent.telemetry import trace_url
@@ -57,7 +66,17 @@ MANUAL_FALLBACK = {
 }
 TIME_BUDGET_S = 300.0  # target: a Run finishes within 5 minutes
 LLM_RESERVE_S = 120.0  # no LLM call starts later than this before the budget ends
-NODES = ("fetch", "interpret", "project", "lessons", "shortlist", "swipe", "optimise", "explain")
+NODES = (
+    "fetch",
+    "interpret",
+    "project",
+    "lessons",
+    "shortlist",
+    "swipe",
+    "optimise",
+    "chips",
+    "explain",
+)
 
 
 class State(TypedDict, total=False):
@@ -84,6 +103,7 @@ class State(TypedDict, total=False):
     llm_latency_s: Annotated[float, operator.add]
     grounding_rejections: Annotated[int, operator.add]
     failure: dict[str, Any] | None
+    chip_report: dict[str, Any]
 
 
 SnapshotSource = Callable[[], Snapshot]
@@ -91,16 +111,23 @@ TeamSource = Callable[[Snapshot], Team]
 
 
 def live_snapshot(
-    client: FplClient | None = None, *, tracer: Tracer | None = None
+    client: FplClient | None = None,
+    *,
+    tracer: Tracer | None = None,
+    now: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> SnapshotSource:
-    """Fetch the next-GW Snapshot from the FPL API and refuse a stale or inconsistent one."""
+    """Fetch the next-GW Snapshot from the FPL API and refuse a stale or inconsistent one.
+
+    Raises GameweekNotOpenError (a StaleSnapshotError) while FPL lags behind a passed Deadline.
+    """
 
     def fetch() -> Snapshot:
         api = client or FplClient()
         if tracer is not None:
             api.set_tracer(tracer)
         snap = build_snapshot(api)
-        problems = validate(snap, now=datetime.now(UTC))
+        check_open(snap, now=now())
+        problems = validate(snap, now=now())
         if problems:
             raise StaleSnapshotError(problems)
         return snap
@@ -117,8 +144,11 @@ class RecommendationWorkflow:
         fetch_snapshot: SnapshotSource,
         fetch_team: TeamSource,
         router_factory: Callable[[], Router],
+        fetch_used_chips: Callable[[], list[UsedChip] | None] | None = None,
         fetch_attempts: int = 3,
         retry_delay_s: float = 10.0,
+        open_wait_attempts: int = 120,  # an hour: FPL took 33 minutes after the GW14 Deadline
+        open_retry_delay_s: float = 30.0,
         time_budget_s: float = TIME_BUDGET_S,
         llm_reserve_s: float = LLM_RESERVE_S,
         sleep: Callable[[float], None] = time.sleep,
@@ -126,20 +156,28 @@ class RecommendationWorkflow:
         interrupt_before: tuple[str, ...] = (),
         tracer: Tracer | None = None,
         prompt_version: str | None = None,
+        prompt_versions: Mapping[str, str] | None = None,
         review_swipes: bool = False,
         swipe_cutoff_hours: float = 4.0,
     ) -> None:
         self.store, self.snapshots = store, snapshots
         self._fetch_snapshot, self._fetch_team = fetch_snapshot, fetch_team
+        self._fetch_used_chips = fetch_used_chips or (
+            lambda: load_used_chips(self.store.path.parent / "team.json")
+        )
         self._router_factory = router_factory
         self._attempts, self._delay, self._sleep = fetch_attempts, retry_delay_s, sleep
+        self._open_attempts, self._open_delay = open_wait_attempts, open_retry_delay_s
         self._budget, self._reserve, self._now = time_budget_s, llm_reserve_s, now
         self._tracer = tracer or trace.get_tracer("fpl_agent.workflow")
         self._prompt_version = prompt_version
+        self._prompt_versions = dict(prompt_versions) if prompt_versions is not None else None
         self._swipe_cutoff_hours = swipe_cutoff_hours
         self._review_swipes = review_swipes
         self._routers: dict[str, Router] = {}
         self._snaps: dict[str, Snapshot] = {}
+        self._progress_done: dict[str, set[str]] = {}
+        self._progress_lock = threading.Lock()
         self._conn = sqlite3.connect(store.path, check_same_thread=False)
         self.graph = self._build(list(interrupt_before) + (["swipe"] if review_swipes else []))
 
@@ -153,7 +191,8 @@ class RecommendationWorkflow:
     ) -> Run:
         run_id = run_id or new_run_id()
         started = self._now().isoformat()
-        self.store.save_run(Run(run_id, "running", started))
+        self._progress_done[run_id] = set()
+        self.store.save_run(Run(run_id, "running", started, progress=run_progress("fetch data", 0)))
         inp: State = {
             "run_id": run_id,
             "started_at": started,
@@ -174,6 +213,14 @@ class RecommendationWorkflow:
             span.set_attribute("run.llm_calls", result.llm_calls)
             if result.elapsed_s is not None:
                 span.set_attribute("run.duration_s", result.elapsed_s)
+                if os.getenv("FPL_METRICS_ENABLED") == "1":
+                    meter = metrics.get_meter("fpl_agent.runs")
+                    meter.create_histogram("fpl_run_duration_seconds").record(result.elapsed_s)
+                    meter.create_counter("fpl_run_total").add(1, {"status": result.status})
+                    meter.create_counter("fpl_run_llm_calls_total").add(result.llm_calls)
+                    meter.create_counter("fpl_grounding_failures_total").add(
+                        int((result.metrics or {}).get("grounding_rejections", 0))
+                    )
             self.store.save_run(result)
             return result
 
@@ -195,15 +242,20 @@ class RecommendationWorkflow:
         ) as span:
             values = self.graph.get_state({"configurable": {"thread_id": run_id}}).values
             problems = []
+            expired = None
             if values.get("snapshot_path") and not values.get("failure"):
                 snap = self._snap(values)
-                if values.get("waiting_for_swipes"):
+                if gameweek_window(snap.bootstrap, now=self._now()).opening:
+                    expired = values.get("gameweek", snap.gameweek)
+                elif values.get("waiting_for_swipes"):
                     deadline = snap.rules.next_deadline
                     if deadline is not None and deadline <= self._now():
                         problems = [f"Deadline for Gameweek {values['gameweek']} has passed"]
                 else:
                     problems = validate(snap, now=self._now())
-            if problems:
+            if expired is not None:
+                run = self._restart(run_id, values, expired)
+            elif problems:
                 run = self._failed(
                     run_id,
                     values["started_at"],
@@ -238,6 +290,32 @@ class RecommendationWorkflow:
             span.set_attribute("run.llm_calls", run.llm_calls)
             self.store.save_run(run)
             return run
+
+    def _restart(self, run_id: str, values: Mapping[str, Any], gameweek: int) -> Run:
+        """Start a paused Run again from fresh FPL data once its Gameweek's Deadline has passed:
+        the team is locked for that Gameweek, so the Run now plans the next one."""
+        now = self._now().isoformat()
+        self._progress_done[run_id] = set()
+        known = self.store.get_run(run_id)
+        if known is not None:
+            known.progress = run_progress("fetch data", 0)
+            self.store.save_run(known)
+        inp: State = {
+            "run_id": run_id,
+            "started_at": values["started_at"],
+            "budget_started_at": now,
+            "budget_elapsed_s": 0.0,
+            "reactions": [],
+            "shortlist": [],
+            "waiting_for_swipes": False,
+            "notices": [
+                f"Gameweek {gameweek}'s Deadline passed while this Run was paused, so it started "
+                "again on fresh FPL data."
+            ],
+        }
+        if "rules_override" in values:
+            inp["rules_override"] = values["rules_override"]
+        return self._drive(run_id, inp)
 
     def submit_swipes(self, run_id: str, reactions: list[Reaction]) -> Run:
         self.save_swipes(run_id, reactions)
@@ -349,6 +427,14 @@ class RecommendationWorkflow:
 
     def _to_run(self, s: dict[str, Any], *, finished: bool) -> Run:
         failure = s.get("failure")
+        previous = self.store.get_run(s["run_id"])
+        progress = (
+            run_progress("grounding check", 100, state="complete")
+            if finished and not failure
+            else previous.progress
+            if previous
+            else run_progress("fetch data", 0)
+        )
         run = Run(
             run_id=s["run_id"],
             status=(
@@ -372,6 +458,8 @@ class RecommendationWorkflow:
             swipes=list(s.get("reactions", [])),
             failure=failure,
             llm_calls=s.get("llm_calls", 0),
+            progress=progress,
+            chip_report=s.get("chip_report"),
         )
         if run.status in ("done", "failed"):
             end = self._now()
@@ -404,29 +492,101 @@ class RecommendationWorkflow:
             "shortlist": self._shortlist,
             "swipe": self._swipe,
             "optimise": self._optimise,
+            "chips": self._chips,
             "explain": self._explain,
         }
         for name, fn in steps.items():
-            g.add_node(name, _guarded(name, fn, self._tracer))  # type: ignore[call-overload]  # stub overloads
+            g.add_node(
+                name,
+                _guarded(name, fn, self._tracer, self._record_progress),
+            )  # type: ignore[call-overload]  # stub overloads
         g.add_edge(START, NODES[0])
         for a, b in zip(NODES, (*NODES[1:], END), strict=True):
             g.add_conditional_edges(a, _next_unless_failed(b), [b, END] if b != END else [END])
         return g.compile(checkpointer=SqliteSaver(self._conn), interrupt_before=interrupt_before)
 
+    def _record_progress(self, node: str, state: State, outcome: str) -> None:
+        run_id = state.get("run_id")
+        stage = RUN_STAGE_BY_NODE.get(node)
+        if not run_id or not stage:
+            return
+        with self._progress_lock:
+            completed = self._progress_done.setdefault(run_id, set())
+            if outcome == "complete":
+                # The projection stage includes interpretation, projection, lessons and
+                # Shortlist preparation, so it completes at its real graph boundary.
+                boundary = {
+                    "fetch": "fetch data",
+                    "shortlist": "project",
+                    "optimise": "optimise",
+                    "chips": "chips",
+                    "explain": "explain",
+                }.get(node)
+                if boundary:
+                    completed.add(boundary)
+                if node == "explain":
+                    completed.add("grounding check")
+            percent = completed_percent(completed)
+            display_stage = (
+                "grounding check" if node == "explain" and outcome == "complete" else stage
+            )
+            progress = run_progress(display_stage, percent, state=outcome)
+            current = self.store.get_run(run_id)
+            if current is not None:
+                prior_percent = int(current.progress.get("percent", 0))
+                progress["percent"] = max(prior_percent, percent)
+                current.progress = progress
+                self.store.save_run(current)
+
+    def _show_waiting(self, state: State, context: str) -> None:
+        run_id = state.get("run_id")
+        current = self.store.get_run(run_id) if run_id else None
+        if current is not None:
+            with self._progress_lock:
+                current.progress = {**run_progress("fetch data", 0), "context": context}
+                self.store.save_run(current)
+
+    def _record_grounding_start(self, state: State) -> None:
+        run_id = state.get("run_id")
+        if not run_id:
+            return
+        with self._progress_lock:
+            completed = self._progress_done.setdefault(run_id, set())
+            completed.add("explain")
+            current = self.store.get_run(run_id)
+            if current is not None:
+                current.progress = run_progress(
+                    "grounding check", completed_percent(completed), state="running"
+                )
+                self.store.save_run(current)
+
     def _fetch(self, s: State) -> State:
         last: Exception | None = None
-        for attempt in range(self._attempts):
-            if attempt:
-                self._sleep(self._delay)
+        failures = waits = 0
+        while True:
             try:
                 snap = self._fetch_snapshot()
                 break
+            except GameweekNotOpenError as e:
+                # FPL lags a few minutes behind a passed Deadline; wait for it, not a failure.
+                if waits >= self._open_attempts:
+                    raise _Failure(
+                        f"{not_open_message(e.gameweek)} after waiting "
+                        f"{round(waits * self._open_delay / 60)} minutes. Start the Run again "
+                        "in a few minutes."
+                    ) from e
+                waits += 1
+                self._show_waiting(s, f"{not_open_message(e.gameweek)}, retrying.")
+                self._sleep(self._open_delay)
             except (FplApiError, StaleSnapshotError) as e:
                 last = e
-        else:
-            raise _Failure(
-                f"Could not get current FPL data after {self._attempts} tries: {redact(str(last))}"
-            )
+                failures += 1
+                if failures >= self._attempts:
+                    raise _Failure(
+                        f"Could not get current FPL data after {self._attempts} tries: "
+                        f"{redact(str(last))}"
+                    ) from e
+                self._sleep(self._delay)
         team = self._fetch_team(snap)
         path = self.snapshots.save(snap)
         self._snaps[str(path)] = snap
@@ -445,7 +605,11 @@ class RecommendationWorkflow:
             snap,
             router,
             last_good=self.store.load_last_good(),
-            **({"prompt_version": self._prompt_version} if self._prompt_version else {}),
+            **(
+                {"prompt_version": self._prompt_version_for("interpret")}
+                if self._prompt_version_for("interpret")
+                else {}
+            ),
         )
         if result.output is not None:
             last = LastGood(result.output, prefs.strategy, s["started_at"], snap.gameweek)
@@ -491,6 +655,18 @@ class RecommendationWorkflow:
             ) from e
         return {"plan": plan_doc(plan)}
 
+    def _chips(self, s: State) -> State:
+        snap = self._snap(s)
+        rules = to_plan_rules(s["rules"])
+        report = advise_chips(
+            snap,
+            _team_from(s["team"]),
+            self._fetch_used_chips(),
+            ChipRules(horizon=rules.horizon),
+            proj=_proj_from(s["projections"]),
+        )
+        return {"chip_report": json.loads(json.dumps(asdict(report)))}
+
     def _shortlist(self, s: State) -> State:
         router = self._router(s)
         before = _calls(router)
@@ -505,7 +681,12 @@ class RecommendationWorkflow:
         )
         notice = None
         if self._review_swipes:
-            cards, notice = reason_cards(cards, self._snap(s), router)
+            cards, notice = reason_cards(
+                cards,
+                self._snap(s),
+                router,
+                prompt_version=self._prompt_version_for("shortlist-reasons"),
+            )
         return {
             "shortlist": cards,
             "waiting_for_swipes": True,
@@ -544,7 +725,8 @@ class RecommendationWorkflow:
             plan,
             self._snap(s),
             router,
-            **({"prompt_version": self._prompt_version} if self._prompt_version else {}),
+            prompt_version=self._prompt_version_for("explain"),
+            on_grounding_check=lambda: self._record_grounding_start(s),
         )
         latency, rejections = _router_metrics(router, record_before)
         return {
@@ -578,6 +760,17 @@ class RecommendationWorkflow:
             self._routers[run_id] = self._router_factory()
         return self._routers[run_id]
 
+    def _prompt_version_for(self, name: str) -> str | None:
+        if self._prompt_versions is not None:
+            return self._prompt_versions.get(name)
+        if (
+            self._prompt_version
+            and "-" in self._prompt_version
+            and not self._prompt_version.startswith(f"{name}-")
+        ):
+            return None
+        return self._prompt_version
+
 
 def _calls(router: Router | None) -> int:
     return len(router.records) if router else 0
@@ -603,13 +796,27 @@ class _Failure(Exception):
     """A failure with a message already fit for the owner."""
 
 
-def _guarded(stage: str, fn: Callable[[State], State], tracer: Tracer) -> Callable[[State], State]:
+def _guarded(
+    stage: str,
+    fn: Callable[[State], State],
+    tracer: Tracer,
+    progress: Callable[[str, State, str], None] | None = None,
+) -> Callable[[State], State]:
     def node(state: State) -> State:
         with tracer.start_as_current_span(f"workflow.node.{stage}") as span:
             span.set_attribute("run.id", state.get("run_id", ""))
+            if progress:
+                progress(stage, state, "running")
+            stage_started = time.monotonic()
             try:
                 result = fn(state)
                 span.set_attribute("node.status", "ok")
+                if os.getenv("FPL_METRICS_ENABLED") == "1":
+                    metrics.get_meter("fpl_agent.workflow").create_histogram(
+                        "fpl_workflow_stage_duration_seconds"
+                    ).record(time.monotonic() - stage_started, {"stage": stage})
+                if progress:
+                    progress(stage, state, "complete")
                 return result
             except _Failure as e:
                 message, failure_type = str(e), type(e).__name__
@@ -618,6 +825,15 @@ def _guarded(stage: str, fn: Callable[[State], State], tracer: Tracer) -> Callab
                 failure_type = type(e).__name__
             span.set_attribute("node.status", "failed")
             span.set_attribute("node.failure", failure_type)
+            if progress:
+                progress(stage, state, "failed")
+            if os.getenv("FPL_METRICS_ENABLED") == "1":
+                metrics.get_meter("fpl_agent.workflow").create_histogram(
+                    "fpl_workflow_stage_duration_seconds"
+                ).record(time.monotonic() - stage_started, {"stage": stage})
+                metrics.get_meter("fpl_agent.workflow").create_counter(
+                    "fpl_workflow_stage_failures_total"
+                ).add(1, {"stage": stage})
             return {"failure": failure_state(stage, message)}
 
     return node

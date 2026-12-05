@@ -19,6 +19,7 @@ import jsonschema
 from opentelemetry.trace import Tracer
 
 from fpl_agent.llm.backends import Backend, BackendError, UsageLimitError, redact
+from fpl_agent.telemetry import record_llm_metrics
 
 MAX_GROUNDING_ATTEMPTS = 2
 
@@ -64,6 +65,7 @@ class RouterConfig:
 @dataclass(frozen=True)
 class CallRecord:
     node: str
+    prompt_name: str
     provider: str
     model: str | None
     prompt_version: str
@@ -102,16 +104,23 @@ class Router:
         prompt: str,
         *,
         prompt_version: str,
+        prompt_name: str | None = None,
+        grounding_retry_template: str | None = None,
         system: str | None = None,
         schema: dict[str, Any] | None = None,
         validator: Callable[[Any], list[str]] | None = None,
+        on_grounding_check: Callable[[], None] | None = None,
     ) -> RouterResult:
         chain = self.config.nodes[node].providers
         rejections = 0
         text = prompt
         while True:
-            outcome, result = self._attempt(node, chain, text, prompt_version, system, schema)
+            outcome, result = self._attempt(
+                node, chain, text, prompt_version, prompt_name or node, system, schema
+            )
             if result is not None and validator is not None:
+                if on_grounding_check:
+                    on_grounding_check()
                 if self.tracer is None:
                     problems = validator(result.data)
                 else:
@@ -124,7 +133,7 @@ class Router:
                     rejections += 1
                     if rejections >= MAX_GROUNDING_ATTEMPTS:
                         raise GroundingRejected("output was ungrounded twice; no narrative")
-                    text = _with_feedback(prompt, problems)
+                    text = _with_feedback(prompt, problems, grounding_retry_template)
                     self._use_retry()
                     continue
             if result is not None:
@@ -142,6 +151,7 @@ class Router:
         chain: tuple[ProviderChoice, ...],
         prompt: str,
         version: str,
+        prompt_name: str,
         system: str | None,
         schema: dict[str, Any] | None,
     ) -> tuple[CallRecord, RouterResult | None]:
@@ -174,6 +184,7 @@ class Router:
                     outcome = "invalid_output"
                 rec = CallRecord(
                     node,
+                    prompt_name,
                     choice.provider,
                     choice.model,
                     version,
@@ -187,6 +198,12 @@ class Router:
                         if value is not None:
                             span.set_attribute(f"llm.{key}", value)
                 self._record(rec)
+                record_llm_metrics(
+                    provider=choice.provider,
+                    outcome=outcome,
+                    input_tokens=rec.input_tokens,
+                    output_tokens=rec.output_tokens,
+                )
                 if outcome == "ok":
                     return rec, RouterResult(text, data, choice.provider, choice.model)
                 if outcome == "invalid_output":
@@ -211,9 +228,8 @@ def _parse(text: str, schema: dict[str, Any] | None) -> Any:
     return data
 
 
-def _with_feedback(prompt: str, problems: list[str]) -> str:
+def _with_feedback(prompt: str, problems: list[str], template: str | None = None) -> str:
     listed = "\n".join(f"- {p}" for p in problems)
-    return (
-        f"{prompt}\n\nYour previous answer was rejected because it was not grounded in the "
-        f"FPL data:\n{listed}\nAnswer again using only facts given above."
-    )
+    if template is not None:
+        return template.replace("{prompt}", prompt).replace("{feedback}", listed)
+    return f"{prompt}\n\n{listed}"

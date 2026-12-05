@@ -13,6 +13,10 @@ _Avoid_: Round, matchday, event
 **Deadline**:
 The moment FPL locks the owner's team for a Gameweek. Taken from FPL's data, never assumed.
 
+**Gameweek in play**:
+The Gameweek whose Deadline has passed and whose final data FPL has not confirmed yet. The owner's team is locked for it, its results do not exist yet, and the Plan is for the Gameweek after it.
+_Avoid_: Live round, current week
+
 **Horizon**:
 The number of upcoming Gameweeks the agent looks at when judging a change. Default 5.
 _Avoid_: Lookahead, window
@@ -72,6 +76,9 @@ _Avoid_: Blacklist, exclude
 **Conviction bet**:
 A Lock or Ban the owner sets in Preferences, optionally until a given Gameweek. A Reject Swipe is not a Conviction bet.
 
+**Strategy**:
+The owner's plain-language description of how they want the agent to approach a Plan. The agent interprets it into bounded planning rules; it is not itself a source of FPL facts.
+
 **Hit**:
 Points deducted for transfers beyond the free ones. The Plan always states its cost.
 _Avoid_: Penalty, cost
@@ -81,8 +88,8 @@ A once-per-window special play FPL offers (Wildcard, Free Hit, Bench Boost, Trip
 _Avoid_: Booster, power-up
 
 **Chip schedule**:
-The agent's provisional advice on which Gameweek to play each remaining Chip inside its window, recomputed every Run. Advice only: playing a Chip still needs its own confirmation. A closing window is flagged "use it or lose it".
-_Avoid_: Chip plan, chip roadmap
+The advisory target Gameweeks for unused Chips, recomputed from the current Snapshot on every Run. A target is provisional when FPL has not published fixtures that far ahead.
+_Avoid_: Chip commitment, chip calendar, Chip plan, chip roadmap
 
 ### Interface
 

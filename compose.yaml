@@ -1,0 +1,130 @@
+name: fpl-agent
+include:
+  - path: infra/langfuse/docker-compose.yml
+services:
+  backend:
+    user: "${FPL_UID:-1000}:${FPL_GID:-1000}"
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    restart: unless-stopped
+    environment:
+      FPL_CREDENTIAL_FILE: /run/secrets/fpl_credentials
+      FPL_AGENT_TOKEN_LOCK: /data/token.lock
+      FPL_REVIEW_URL: http://localhost:8080/
+      FPL_OBSERVABILITY_ENABLED: "1"
+      FPL_METRICS_ENABLED: "1"
+      OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: http://otel-collector:4318/v1/metrics
+      LANGFUSE_OTLP_ENDPOINT: http://otel-collector:4318/v1/traces
+      LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:?Set in .env after Langfuse setup}
+      LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:?Set in .env after Langfuse setup}
+      LANGFUSE_AUTH_B64: ${LANGFUSE_AUTH_B64:?Base64 encode LANGFUSE_PUBLIC_KEY:LANGFUSE_SECRET_KEY in .env}
+      LANGFUSE_HOST: http://localhost:3000
+      LANGFUSE_PROJECT_ID: ${LANGFUSE_PROJECT_ID:-}
+      FPL_LLM_INPUT_COST_PER_MILLION: ${FPL_LLM_INPUT_COST_PER_MILLION:-0}
+      FPL_LLM_OUTPUT_COST_PER_MILLION: ${FPL_LLM_OUTPUT_COST_PER_MILLION:-0}
+      FPL_NOTIFICATION_QUEUE_DIR: /data/notifications
+      FPL_DRY_RUN: "1"
+    volumes:
+      - type: bind
+        source: ${FPL_DATA_DIR:?Set FPL_DATA_DIR to an external data directory}
+        target: /data
+      - type: bind
+        source: ${FPL_CREDENTIAL_FILE:?Set FPL_CREDENTIAL_FILE to an external secret file}
+        target: /run/secrets/fpl_credentials
+    ports:
+      - "127.0.0.1:8002:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=2)"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+      start_period: 20s
+    depends_on:
+      otel-collector:
+        condition: service_healthy
+
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8080:80"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/health >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+    depends_on:
+      backend:
+        condition: service_healthy
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.120.0
+    command: ["--config=/etc/otelcol-contrib/config.yaml"]
+    volumes:
+      - ./infra/otel/collector.yaml:/etc/otelcol-contrib/config.yaml:ro
+    environment:
+      LANGFUSE_AUTH_B64: ${LANGFUSE_AUTH_B64:?Set in .env after Langfuse setup}
+    ports:
+      - "127.0.0.1:4318:4318"
+      - "127.0.0.1:8889:8889"
+    healthcheck:
+      test: ["CMD", "/otelcol-contrib", "validate", "--config=/etc/otelcol-contrib/config.yaml"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    depends_on:
+      langfuse-web:
+        condition: service_healthy
+
+  prometheus:
+    image: prom/prometheus:v3.1.0
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.path=/prometheus"]
+    volumes:
+      - ./infra/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    ports:
+      - "127.0.0.1:9092:9090"
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9090/-/healthy"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+    depends_on:
+      otel-collector:
+        condition: service_healthy
+
+  grafana:
+    image: grafana/grafana:11.4.0
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-change-me}
+      GF_USERS_DEFAULT_THEME: light
+    volumes:
+      - ./infra/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./infra/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    ports:
+      - "127.0.0.1:3001:3000"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:3000/api/health >/dev/null || exit 1"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+    depends_on:
+      prometheus:
+        condition: service_healthy
+
+  langfuse-web:
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 60s
+
+volumes:
+  prometheus_data:
+  grafana_data:

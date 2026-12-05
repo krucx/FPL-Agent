@@ -44,6 +44,7 @@ def test_scan_flags_past_deadline(make_client, now, spans):
     provider, _ = spans
     report = scan(make_client(), now=now + timedelta(days=2), tracer=provider.get_tracer("t"))
     assert not report.ok
+    assert report.problems == ["FPL has not opened Gameweek 15 yet"]
 
 
 def test_cli_snapshot_prints_deadline_and_snapshot_time(make_client, tmp_path, now, capsys):
@@ -63,7 +64,7 @@ def test_cli_snapshot_refuses_stale_and_stores_nothing(make_client, tmp_path, no
         now=now + timedelta(days=2),
     )
     err = capsys.readouterr().err
-    assert code == 1 and "passed" in err
+    assert code == 1 and "FPL has not opened Gameweek 15 yet" in err
     assert not list(tmp_path.rglob("*.json"))
 
 

@@ -6,7 +6,9 @@ import json
 import os
 import re
 import threading
+import uuid
 from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import asdict, is_dataclass
 from pathlib import Path
 from typing import Any, Protocol, cast
@@ -14,6 +16,9 @@ from typing import Any, Protocol, cast
 from fpl_agent.applier import LOGIN_HINT, InvalidGrant
 from fpl_agent.fpl_client import FplClient, FplResponse
 from fpl_agent.llm.grounding import check_grounding
+from fpl_agent.llm.prompts import load_prompt
+from fpl_agent.progress import RETROSPECTIVE_STAGES, progress_for
+from fpl_agent.rules import is_final
 from fpl_agent.shortlist.store import list_swipes
 from fpl_agent.snapshot import Snapshot
 from fpl_agent.workflow.lessons import Lesson
@@ -314,6 +319,15 @@ def derive_lessons(
     return lessons
 
 
+class GameweekNotFinishedError(ValueError):
+    """The Gameweek is still in play: its results do not exist yet. Not a failure."""
+
+    def __init__(self, gameweek: int) -> None:
+        self.gameweek = gameweek
+        self.message = f"Available when Gameweek {gameweek} finishes."
+        super().__init__(f"Gameweek points are not final. {self.message}")
+
+
 class RetrospectiveService:
     """Public FPL data source and persistent retrospective view model."""
 
@@ -326,15 +340,70 @@ class RetrospectiveService:
         entry_id_provider: Any = None,
         router_factory: Any = None,
         swipe_source: SwipeSource | None = None,
+        prompt_version: str | None = None,
     ):
         self.data_dir = Path(data_dir)
         self.client = client or FplClient()
         self.entry_id = entry_id
         self.entry_id_provider = entry_id_provider
         self.router_factory = router_factory
+        if prompt_version is not None:
+            load_prompt("retrospective", prompt_version)
+        self.prompt_version = prompt_version
         self.swipe_source = swipe_source or ShortlistSwipeSource(self.data_dir / "agent.db")
         self._auto_stop = threading.Event()
         self._auto_thread: threading.Thread | None = None
+        self._jobs: dict[str, dict[str, Any]] = {}
+        self._jobs_lock = threading.Lock()
+
+    def start_run(self, gameweek: int) -> str:
+        self._require_final(gameweek, self.client.get("/bootstrap-static/").body)
+        job_id = uuid.uuid4().hex[:12]
+        with self._jobs_lock:
+            self._jobs[job_id] = {
+                "job_id": job_id,
+                "status": "running",
+                "progress": progress_for(RETROSPECTIVE_STAGES, "fetch results", 0),
+            }
+        threading.Thread(target=self._run_job, args=(job_id, gameweek), daemon=True).start()
+        return job_id
+
+    def job_status(self, job_id: str) -> dict[str, Any] | None:
+        with self._jobs_lock:
+            job = self._jobs.get(job_id)
+            return None if job is None else dict(job)
+
+    def _run_job(self, job_id: str, gameweek: int) -> None:
+        completed = 0
+
+        def report(stage: str) -> None:
+            nonlocal completed
+            progress = progress_for(RETROSPECTIVE_STAGES, stage, min(99, completed))
+            with self._jobs_lock:
+                self._jobs[job_id]["progress"] = progress
+
+        def finish_stage(stage: str) -> None:
+            nonlocal completed
+            completed += next(item.weight for item in RETROSPECTIVE_STAGES if item.name == stage)
+            report(stage)
+
+        try:
+            self.run(gameweek, on_stage=report, on_stage_complete=finish_stage)
+            with self._jobs_lock:
+                self._jobs[job_id].update(
+                    status="done",
+                    progress={
+                        "stage": "complete",
+                        "context": "Retrospective saved.",
+                        "percent": 100,
+                        "state": "complete",
+                    },
+                )
+        except Exception as error:
+            with self._jobs_lock:
+                job = self._jobs[job_id]
+                job.update(status="failed", error=f"Retrospective failed ({type(error).__name__}).")
+                job["progress"] = {**job["progress"], "state": "failed"}
 
     def run_finalized(self) -> list[dict[str, Any]]:
         """Run any newly final Gameweeks; safe for a scheduler to call repeatedly."""
@@ -380,11 +449,24 @@ class RetrospectiveService:
             self._auto_thread.join(timeout=2)
             self._auto_thread = None
 
-    def run(self, gameweek: int) -> dict[str, Any]:
+    def run(
+        self,
+        gameweek: int,
+        *,
+        on_stage: Callable[[str], None] | None = None,
+        on_stage_complete: Callable[[str], None] | None = None,
+    ) -> dict[str, Any]:
+        def stage(name: str) -> None:
+            if on_stage:
+                on_stage(name)
+
+        def complete(name: str) -> None:
+            if on_stage_complete:
+                on_stage_complete(name)
+
+        stage("fetch results")
         boot = self.client.get("/bootstrap-static/").body
-        event = next((e for e in boot.get("events", []) if e["id"] == gameweek), None)
-        if not event or not event.get("finished") or not event.get("data_checked"):
-            raise ValueError("Gameweek points are not final")
+        self._require_final(gameweek, boot)
         eid = self.entry_id or (
             self.entry_id_provider()
             if self.entry_id_provider is not None
@@ -395,6 +477,8 @@ class RetrospectiveService:
         transfers = self.client.get(f"/entry/{eid}/transfers/").body
         live = self.client.get(f"/event/{gameweek}/live/").body
         points = {p["id"]: p["stats"]["total_points"] for p in live.get("elements", [])}
+        complete("fetch results")
+        stage("compare")
         score = next(
             (x["points"] for x in history.get("current", []) if x["event"] == gameweek), None
         )
@@ -424,6 +508,8 @@ class RetrospectiveService:
             player_names=player_names,
         )
         doc["hit"]["gain"] = transfer_gain
+        complete("compare")
+        stage("explain")
         if self.router_factory is not None:
             try:
                 fixtures = self.client.get("/fixtures/").body
@@ -437,16 +523,17 @@ class RetrospectiveService:
                     },
                 )
                 allowed = [float(x) for x in re.findall(r"\d+(?:\.\d+)?", json.dumps(doc))]
+                prompt = load_prompt("retrospective", self.prompt_version)
+                user_prompt, system_prompt = prompt.render({"comparison_json": json.dumps(doc)})
                 narrative = (
                     self.router_factory()
                     .call(
                         RETRO_NODE,
-                        f"Grounded comparison data:\n{json.dumps(doc)}",
-                        prompt_version="retrospective-v1",
-                        system=(
-                            "Write a concise review. Use only supplied facts; never add FPL facts "
-                            "or numbers."
-                        ),
+                        user_prompt,
+                        prompt_version=f"{prompt.name}-{prompt.version}",
+                        prompt_name=prompt.name,
+                        grounding_retry_template=prompt.grounding_retry_template,
+                        system=system_prompt,
                         schema=RETRO_SCHEMA,
                         validator=lambda out: check_grounding(out, snap, allowed_numbers=allowed),
                     )
@@ -455,6 +542,8 @@ class RetrospectiveService:
                 doc["narrative"] = {**narrative, "source": "llm"}
             except Exception:
                 pass  # deterministic comparison remains available without a narrative
+        complete("explain")
+        stage("save lessons")
         path = self.data_dir / "retrospectives.json"
         prior = json.loads(path.read_text()) if path.exists() else []
         prior = [x for x in prior if x["gameweek"] != gameweek] + [doc]
@@ -466,7 +555,14 @@ class RetrospectiveService:
             store = AgentStore(self.data_dir / "agent.db")
             for lesson in derive_lessons(prior, current_gw=gameweek):
                 store.save_lesson(lesson)
+        complete("save lessons")
         return doc
+
+    @staticmethod
+    def _require_final(gameweek: int, boot: dict[str, Any]) -> None:
+        event = next((e for e in boot.get("events", []) if e["id"] == gameweek), None)
+        if not event or not is_final(event):
+            raise GameweekNotFinishedError(gameweek)
 
     def list(self) -> list[dict[str, Any]]:
         path = self.data_dir / "retrospectives.json"

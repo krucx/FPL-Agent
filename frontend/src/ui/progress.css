@@ -1,0 +1,8 @@
+.job-progress { display: grid; gap: .55rem; padding: .9rem 1rem; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.job-progress-heading { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; }
+.job-progress-heading span { font-variant-numeric: tabular-nums; color: var(--muted); }
+.job-progress-bar { height: .7rem; overflow: hidden; border-radius: 999px; background: var(--accent); }
+.job-progress-bar > span { display: block; height: 100%; border-radius: inherit; background: var(--primary); transition: width .45s ease; }
+.job-progress p { margin: 0; color: var(--muted); font-size: .9rem; }
+.job-progress.is-failed .job-progress-bar > span { background: var(--danger); }
+@media (prefers-reduced-motion: reduce) { .job-progress-bar > span { transition: none; } }

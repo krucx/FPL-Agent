@@ -63,6 +63,7 @@ export interface SolverRules {
 
 export interface Run {
   run_id: string;
+  approved?: boolean;
   status: "running" | "paused" | "done" | "failed";
   started_at: string;
   gameweek: number | null;
@@ -79,4 +80,5 @@ export interface Run {
   llm_calls: number;
   finished_at: string | null;
   elapsed_s: number | null;
+  progress?: { stage: string; context: string; percent: number; state: "running" | "complete" | "failed" };
 }

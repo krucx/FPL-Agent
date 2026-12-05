@@ -75,3 +75,31 @@ test("Agent and app settings persist safely and work at desktop and phone widths
   await saveSetting(page, () => page.getByRole("switch", { name: "Dry-run mode" }).click());
   await expect.poll(async () => (await (await page.request.get("/api/settings")).json()).dry_run).toBe(true);
 });
+
+test("header theme choice stays selected in Appearance and after reload", async ({ page }) => {
+  mkdirSync("../docs/screenshots/ui/round3-99", { recursive: true });
+  for (const theme of ["light", "dark"] as const) {
+    for (const width of [1280, 768, 390] as const) {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await page.goto("/");
+      await saveSetting(page, () => page.getByRole("combobox", { name: "Theme" }).selectOption(theme));
+      await page.getByRole("link", { name: "Settings" }).click();
+      await page.getByRole("link", { name: "Appearance and connection" }).click();
+      await expect(page.getByRole("combobox", { name: "Theme preference" })).toHaveValue(theme);
+      await expect(page.getByRole("combobox", { name: "Theme", exact: true })).toHaveValue(theme);
+      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+      await expectNoSeriousA11yIssues(page);
+      const dims = await page.evaluate(() => ({ page: document.documentElement.scrollWidth, viewport: window.innerWidth }));
+      expect(dims.page, `horizontal page overflow at ${width}px in ${theme}`).toBeLessThanOrEqual(dims.viewport);
+      await page.screenshot({ path: `../docs/screenshots/ui/round3-99/appearance-${theme}-${width}.png`, fullPage: true });
+      await page.reload();
+      await expect(page.getByRole("combobox", { name: "Theme preference" })).toHaveValue(theme);
+      await expect(page.getByRole("combobox", { name: "Theme", exact: true })).toHaveValue(theme);
+      const reverseTheme = theme === "light" ? "dark" : "light";
+      await saveSetting(page, () => page.getByRole("combobox", { name: "Theme preference" }).selectOption(reverseTheme));
+      await expect(page.getByRole("combobox", { name: "Theme", exact: true })).toHaveValue(reverseTheme);
+      await page.reload();
+      await expect(page.getByRole("combobox", { name: "Theme preference" })).toHaveValue(reverseTheme);
+    }
+  }
+});

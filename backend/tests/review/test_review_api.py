@@ -1,12 +1,15 @@
 """The review flow through the HTTP API: open, check, edit, approve. No FPL write anywhere."""
 
 import json
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
 
-from fpl_agent.api import create_app
+from fpl_agent.api import create_app as app_factory
 from fpl_agent.applier import ApplyOutcome
 from fpl_agent.chips import ChipAdvice, ChipReport
 from fpl_agent.plan import PlanRules
@@ -16,6 +19,12 @@ from fpl_agent.workflow.store import AgentStore, Run
 from plan_helpers import GW, OWNED_IDS, fixtures, owned_players, player, snapshot, universe
 
 STAR = player(99, 3, 4, ppg=9.0)  # a clearly better forward than any owned one
+TEST_NOW = datetime(2026, 12, 4, 12, tzinfo=UTC)
+
+
+def create_app(data_dir: Path, **kwargs):
+    kwargs.setdefault("now", lambda: TEST_NOW)
+    return app_factory(data_dir, **kwargs)
 
 
 def write_data(tmp_path, players=None, fix=None, *, captain=10):
@@ -74,7 +83,7 @@ def test_review_shows_current_team_on_a_pitch(client):
     assert body["transfers_write_verified"] is False
 
 
-def test_image_assets_are_fetched_once_then_served_from_the_local_cache(tmp_path, monkeypatch):
+def test_image_assets_serve_cached_files_without_network_access(tmp_path, monkeypatch):
     class ImageResponse:
         status_code = 200
         content = (Path(__file__).parents[1] / "fixtures" / "tiny.png").read_bytes()
@@ -91,13 +100,25 @@ def test_image_assets_are_fetched_once_then_served_from_the_local_cache(tmp_path
         return ImageResponse()
 
     monkeypatch.setattr("fpl_agent.image_cache.httpx.get", fetch)
+    from fpl_agent.image_cache import ImageCache
+
+    ImageCache._atomic_write(tmp_path / "images/players/123.png", ImageResponse.content)
     client = TestClient(create_app(tmp_path), base_url="http://localhost")
     first = client.get("/assets/players/123.png")
     second = client.get("/assets/players/123.png")
 
     assert first.content == second.content == ImageResponse.content
-    assert len(requested) == 1
-    assert requested[0].startswith("https://resources.premierleague.com/")
+    assert requested == []
+
+
+def test_uncached_image_returns_immediately_without_network_access(tmp_path, monkeypatch):
+    requested = []
+    monkeypatch.setattr("fpl_agent.image_cache.httpx.get", lambda *a, **k: requested.append(a))
+    response = TestClient(create_app(tmp_path), base_url="http://localhost").get(
+        "/assets/players/123.png"
+    )
+    assert response.status_code == 404
+    assert requested == []
 
 
 def test_availability_flags_come_from_fpl_status(tmp_path):
@@ -168,6 +189,7 @@ def test_check_fails_when_a_target_price_rises(tmp_path):
     ]
     write_data(tmp_path, risen)
     r = client.post(f"/api/plans/{plan_id}/check").json()
+
     assert r["valid"] is False and any("P99" in x and "price" in x for x in r["reasons"])
     assert r["plan_changed"] is True
     assert r["replacement"]["id"] != plan_id
@@ -237,6 +259,7 @@ def test_check_fails_when_a_player_in_the_plan_is_flagged(tmp_path):
     ]
     write_data(tmp_path, hurt)
     r = client.post(f"/api/plans/{plan_id}/check").json()
+
     assert r["valid"] is False and any("P99" in x for x in r["reasons"])
 
 
@@ -323,12 +346,8 @@ def test_edit_captain_changes_captain_and_projection(client):
     new = r.json()
     assert new["captain"]["id"] == other["id"]
     assert new["vice_captain"]["id"] != other["id"]
-    chip_gain = sum(p["projected_points"] for p in plan["bench"]) if plan["chip"] == "bboost" else 0
     assert new["projected_points"] == pytest.approx(
-        plan["projected_points"]
-        + chip_gain
-        + other["projected_points"]
-        - plan["captain"]["projected_points"],
+        plan["projected_points"] + other["projected_points"] - plan["captain"]["projected_points"],
         abs=0.03,
     )
 
@@ -376,8 +395,10 @@ def test_end_to_end_approval_flow(client, tmp_path):
     first = open_review(client)["plan"]
     other = next(p for p in first["xi"] if p["id"] != first["captain"]["id"])
     edited = client.post(f"/api/plans/{first['id']}/edit", json={"captain": other["id"]}).json()
+
     assert client.post(f"/api/plans/{edited['id']}/check").json()["valid"] is True
     out = client.post(f"/api/plans/{edited['id']}/approve").json()
+
     assert any(other["name"] in s["text"] for s in out["checklist"]["steps"])
     log = json.loads((tmp_path / "approvals.jsonl").read_text().splitlines()[0])
     assert log["captain"] == other["id"]
@@ -437,6 +458,7 @@ def test_manual_undo_restores_plan_before_last_edit(client):
     plan = open_review(client)["plan"]
     cap = plan["xi"][0]["id"]
     changed = client.post(f"/api/plans/{plan['id']}/edit", json={"captain": cap}).json()
+
     undone = client.post(f"/api/plans/{changed['id']}/edit", json={"undo": True})
     assert undone.status_code == 200
     assert undone.json()["id"] == plan["id"]
@@ -447,6 +469,7 @@ def test_manual_reset_restores_the_original_proposal(client):
     plan = open_review(client)["plan"]
     cap = next(p["id"] for p in plan["xi"] if p["id"] != plan["captain"]["id"])
     changed = client.post(f"/api/plans/{plan['id']}/edit", json={"captain": cap}).json()
+
     reset = client.post(f"/api/plans/{changed['id']}/edit", json={"reset": True})
     assert reset.status_code == 200
     assert reset.json()["id"] == plan["id"]
@@ -550,11 +573,13 @@ def test_lineup_position_minimum_and_maximum_are_snapshot_checked(client, bound)
         outgoing = next(p for p in plan["xi"] if p["position"] == "MID")
         incoming = next(p for p in plan["bench"] if p["position"] == "DEF")
         service._rules = lambda: PlanRules(formation={3: (mid_count, 4)})
+        service.invalidate()
         plan = open_review(client)["plan"]
         outgoing = next(p for p in plan["xi"] if p["position"] == "MID")
         incoming = next(p for p in plan["bench"] if p["position"] == "DEF")
     else:
         service._rules = lambda: PlanRules(formation={3: (mid_count, mid_count)})
+        service.invalidate()
         plan = open_review(client)["plan"]
         outgoing = next(p for p in plan["xi"] if p["position"] == "DEF")
         incoming = next(p for p in plan["bench"] if p["position"] == "MID")
@@ -629,7 +654,6 @@ def test_bench_boost_projection_counts_every_bench_player_after_a_lineup_edit(cl
     recommend_chip(monkeypatch, "bboost")
     plan = open_review(client)["plan"]
     assert plan["chip"] == "bboost"
-    before_bench = [p["projected_points"] for p in plan["bench"]]
     xi_player = next(
         p
         for p in plan["xi"]
@@ -640,10 +664,7 @@ def test_bench_boost_projection_counts_every_bench_player_after_a_lineup_edit(cl
         json={"lineup": {"out": xi_player["id"], "in": plan["bench"][1]["id"]}},
     )
     assert edited.status_code == 200, edited.text
-    assert edited.json()["projected_points"] == pytest.approx(
-        plan["projected_points"] + sum(before_bench),
-        abs=0.03,
-    )
+    assert edited.json()["projected_points"] == pytest.approx(plan["projected_points"], abs=0.03)
 
 
 def test_manual_transfer_overriding_conviction_lock_names_it_without_changing_bet(tmp_path):
@@ -701,3 +722,78 @@ def test_manual_transfer_overriding_swipe_ban_names_it_without_changing_swipe(tm
         for warning in response.json()["warnings"]
     )
     assert store.latest_run().swipes == [{"player_id": 78, "kind": "reject"}]
+
+
+def test_manual_plan_edits_survive_backend_restart(tmp_path):
+    write_data(tmp_path)
+    first_app = TestClient(create_app(tmp_path), base_url="http://localhost")
+    original = open_review(first_app)["plan"]
+    incoming = original["xi"][0]["id"]
+
+    edited = first_app.post(f"/api/plans/{original['id']}/edit", json={"captain": incoming}).json()
+
+    restarted = TestClient(create_app(tmp_path), base_url="http://localhost")
+    restored = open_review(restarted)["plan"]
+
+    assert restored["captain"]["id"] == incoming
+    assert restored["edited_by_owner"] is True
+    undone = restarted.post(f"/api/plans/{edited['id']}/edit", json={"undo": True})
+    assert undone.status_code == 200
+    assert undone.json()["captain"]["id"] == original["captain"]["id"]
+
+
+def test_revalidation_reports_new_snapshot_without_replacing_an_owner_edit(tmp_path):
+    write_data(tmp_path)
+    client = TestClient(create_app(tmp_path), base_url="http://localhost")
+    original = open_review(client)["plan"]
+    incoming = original["xi"][0]["id"]
+    edited = client.post(f"/api/plans/{original['id']}/edit", json={"captain": incoming}).json()
+
+    newer = snapshot(owned_players(universe()) + [STAR], fixtures())
+    newer = type(newer)(newer.gameweek, newer.taken_at + timedelta(seconds=1), newer.responses)
+    SnapshotStore(tmp_path).save(newer)
+    result = client.post("/api/review/revalidate").json()
+
+    assert result["stale"] is True
+    assert any("Snapshot has changed" in reason for reason in result["reasons"])
+    assert open_review(client)["plan"]["id"] == edited["id"]
+    assert open_review(client)["plan"]["captain"]["id"] == incoming
+
+
+def test_a_new_run_replaces_the_persisted_review_plan(tmp_path):
+    write_data(tmp_path)
+    client = TestClient(create_app(tmp_path), base_url="http://localhost")
+    first = open_review(client)["plan"]
+    service = client.app.state.review
+    service._rules = lambda: PlanRules(horizon=2)
+    client.app.state.workflow.store.save_run(
+        Run(run_id="new-run", status="done", started_at="2026-12-05T12:00:00+00:00")
+    )
+
+    refreshed = open_review(client)["plan"]
+
+    assert refreshed["horizon"] == 2
+    assert refreshed["id"] != first["id"]
+
+
+def test_concurrent_review_state_saves_do_not_race_on_a_shared_temp_file(tmp_path, monkeypatch):
+    write_data(tmp_path)
+    client = TestClient(create_app(tmp_path), base_url="http://localhost")
+    open_review(client)
+    service = client.app.state.review
+
+    original_write_text = Path.write_text
+
+    def overlapping_write(path, *args, **kwargs):
+        result = original_write_text(path, *args, **kwargs)
+        if path == tmp_path / "review-state.tmp":
+            time.sleep(0.02)
+        return result
+
+    monkeypatch.setattr(Path, "write_text", overlapping_write)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        futures = [pool.submit(service._save_state) for _ in range(8)]
+        for future in futures:
+            future.result()
+
+    assert json.loads((tmp_path / "review-state.json").read_text())["review"]

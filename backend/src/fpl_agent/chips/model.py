@@ -61,11 +61,33 @@ class ChipAdvice:
 
 
 @dataclass(frozen=True)
+class ChipScheduleEntry:
+    name: str
+    label: str
+    gameweek: int
+    value: float | None
+    reason: str
+    provisional: bool
+    use_it_or_lose_it: bool
+    window_start: int
+    window_stop: int
+    moved_for_clash: bool = False
+
+
+@dataclass(frozen=True)
+class ChipVerdict:
+    action: Literal["play now", "hold", "use it or lose it"]
+    reason: str
+
+
+@dataclass(frozen=True)
 class ChipReport:
     slots: tuple[ChipSlot, ...]
     advice: tuple[ChipAdvice, ...]
     recommended: ChipAdvice | None
     warnings: tuple[str, ...]
+    schedule: tuple[ChipScheduleEntry, ...] = ()
+    verdict: ChipVerdict | None = None
 
 
 @dataclass(frozen=True)

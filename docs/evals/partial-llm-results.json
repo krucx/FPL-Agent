@@ -1,0 +1,75 @@
+{
+  "status": "partial; owner approved three Gameweeks only",
+  "season_start_year": 2026,
+  "prompt_name": "explain",
+  "prompt_version": "explain-v1",
+  "model": "claude-sonnet",
+  "backends": ["claude", "codex fallback"],
+  "judge_prompt": "eval-judge-v1",
+  "call_cap_per_session": 40,
+  "cost": "subscription CLI, no per-call price",
+  "gameweeks": [
+    {
+      "gameweek": 3,
+      "llm_calls": 4,
+      "passed": true,
+      "realised_points": 55,
+      "owner_actual_points": 75,
+      "alpha_vs_owner_actual": -20,
+      "schema_valid": true,
+      "ungrounded_claims": 0,
+      "preference_adherence": 0.6666666666666666,
+      "captain_hit_rate": true,
+      "chip_value": null,
+      "hit_efficiency": 0,
+      "judge_explanation_score": null
+    },
+    {
+      "gameweek": 8,
+      "llm_calls": 4,
+      "passed": true,
+      "realised_points": 36,
+      "owner_actual_points": 52,
+      "alpha_vs_owner_actual": -16,
+      "schema_valid": true,
+      "ungrounded_claims": 0,
+      "preference_adherence": 0.6666666666666666,
+      "captain_hit_rate": true,
+      "chip_value": null,
+      "hit_efficiency": 0,
+      "judge_explanation_score": null
+    },
+    {
+      "gameweek": 13,
+      "llm_calls": 4,
+      "passed": true,
+      "realised_points": 47,
+      "owner_actual_points": 48,
+      "alpha_vs_owner_actual": -1,
+      "schema_valid": true,
+      "ungrounded_claims": 0,
+      "preference_adherence": 1.0,
+      "captain_hit_rate": true,
+      "chip_value": null,
+      "hit_efficiency": -2,
+      "judge_explanation_score": null
+    }
+  ],
+  "sample_alpha_vs_owner_actual": {
+    "gameweeks": 3,
+    "mean": -12.333333333333334,
+    "population_spread": 8.178562764260018
+  },
+  "remaining_ten_estimate": {
+    "empirical_calls_if_same_as_sample": 40,
+    "upper_bound_at_call_cap": 400,
+    "per_session_cap": 40,
+    "cost": "subscription CLI, no per-call price"
+  },
+  "notes": [
+    "A first GW3 attempt failed before any LLM call because an explicit Lock player was absent from the reconstructed Snapshot; the successful run used the fix to include explicit Lock/Ban players.",
+    "The judge returned no numeric score in all three runs; judge rubric results are unavailable.",
+    "The eval CLI does not expose point effects by captain, chip, hits, and transfers for LLM runs.",
+    "This is an early sample, not a full-season conclusion."
+  ]
+}

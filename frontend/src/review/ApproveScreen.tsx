@@ -5,6 +5,7 @@ import { money, signed } from "./format";
 import { ChipConfirm } from "../chips/ChipConfirm";
 import type { ChipAdvice } from "../chips/types";
 import { ChecklistView } from "./ChecklistView";
+import { friendlyChipName } from "./PlanSummary";
 
 type Check =
   | { state: "checking" }
@@ -18,6 +19,7 @@ export function ApproveScreen({
   transfersWriteVerified,
   onBack,
   onUpdatedPlan,
+  onApproved,
 }: {
   plan: Plan;
   chip: ChipAdvice | null;
@@ -25,6 +27,7 @@ export function ApproveScreen({
   transfersWriteVerified: boolean;
   onBack: () => void;
   onUpdatedPlan: (plan: Plan) => void;
+  onApproved?: () => void;
 }) {
   const [playChip, setPlayChip] = useState(false);
   const [check, setCheck] = useState<Check>({ state: "checking" });
@@ -57,6 +60,7 @@ export function ApproveScreen({
         body: { play_chip: playChip },
       });
       setChecklist(r.checklist);
+      onApproved?.();
     } catch (e) {
       if (e instanceof ApiError && e.status === 409) {
         const reasons = (e.detail as { reasons?: string[] }).reasons ?? [];
@@ -105,7 +109,7 @@ export function ApproveScreen({
         </li>
         <li>Starting XI: {playerSummary(plan.xi)}</li>
         <li>Bench order: {playerSummary(plan.bench)}</li>
-        <li>Chip: {plan.chip ?? "None"}</li>
+        <li>Chip: {plan.chip ? friendlyChipName(chip?.label ?? plan.chip) : "None"}</li>
         <li>
           Projected {plan.projected_points.toFixed(1)} vs {plan.keep_points.toFixed(1)} keeping the
           current team ({signed(plan.net_gain)} {plan.hit_cost > 0 ? "after the hit" : "net"})

@@ -37,3 +37,30 @@ test("shows the owner decision and key retrospective outcomes", async () => {
   expect(screen.getByText("Hit cost")).toBeTruthy();
   expect(screen.getByText("Captain")).toBeTruthy();
 });
+
+test("retries a failed retrospective load", async () => {
+  let calls = 0;
+  vi.stubGlobal("fetch", vi.fn(async () => {
+    calls += 1;
+    return calls === 1 ? new Response(JSON.stringify({ detail: "temporarily unavailable" }), { status: 503 }) : Response.json({ retrospectives: [], lessons: [], auto_error: null });
+  }));
+  render(<RetrospectivePage />);
+  fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
+  expect(await screen.findByText("No finished Gameweeks to review yet.")).toBeTruthy();
+  expect(calls).toBe(2);
+});
+
+test("the Retrospective for the Gameweek in play says when it becomes available, not an error", async () => {
+  const base = vi.mocked(fetch).getMockImplementation()!;
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === "/api/preferences/options") return new Response(JSON.stringify({ gameweek: 15, positions: [] }));
+    if (url === "/api/retrospectives/14" && init?.method === "POST") {
+      return new Response(JSON.stringify({ detail: { code: "not_finished", gameweek: 14, message: "Available when Gameweek 14 finishes." } }), { status: 409 });
+    }
+    return base(url, init);
+  }));
+  render(<RetrospectivePage />);
+  fireEvent.click(await screen.findByRole("button", { name: "Run latest finished Gameweek" }));
+  expect((await screen.findByText("Available when Gameweek 14 finishes.")).getAttribute("role")).toBe("status");
+  expect(screen.queryByText("Retrospective is unavailable")).toBeNull();
+});

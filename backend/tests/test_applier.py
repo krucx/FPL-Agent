@@ -12,7 +12,10 @@ from fpl_agent.applier import (
     FplAccountReader,
     InvalidGrant,
     PlanApplier,
+    SecretFileTokenStore,
     SignedInTeam,
+    cross_check_used_chips,
+    default_token_store,
     import_clipboard_token,
     oidc_credentials_from_clipboard,
     run_fpl_login,
@@ -31,6 +34,27 @@ class MemoryTokenStore:
 
     def set(self, token: str) -> None:
         self.token = token
+
+
+def test_secret_file_token_store_reads_and_rotates_without_logging(tmp_path, capsys):
+    path = tmp_path / "fpl-token"
+    store = SecretFileTokenStore(path)
+    store.set("rotated-private-token")
+    assert store.get() == "rotated-private-token"
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert "rotated-private-token" not in capsys.readouterr().out
+
+
+def test_token_store_uses_external_file_only_when_configured(tmp_path, monkeypatch):
+    token_file = tmp_path / "external" / "fpl-token"
+    token_file.parent.mkdir()
+    monkeypatch.setenv("FPL_CREDENTIAL_FILE", str(token_file))
+
+    store = default_token_store()
+    store.set("fpl-refresh-token")
+
+    assert isinstance(store, SecretFileTokenStore)
+    assert token_file.read_text() == "fpl-refresh-token"
 
 
 def test_fpl_login_waits_for_enter_retries_invalid_clipboard_and_succeeds(monkeypatch, capsys):
@@ -322,8 +346,12 @@ def test_signed_in_account_entry_drives_my_team_read_and_used_chips():
             200,
             json={
                 "chips": [
-                    {"name": "wildcard", "status_for_entry": "played", "event": 5},
-                    {"name": "bboost", "status_for_entry": "available", "event": None},
+                    {
+                        "name": "wildcard",
+                        "status_for_entry": "played",
+                        "played_by_entry": [5],
+                    },
+                    {"name": "bboost", "status_for_entry": "available", "played_by_entry": []},
                 ]
             },
         )
@@ -341,6 +369,37 @@ def test_signed_in_account_entry_drives_my_team_read_and_used_chips():
     assert team.entry_id == 789
     assert paths[-2:] == ["/api/me/", "/api/my-team/789/"]
     assert [(chip.name, chip.event) for chip in used_chips_from_my_team(team)] == [("wildcard", 5)]
+
+
+def test_signed_in_chip_history_accepts_the_legacy_event_shape():
+    team = SignedInTeam(
+        789,
+        {
+            "chips": [
+                {"name": "wildcard", "status_for_entry": "played", "event": 5},
+                {"name": "bboost", "status_for_entry": "available", "event": None},
+            ]
+        },
+    )
+
+    assert [(chip.name, chip.event) for chip in used_chips_from_my_team(team)] == [("wildcard", 5)]
+
+
+def test_signed_in_chip_history_is_cross_checked_when_manager_history_is_available():
+    team = SignedInTeam(
+        789,
+        {"chips": [{"name": "wildcard", "status_for_entry": "played", "played_by_entry": [5]}]},
+    )
+
+    confirmed = cross_check_used_chips(team, [{"name": "wildcard", "event": 5}])
+    assert [(chip.name, chip.event) for chip in confirmed] == [("wildcard", 5)]
+    assert cross_check_used_chips(team, [{"name": "wildcard", "event": 6}]) is None
+
+
+def test_signed_in_chip_history_without_a_gameweek_is_unavailable():
+    team = SignedInTeam(789, {"chips": [{"name": "wildcard", "status_for_entry": "played"}]})
+
+    assert cross_check_used_chips(team, None) is None
 
 
 def test_signed_in_my_team_supplies_bank_selling_prices_and_captain():

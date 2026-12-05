@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, api } from "../api";
 import { CollapsibleSection } from "../ui/CollapsibleSection";
+import { ProgressIndicator } from "../ui/ProgressIndicator";
 import type { Position, Run, SolverRules } from "./types";
 
 interface Props {
@@ -8,16 +9,21 @@ interface Props {
   playerLabel: (id: number) => string;
   positions: Position[];
   onComplete?: () => void;
+  onRunStart?: () => void;
   showExplanation?: boolean;
   runButtonVariant?: "primary" | "secondary";
+  planGameweek?: number | null;
+  // Start a Run as soon as the panel opens unless one is already running (an expired Snapshot).
+  autoStart?: boolean;
 }
 
 // Start a Run on demand and show where the latest one stands: its explanation, the solver rules
 // the Preferences became, any notices, or the failure with the manual fallback.
-export function RunPanel({ pollMs, playerLabel, positions, onComplete, showExplanation = true, runButtonVariant = "primary" }: Props) {
+export function RunPanel({ pollMs, playerLabel, positions, onComplete, onRunStart, showExplanation = true, runButtonVariant = "primary", planGameweek, autoStart = false }: Props) {
   const [run, setRun] = useState<Run | null>(null);
   const [error, setError] = useState<string | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const activeRunId = useRef<string | null>(null);
 
   const follow = useCallback(
     (runId: string) => {
@@ -31,31 +37,50 @@ export function RunPanel({ pollMs, playerLabel, positions, onComplete, showExpla
     [pollMs],
   );
 
+  const autoStarted = useRef(false);
   useEffect(() => {
     api<Run>("/runs/latest")
       .then((r) => {
+        if (r.status === "running") activeRunId.current = r.run_id;
         setRun(r);
         if (r.status === "running") follow(r.run_id);
+        else if (autoStart) void startOnce();
       })
       .catch((e) => {
-        if (!(e instanceof ApiError && e.status === 404)) setError((e as Error).message);
+        if (e instanceof ApiError && e.status === 404) {
+          if (autoStart) void startOnce();
+        } else setError((e as Error).message);
       });
     return () => {
       if (timer.current) clearTimeout(timer.current);
     };
+    // autoStart is read once when the panel opens; startOnce guards against a second start.
   }, [follow]);
-  useEffect(() => { if (run?.status === "done") onComplete?.(); }, [run?.status, onComplete]);
+  useEffect(() => {
+    if (run?.status === "done" && run.run_id === activeRunId.current) {
+      activeRunId.current = null;
+      onComplete?.();
+    }
+  }, [run?.run_id, run?.status, onComplete]);
 
-  const start = async () => {
+  const startOnce = async () => {
+    if (autoStarted.current) return;
+    autoStarted.current = true;
+    await start();
+  };
+
+  async function start() {
     setError(null);
     try {
       const { run_id } = await api<{ run_id: string }>("/runs", { method: "POST" });
-      setRun(null);
+      activeRunId.current = run_id;
+      onRunStart?.();
+      setRun({ run_id, status: "running", started_at: new Date().toISOString(), gameweek: null, plan: null, rules: null, explanation: null, notices: [], lessons_applied: [], failure: null, llm_calls: 0, finished_at: null, elapsed_s: null, progress: { stage: "fetch data", context: "Getting the latest FPL data and your team.", percent: 0, state: "running" } });
       follow(run_id);
     } catch (e) {
       setError((e as Error).message);
     }
-  };
+  }
 
   const running = run?.status === "running";
   return (
@@ -63,7 +88,7 @@ export function RunPanel({ pollMs, playerLabel, positions, onComplete, showExpla
       <div className="run-head">
         <h2 id="run-heading">Recommendation run</h2>
         <button type="button" className={`button-${runButtonVariant}`} onClick={() => void start()} disabled={running}>
-          {running ? "Running…" : "Run now"}
+          {running ? "Running…" : run?.status === "failed" ? "Retry run" : "Run now"}
         </button>
       </div>
       {error && (
@@ -72,12 +97,24 @@ export function RunPanel({ pollMs, playerLabel, positions, onComplete, showExpla
         </p>
       )}
       {!run && !error && <p className="hint">No run yet. Save your preferences, then run.</p>}
+      {running && run.progress && <ProgressIndicator progress={run.progress} />}
+      {run?.status === "done" && run.gameweek === planGameweek && (
+        <p className="hint">This Plan was produced by a Run at <time dateTime={run.started_at}>{formatRunTime(run.started_at)}</time>.</p>
+      )}
+      {run?.status === "done" && planGameweek !== undefined && run.gameweek !== planGameweek && (
+        <p className="hint">The latest Run was for Gameweek {run.gameweek ?? "unknown"}. Run again for Gameweek {planGameweek} before approving this Plan.</p>
+       )}
       {run?.failure && <div role="alert" className="failure"><strong>The run failed at the {run.failure.stage} step.</strong><p>{run.failure.message}</p><p>{run.failure.manual_fallback.text} <a href={run.failure.manual_fallback.url} target="_blank" rel="noreferrer">Open FPL transfers</a></p></div>}
+      {run?.status === "done" && <a className="button-secondary" href="/">Open the proposed Plan</a>}
       {run && <CollapsibleSection id="run-panel-details" title="Run details" defaultOpen={false}>
         <RunDetails run={run} playerLabel={playerLabel} positions={positions} showExplanation={showExplanation} />
       </CollapsibleSection>}
     </section>
   );
+}
+
+function formatRunTime(value: string): string {
+  return new Date(value).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" });
 }
 
 function RunDetails({ run, playerLabel, positions, showExplanation }: { run: Run; playerLabel: (id: number) => string; positions: Position[]; showExplanation: boolean }) {

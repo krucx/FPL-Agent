@@ -8,6 +8,7 @@ from typing import Any, cast
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
+from fpl_agent.retro import GameweekNotFinishedError
 from fpl_agent.workflow.lessons import Lesson
 
 retro_router = APIRouter()
@@ -23,12 +24,24 @@ def retrospectives(request: Request) -> dict[str, Any]:
     }
 
 
-@retro_router.post("/retrospectives/{gameweek}")
+@retro_router.post("/retrospectives/{gameweek}", status_code=202)
 def run_retrospective(gameweek: int, request: Request) -> dict[str, Any]:
     try:
-        return cast(dict[str, Any], request.app.state.retrospectives.run(gameweek))
+        service = request.app.state.retrospectives
+        return {"job_id": service.start_run(gameweek)}
+    except GameweekNotFinishedError as e:
+        detail = {"code": "not_finished", "gameweek": e.gameweek, "message": e.message}
+        raise HTTPException(409, detail) from e
     except ValueError as e:
         raise HTTPException(409, str(e)) from e
+
+
+@retro_router.get("/retrospective-jobs/{job_id}")
+def retrospective_job(job_id: str, request: Request) -> dict[str, Any]:
+    job = request.app.state.retrospectives.job_status(job_id)
+    if job is None:
+        raise HTTPException(404, "unknown Retrospective job")
+    return cast(dict[str, Any], job)
 
 
 class LessonToggle(BaseModel):

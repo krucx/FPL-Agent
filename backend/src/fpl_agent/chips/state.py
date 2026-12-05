@@ -11,16 +11,18 @@ from fpl_agent.chips.model import SUPPORTED, ChipSlot, UsedChip, label
 from fpl_agent.rules import Chip
 
 
-def load_used_chips(path: Path) -> list[UsedChip]:
-    """`chips_used` in the team file: [{"name": "wildcard", "event": 5}, ...]; absent means none."""
+def load_used_chips(path: Path) -> list[UsedChip] | None:
+    """Read explicitly recorded chip history; missing history is unknown, not an empty list."""
     try:
         doc = json.loads(path.read_text())
-    except FileNotFoundError:
-        return []
+    except (FileNotFoundError, json.JSONDecodeError):
+        return None
+    if "chips_used" not in doc:
+        return None
     try:
-        return [UsedChip(str(c["name"]), int(c["event"])) for c in doc.get("chips_used", [])]
-    except (KeyError, TypeError, ValueError) as e:
-        raise ValueError(f"chips_used needs a name and an event for each chip: {e!r}") from e
+        return [UsedChip(str(c["name"]), int(c["event"])) for c in doc["chips_used"]]
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
 def build_slots(chips: Iterable[Chip], used: Iterable[UsedChip], gameweek: int) -> list[ChipSlot]:

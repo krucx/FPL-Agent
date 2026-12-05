@@ -8,7 +8,7 @@ from datetime import datetime
 from opentelemetry import trace
 
 from fpl_agent.fpl_client import FplApiError, FplClient
-from fpl_agent.rules import SeasonRules
+from fpl_agent.rules import SeasonRules, gameweek_window
 
 
 @dataclass(frozen=True)
@@ -43,8 +43,10 @@ def scan(client: FplClient, *, now: datetime, tracer: trace.Tracer) -> HealthRep
             problems.append("no next Gameweek in the FPL data")
             chips: tuple[str, ...] = ()
         else:
-            if rules.next_deadline <= now:
-                problems.append("next Deadline has already passed")
+            window = gameweek_window(boot, now=now)
+            if window.opening:
+                target = f"Gameweek {window.target}" if window.target else "the next Gameweek"
+                problems.append(f"FPL has not opened {target} yet")
             chips = tuple(c.name for c in rules.chips_open_for(rules.next_gameweek))
             span.set_attribute("fpl.next_gameweek", rules.next_gameweek)
             span.set_attribute("fpl.next_deadline", rules.next_deadline.isoformat())

@@ -14,9 +14,11 @@ from fpl_agent.review.service import (
     EditError,
     NoSnapshotError,
     ReviewService,
+    SnapshotExpiredError,
     StalePlanError,
     UnknownPlanError,
 )
+from fpl_agent.snapshot import GameweekNotOpenError, not_open_message
 
 review_router = APIRouter()
 
@@ -28,6 +30,8 @@ class EditRequest(BaseModel):
     transfer: dict[str, int] | None = None
     captain: int | None = None
     vice_captain: int | None = None
+    chip: str | None = None
+    confirm_discard: bool = False
     reset: bool = False
     undo: bool = False
 
@@ -35,6 +39,29 @@ class EditRequest(BaseModel):
 class ApproveRequest(BaseModel):
     # The separate chip confirmation; without it no chip is played.
     play_chip: bool = False
+
+
+def _past_deadline(e: Exception) -> HTTPException:
+    """Past a Deadline is not a failure: the client refreshes or retries."""
+    if isinstance(e, SnapshotExpiredError):
+        return HTTPException(
+            409,
+            {
+                "code": "snapshot_expired",
+                "gameweek_in_play": e.in_play,
+                "gameweek": e.target,
+                "message": e.message,
+            },
+        )
+    assert isinstance(e, GameweekNotOpenError)
+    return HTTPException(
+        503,
+        {
+            "code": "gameweek_not_open",
+            "gameweek": e.gameweek,
+            "message": f"{not_open_message(e.gameweek)}, retrying.",
+        },
+    )
 
 
 def _svc(request: Request) -> ReviewService:
@@ -46,6 +73,8 @@ def _svc(request: Request) -> ReviewService:
 def open_review(request: Request) -> dict[str, Any]:
     try:
         return _svc(request).review()
+    except (SnapshotExpiredError, GameweekNotOpenError) as e:
+        raise _past_deadline(e) from e
     except NoSnapshotError as e:
         raise HTTPException(503, str(e)) from e
     except ApplyError as e:
@@ -54,10 +83,24 @@ def open_review(request: Request) -> dict[str, Any]:
         raise HTTPException(409, {"clashing": e.clashing}) from e
 
 
+@review_router.post("/review/revalidate")
+def revalidate_review(request: Request) -> dict[str, Any]:
+    try:
+        return _svc(request).revalidate()
+    except (SnapshotExpiredError, GameweekNotOpenError) as e:
+        raise _past_deadline(e) from e
+    except NoSnapshotError as e:
+        raise HTTPException(503, str(e)) from e
+    except ApplyError as e:
+        raise HTTPException(503, str(e)) from e
+
+
 @review_router.post("/plans/{plan_id}/check")
 def check_plan(plan_id: str, request: Request) -> dict[str, Any]:
     try:
         return _svc(request).check_and_refresh(plan_id)
+    except (SnapshotExpiredError, GameweekNotOpenError) as e:
+        raise _past_deadline(e) from e
     except UnknownPlanError as e:
         raise HTTPException(404, "unknown plan") from e
     except NoSnapshotError as e:
@@ -76,11 +119,17 @@ def edit_plan(plan_id: str, body: EditRequest, request: Request) -> dict[str, An
             raise HTTPException(422, "swap needs out and in")
         swap = (body.swap["out"], body.swap["in"])
     try:
+        if "chip" in body.model_fields_set:
+            if body.model_fields_set - {"chip", "confirm_discard"}:
+                raise EditError("chip choice must be the only edit")
+            return _svc(request).choose_chip(
+                plan_id, body.chip, confirm_discard=body.confirm_discard
+            )
         if body.swap is None:
             edits = {
                 k: v
                 for k, v in body.model_dump(exclude_none=True).items()
-                if k != "swap" and (v is not False)
+                if k not in {"swap", "confirm_discard"} and (v is not False)
             }
             if len(edits) != 1:
                 raise EditError("make exactly one edit at a time")

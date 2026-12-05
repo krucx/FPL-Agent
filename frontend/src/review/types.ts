@@ -59,7 +59,9 @@ export interface Plan {
   net_gain: number;
   chip: string | null;
   warnings: string[];
+  chip_comparison?: { projected_points_without_chip: number; hit_cost_without_chip: number; projected_difference: number } | null;
   edited_by_owner?: boolean;
+  has_manual_edits?: boolean;
   explanation_scope?: "current_plan" | "describes_agent_plan";
   lineup_limits?: { size: number; positions: Record<string, { minimum: number; maximum: number }> };
 }
@@ -67,6 +69,9 @@ export interface Plan {
 export interface Review {
   gameweek: number;
   deadline: string | null;
+  // The Gameweek whose Deadline has passed and that is still being played (team locked).
+  gameweek_in_play?: number | null;
+  approval?: { allowed: boolean; reason: string | null };
   dry_run: boolean;
   transfers_write_verified: boolean;
   current_team: CurrentTeam;

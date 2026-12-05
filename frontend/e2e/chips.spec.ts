@@ -16,18 +16,22 @@ const chipReport = {
   ],
   recommended: { name: "bboost", label: "Bench Boost", action: "play", gameweek: 14, value: 25.6, window_start: 1, window_stop: 19, reason: "Your bench is projected 25.6 points this Gameweek." },
   warnings: ["Bench Boost expires after Gameweek 19 and is still unused."],
+  schedule: [{ name: "bboost", label: "Bench Boost", gameweek: 16, value: 25.6, reason: "Best available published fixture value.", provisional: true, use_it_or_lose_it: true, window_start: 1, window_stop: 19 }],
+  verdict: { action: "hold", reason: "No chip meets its threshold this Gameweek." },
 };
 
 test("chip icons show all states, open advice by keyboard, pass axe, and fit desktop and phone", async ({ page }) => {
-  mkdirSync("../docs/screenshots/ui/polish-q5", { recursive: true });
+  mkdirSync("../docs/screenshots/ui/round3-88", { recursive: true });
   await page.route("**/api/review", async (route) => {
     const response = await route.fetch();
     const body = await response.json();
     body.chips = chipReport;
+    body.plan.chip = "bboost";
     await route.fulfill({ response, json: body });
   });
   await page.goto("/");
-  await page.getByRole("button", { name: "Chip advice" }).click();
+  await expect(page.getByText("Play Bench Boost")).toBeVisible();
+  await page.getByRole("button", { name: "Chip status" }).click();
   const panel = page.getByRole("region", { name: "Chips" });
   await expect(panel.getByText("Available", { exact: true })).toHaveCount(2);
   await expect(panel.getByText("Used in GW12", { exact: true })).toBeVisible();
@@ -40,18 +44,20 @@ test("chip icons show all states, open advice by keyboard, pass axe, and fit des
   for (const key of ["bboost", "wildcard", "freehit", "3xc", "manager"]) {
     await expect(panel.locator(`svg[data-icon-key="${key}"]`)).toBeVisible();
   }
-  const first = panel.locator(".chip-details summary").first();
+  const first = panel.locator(".chip-trigger").first();
   await first.focus();
   await page.keyboard.press("Enter");
-  await expect(first.locator("xpath=..")).toHaveAttribute("open", "");
+  await expect(first).toHaveAttribute("aria-expanded", "true");
   await expect(panel.getByText(/projected 25\.6 points/)).toBeVisible();
+  await expect(panel.getByText("Scheduled: GW16")).toBeVisible();
+  await expect(panel.getByText("Use it or lose it")).toBeVisible();
   await expectNoSeriousA11yIssues(page);
-  await first.click();
-  await first.evaluate((element) => (element as HTMLElement).blur());
+  await page.keyboard.press("Escape");
+  await expect(first).toHaveAttribute("aria-expanded", "false");
   await page.mouse.move(0, 0);
 
   for (const theme of ["light", "dark"] as const) {
-    for (const width of [1280, 390] as const) {
+    for (const width of [1280, 768, 390] as const) {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
       await page.getByRole("combobox", { name: "Theme" }).selectOption(theme);
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
@@ -59,7 +65,7 @@ test("chip icons show all states, open advice by keyboard, pass axe, and fit des
       expect(overflow).toBeLessThanOrEqual(0);
       await expectNoSeriousA11yIssues(page);
       await expect(panel.locator(".chip-popover").first()).not.toBeVisible();
-      await page.screenshot({ path: `../docs/screenshots/ui/polish-q5/chips-${theme}-${width}.png`, fullPage: true });
+      await page.screenshot({ path: `../docs/screenshots/ui/round3-88/chips-${theme}-${width}.png`, fullPage: true });
 
       if (width === 390) {
         await first.focus();
@@ -76,7 +82,7 @@ test("chip icons show all states, open advice by keyboard, pass axe, and fit des
         expect(popoverBox!.x).toBeGreaterThanOrEqual(panelBox!.x);
         expect(popoverBox!.x + popoverBox!.width).toBeLessThanOrEqual(panelBox!.x + panelBox!.width + 1);
         expect(popoverBox!.y + popoverBox!.height).toBeLessThanOrEqual(fifthChipBox!.y);
-        await page.screenshot({ path: `../docs/screenshots/ui/polish-q5/chips-open-${theme}-390.png`, fullPage: true });
+        await page.screenshot({ path: `../docs/screenshots/ui/round3-88/chips-open-${theme}-390.png`, fullPage: true });
         await first.click();
         await first.evaluate((element) => (element as HTMLElement).blur());
         await page.mouse.move(0, 0);

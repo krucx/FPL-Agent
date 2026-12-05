@@ -8,6 +8,7 @@ calls go to Claude Code, then Codex (ADR 0002), unless `llm.json` in the data di
 from __future__ import annotations
 
 import json
+import re
 import threading
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -19,10 +20,11 @@ from opentelemetry.trace import Tracer
 
 from fpl_agent.applier import (
     FplAccountReader,
-    KeychainTokenStore,
     MissingCredentials,
     configured_team_id_override,
+    default_token_store,
 )
+from fpl_agent.chips import UsedChip
 from fpl_agent.llm.backends import Backend, ClaudeCodeBackend, CodexBackend
 from fpl_agent.llm.config import config_from_dict
 from fpl_agent.llm.router import Router
@@ -91,7 +93,7 @@ def team_file(path: Path) -> TeamSource:
 
 def signed_team_source(path: Path) -> TeamSource:
     """Prefer signed-in my-team data, with `team.json` as the missing-login fallback."""
-    reader = FplAccountReader(KeychainTokenStore())
+    reader = FplAccountReader(default_token_store())
     fallback = team_file(path)
 
     def fetch(snap: Snapshot) -> Team:
@@ -110,6 +112,7 @@ class WorkflowService:
         *,
         fetch_snapshot: SnapshotSource | None = None,
         fetch_team: TeamSource | None = None,
+        fetch_used_chips: Callable[[], list[UsedChip] | None] | None = None,
         router_factory: Callable[[], Router] | None = None,
         tracer: Tracer | None = None,
         background: bool = True,
@@ -127,8 +130,9 @@ class WorkflowService:
         self.workflow = RecommendationWorkflow(
             store=self.store,
             snapshots=self.snapshots,
-            fetch_snapshot=fetch_snapshot or live_snapshot(tracer=self._tracer),
+            fetch_snapshot=fetch_snapshot or live_snapshot(tracer=self._tracer, now=now),
             fetch_team=fetch_team or signed_team_source(self.data_dir / "team.json"),
+            fetch_used_chips=fetch_used_chips,
             router_factory=self.router_factory,
             tracer=self._tracer,
             review_swipes=review_swipes,
@@ -220,7 +224,9 @@ class WorkflowService:
                     "position": positions.get(p["element_type"], ""),
                     "price": p["now_cost"] / 10,
                     "availability": availability,
-                    "photo_url": f"/assets/players/{photo}.png" if photo.isdigit() else None,
+                    "photo_url": f"/assets/players/{photo}.png"
+                    if re.fullmatch(r"[A-Za-z0-9]+", photo)
+                    else None,
                     "badge_url": f"/assets/clubs/{code}.png" if code.isdigit() else None,
                     "image_code": photo or None,
                     "club_image_code": code or None,

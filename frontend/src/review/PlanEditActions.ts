@@ -7,7 +7,8 @@ export type EditBody =
   | { vice_captain: number }
   | { bench: number[] }
   | { undo: true }
-  | { reset: true };
+  | { reset: true }
+  | { chip: string | null; confirm_discard?: boolean };
 
 export const lineupEdit = (out: Player, incoming: Player): EditBody => ({ lineup: { out: out.id, in: incoming.id } });
 export const transferEdit = (out: Player, incoming: Player): EditBody => ({ transfer: { out: out.id, in: incoming.id } });

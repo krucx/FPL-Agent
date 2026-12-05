@@ -115,7 +115,7 @@ test("shows both teams with prices, flags, captain and one merged bench", async 
   const team = await screen.findByRole("region", { name: "Current team" });
   expect(within(team).getByText("Haaland")).toBeTruthy();
   expect(within(team).getByTestId("player-1").querySelector(".card-details")?.getAttribute("title")).toContain("£6.0m");
-  expect(within(team).getByText(/Doubtful 75%/)).toBeTruthy();
+  expect(within(team).getByRole("img", { name: "Doubtful, 75% chance of playing" })).toBeTruthy();
   expect(within(team).getByTitle("Captain")).toBeTruthy();
   expect(within(screen.getByRole("region", { name: "Proposed team" })).getAllByText(/Flekken/)[0]).toBeTruthy();
   expect(screen.getByRole("region", { name: "Proposed team" })).toBeTruthy();

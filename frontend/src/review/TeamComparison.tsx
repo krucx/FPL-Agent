@@ -35,11 +35,11 @@ export function TeamComparison({ current, proposed, players = [], onEdit, busy =
   return <CollapsibleSection id="team-comparison" title="Team comparison" defaultOpen>
     {identical && <p className="team-identical" role="status">No transfers proposed; the teams are identical.</p>}
     <ul className="change-legend" aria-label="Team change legend">
-      <li><span className="change-label label-out">Out</span> Leaving the squad</li>
-      <li><span className="change-label label-in">In</span> Joining the squad</li>
-      <li><span className="change-label">From bench</span> Promoted to the XI</li>
-      <li><abbr className="legend-role-label label-captain" title="Captain">C</abbr> Captain</li>
-      <li><abbr className="legend-role-label label-vice" title="Vice-captain">V</abbr> Vice-captain</li>
+      <li><span className="change-label legend-change-icon label-out" title="Out" aria-label="Out" role="img">←</span> Leaving the squad</li>
+      <li><span className="change-label legend-change-icon label-in" title="In" aria-label="In" role="img">→</span> Joining the squad</li>
+      <li><span className="change-label legend-change-icon label-vice" title="From bench" aria-label="From bench" role="img">↑</span> Promoted to the XI</li>
+      <li><abbr className="legend-role-label label-captain" title="Captain" aria-label="Captain" role="img">C</abbr> Captain</li>
+      <li><abbr className="legend-role-label label-vice" title="Vice-captain" aria-label="Vice-captain" role="img">V</abbr> Vice-captain</li>
     </ul>
     <div className="team-view-switch" role="group" aria-label="Team view">
       <button type="button" aria-pressed={phoneView === "proposed"} onClick={() => selectPhoneView("proposed")}>Proposed</button>

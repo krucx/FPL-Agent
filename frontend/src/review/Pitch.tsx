@@ -17,6 +17,8 @@ function Card({ p, captain, vice, players, benchOrder, change, editable, instruc
   onTargetFocus?: (target: Player) => void; onCancel?: () => void; onDragEnd?: () => void; onMoveTarget?: (direction: -1 | 1) => void;
 }) {
   const flag = availability(p);
+  const warningName = flag?.replace(/\s+(\d+)%$/, ", $1% chance of playing") ?? "";
+  const warningClass = p.status === "d" ? "warning-doubtful" : ["i", "s", "u"].includes(p.status) ? "warning-severe" : "warning-neutral";
   const indexed = players.find((player) => player.id === p.id);
   const visual: SearchPlayer = indexed ?? {
     id: p.id, web_name: p.name, full_name: p.name, club_name: p.club, club_code: p.club,
@@ -24,7 +26,13 @@ function Card({ p, captain, vice, players, benchOrder, change, editable, instruc
     price: p.price / 10, availability: p.status === "a" ? "Available" : p.news || "Unavailable", photo_url: null, badge_url: null,
     projected_points: p.projected_points,
   };
-  const labelClass = (label: string) => label === "In" ? "label-in" : label === "Out" ? "label-out" : "";
+  const changeMarker = change?.includes("From bench")
+    ? { label: "From bench", glyph: "↑", className: "label-vice" }
+    : change?.includes("Out")
+      ? { label: "Out", glyph: "←", className: "label-out" }
+      : change?.includes("In")
+        ? { label: "In", glyph: "→", className: "label-in" }
+        : null;
   const isXi = !benchOrder;
   const sourceId = dragSource?.player.id;
   const isSource = dragSource?.kind === "player" && sourceId === p.id;
@@ -43,7 +51,7 @@ function Card({ p, captain, vice, players, benchOrder, change, editable, instruc
     <li className={`card${flag ? " flagged" : ""}${change?.length ? " changed" : ""}${isSource ? " drag-source" : ""}${dropClass ? ` ${dropClass}` : ""}`}
       data-testid={`player-${p.id}`} data-player-position={p.position} draggable={editable}
       style={{ "--club-accent": (clubAccents as Record<string, string>)[p.club] ?? "var(--border)" } as React.CSSProperties}
-      onClick={editable ? (event) => { if (!(event.target as HTMLElement).closest(".card-labels button")) onActivate?.(p); } : undefined}
+      onClick={editable ? (event) => { if (!(event.target as HTMLElement).closest(".card-corner-icon")) onActivate?.(p); } : undefined}
       onDragStart={editable ? (event) => { event.dataTransfer.effectAllowed = "move"; event.dataTransfer.setData("text/plain", String(p.id)); onPickUp?.({ kind: "player", player: p }); } : undefined}
       onDragEnd={editable ? onDragEnd : undefined} onDragOver={editable ? (event) => { event.preventDefault(); onDragHover?.(p); } : undefined}
       onDrop={editable ? (event) => { event.preventDefault(); onDrop?.(p); } : undefined}>
@@ -54,17 +62,17 @@ function Card({ p, captain, vice, players, benchOrder, change, editable, instruc
       {benchOrder && <span className="bench-order" title={benchOrder} aria-label={benchOrder}>{benchOrder.replace("Bench ", "")}</span>}
       <div className="card-details" title={`${visual.full_name} · ${p.club} · ${money(p.price)}${p.news ? ` · ${p.news}` : ""}`}>
         <span className="player-title"><Avatar player={visual} size="small" initialsCount={1} /><strong>{visual.web_name}</strong></span>
-        {flag && <span className="flag" title={p.news}>{flag}</span>}
       </div>
       <span className="card-key-info">{pts(p.projected_points)} pts</span>
       </div>
       <span className="card-labels">
         {editable ? <>
-          {captain && <button type="button" title="Captain" draggable className="role-label label-captain role-drag-source" aria-label="Pick up captain badge" onClick={(event) => { event.stopPropagation(); pickupRole("captain"); }} onDragStart={(event) => { event.stopPropagation(); event.dataTransfer.effectAllowed = "move"; event.dataTransfer.setData("text/plain", "captain"); pickupRole("captain"); }} onDragEnd={onDragEnd} onKeyDown={(event) => { if (event.key === " " || event.key === "Enter") { event.preventDefault(); event.stopPropagation(); pickupRole("captain"); } }}>C</button>}
-          {vice && <button type="button" title="Vice-captain" draggable className="role-label label-vice role-drag-source" aria-label="Pick up vice-captain badge" onClick={(event) => { event.stopPropagation(); pickupRole("vice_captain"); }} onDragStart={(event) => { event.stopPropagation(); event.dataTransfer.effectAllowed = "move"; event.dataTransfer.setData("text/plain", "vice_captain"); pickupRole("vice_captain"); }} onDragEnd={onDragEnd} onKeyDown={(event) => { if (event.key === " " || event.key === "Enter") { event.preventDefault(); event.stopPropagation(); pickupRole("vice_captain"); } }}>V</button>}
-        </> : <>{captain && <abbr className="role-label label-captain" title="Captain">C</abbr>}{vice && <abbr className="role-label label-vice" title="Vice-captain">V</abbr>}</>}
-        {change?.map((label) => <span className={`change-label ${labelClass(label)}`} key={label}>{label}</span>)}
+          {captain && <button type="button" title="Captain" draggable className="role-label card-corner-icon label-captain role-drag-source" aria-label="Pick up captain badge" onClick={(event) => { event.stopPropagation(); pickupRole("captain"); }} onDragStart={(event) => { event.stopPropagation(); event.dataTransfer.effectAllowed = "move"; event.dataTransfer.setData("text/plain", "captain"); pickupRole("captain"); }} onDragEnd={onDragEnd} onKeyDown={(event) => { if (event.key === " " || event.key === "Enter") { event.preventDefault(); event.stopPropagation(); pickupRole("captain"); } }}>C</button>}
+          {vice && <button type="button" title="Vice-captain" draggable className="role-label card-corner-icon label-vice role-drag-source" aria-label="Pick up vice-captain badge" onClick={(event) => { event.stopPropagation(); pickupRole("vice_captain"); }} onDragStart={(event) => { event.stopPropagation(); event.dataTransfer.effectAllowed = "move"; event.dataTransfer.setData("text/plain", "vice_captain"); pickupRole("vice_captain"); }} onDragEnd={onDragEnd} onKeyDown={(event) => { if (event.key === " " || event.key === "Enter") { event.preventDefault(); event.stopPropagation(); pickupRole("vice_captain"); } }}>V</button>}
+        </> : <>{captain && <abbr className="role-label card-corner-icon label-captain" title="Captain" aria-label="Captain" role="img">C</abbr>}{vice && <abbr className="role-label card-corner-icon label-vice" title="Vice-captain" aria-label="Vice-captain" role="img">V</abbr>}</>}
       </span>
+      {changeMarker && <span className={`change-label change-marker card-corner-icon ${changeMarker.className}`} title={changeMarker.label} aria-label={changeMarker.label} role="img">{changeMarker.glyph}</span>}
+      {flag && <span className={`flag-icon card-corner-icon ${warningClass}`} title={warningName} aria-label={warningName} role="img">!</span>}
       <span className="sr-only">{isXi ? "Starting XI" : "Bench"}{dropDecision && !dropDecision.legal ? `. Cannot drop here: ${dropDecision.reason}` : ""}</span>
     </li>
   );

@@ -195,3 +195,125 @@ def test_the_chip_survives_an_edit_of_the_plan(boost_client):
         f"/api/plans/{body['plan']['id']}/edit", json={"captain": body["plan"]["xi"][0]["id"]}
     ).json()
     assert edited["chip"] == "bboost"
+
+
+@pytest.mark.parametrize("name", ["wildcard", "freehit", "bboost", "3xc"])
+def test_owner_can_choose_each_available_chip_and_clear_it(tmp_path, name):
+    chips = [{"name": name, "number": 1, "start_event": 1, "stop_event": 19}]
+    client = make_client(tmp_path, chips=chips)
+    original = client.get("/api/review").json()["plan"]
+    if original["chip"] == name:
+        original = client.post(f"/api/plans/{original['id']}/edit", json={"chip": None}).json()
+
+    chosen = client.post(f"/api/plans/{original['id']}/edit", json={"chip": name})
+    assert chosen.status_code == 200, chosen.text
+    plan = chosen.json()
+    assert plan["chip"] == name
+    assert plan["chip_comparison"]["projected_difference"] == round(
+        plan["projected_points"] - plan["chip_comparison"]["projected_points_without_chip"], 2
+    )
+    if name in {"wildcard", "freehit"}:
+        assert plan["hit_cost"] == 0
+        assert plan["hits"] == 0
+    else:
+        assert plan["hit_cost"] == plan["hits"] * 4
+    if name == "3xc":
+        projected = {player["id"]: player["projected_points"] for player in plan["xi"]}
+        assert plan["captain"]["projected_points"] == max(projected.values())
+
+    cleared = client.post(f"/api/plans/{plan['id']}/edit", json={"chip": None})
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["chip"] is None
+    assert cleared.json()["id"] == original["id"]
+
+
+def test_chip_selection_requires_confirmation_to_discard_manual_edits_and_undo_restores_them(
+    tmp_path,
+):
+    client = make_client(
+        tmp_path,
+        chips=[
+            {"name": "bboost", "number": 1, "start_event": 1, "stop_event": 19},
+            {"name": "wildcard", "number": 1, "start_event": 1, "stop_event": 19},
+        ],
+    )
+    original = client.get("/api/review").json()["plan"]
+    if original["chip"] == "bboost":
+        original = client.post(f"/api/plans/{original['id']}/edit", json={"chip": None}).json()
+    boosted_response = client.post(f"/api/plans/{original['id']}/edit", json={"chip": "bboost"})
+    assert boosted_response.status_code == 200, boosted_response.text
+    boosted = boosted_response.json()
+    changed_captain = next(
+        player["id"] for player in boosted["xi"] if player["id"] != boosted["captain"]["id"]
+    )
+    edited = client.post(
+        f"/api/plans/{boosted['id']}/edit", json={"captain": changed_captain}
+    ).json()
+
+    refused = client.post(f"/api/plans/{edited['id']}/edit", json={"chip": "wildcard"})
+    assert refused.status_code == 422
+    replaced = client.post(
+        f"/api/plans/{edited['id']}/edit", json={"chip": "wildcard", "confirm_discard": True}
+    )
+    assert replaced.status_code == 200
+    assert replaced.json()["chip"] == "wildcard"
+    assert replaced.json()["edited_by_owner"] is True
+    assert replaced.json()["has_manual_edits"] is False
+
+    undone = client.post(f"/api/plans/{replaced.json()['id']}/edit", json={"undo": True})
+    assert undone.status_code == 200
+    assert undone.json()["chip"] == "bboost"
+    assert undone.json()["captain"]["id"] == changed_captain
+    assert undone.json()["has_manual_edits"] is True
+
+
+def test_chip_choice_and_undo_survive_backend_restart(tmp_path):
+    chips = [{"name": "wildcard", "number": 1, "start_event": 1, "stop_event": 19}]
+    first = make_client(tmp_path, chips=chips)
+    original = first.get("/api/review").json()["plan"]
+    selected = first.post(f"/api/plans/{original['id']}/edit", json={"chip": "wildcard"}).json()
+
+    restarted = make_client(tmp_path, chips=chips)
+    persisted = restarted.get("/api/review").json()["plan"]
+    assert persisted["chip"] == "wildcard"
+    undone = restarted.post(f"/api/plans/{persisted['id']}/edit", json={"undo": True})
+    assert undone.status_code == 200
+    assert undone.json()["chip"] is None
+    assert undone.json()["id"] == original["id"]
+    assert selected["chip"] == "wildcard"
+
+
+def test_bench_boost_keeps_an_existing_captain_edit(tmp_path):
+    chips = [{"name": "bboost", "number": 1, "start_event": 1, "stop_event": 19}]
+    client = make_client(tmp_path, chips=chips)
+    plan = client.get("/api/review").json()["plan"]
+    if plan["chip"] == "bboost":
+        plan = client.post(f"/api/plans/{plan['id']}/edit", json={"chip": None}).json()
+    captain = next(player["id"] for player in plan["xi"] if player["id"] != plan["captain"]["id"])
+    edited = client.post(f"/api/plans/{plan['id']}/edit", json={"captain": captain}).json()
+
+    chosen = client.post(f"/api/plans/{edited['id']}/edit", json={"chip": "bboost"})
+    assert chosen.status_code == 200, chosen.text
+    result = chosen.json()
+    assert result["captain"]["id"] == captain
+    assert {player["id"] for player in result["xi"] + result["bench"]} == {
+        player["id"] for player in edited["xi"] + edited["bench"]
+    }
+    assert result["transfers"] == edited["transfers"]
+    assert result["hit_cost"] == edited["hit_cost"]
+    assert result["chip"] == "bboost"
+    assert result["has_manual_edits"] is True
+
+
+def test_used_chip_cannot_be_selected(tmp_path):
+    client = make_client(
+        tmp_path,
+        chips=[{"name": "bboost", "number": 1, "start_event": 1, "stop_event": 19}],
+        chips_used=[{"name": "bboost", "event": 3}],
+    )
+    plan = client.get("/api/review").json()["plan"]
+
+    refused = client.post(f"/api/plans/{plan['id']}/edit", json={"chip": "bboost"})
+
+    assert refused.status_code == 422
+    assert refused.json()["detail"] == "that Chip is unavailable for this Gameweek"

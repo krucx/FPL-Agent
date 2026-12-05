@@ -177,7 +177,7 @@ export function ReviewPage() {
     return (
       <ApproveScreen
         plan={plan}
-        chip={review.chips.recommended}
+        chip={review.chips.advice.find((advice) => advice.name === plan.chip) ?? null}
         dryRun={review.dry_run}
         transfersWriteVerified={review.transfers_write_verified}
         onApproved={() => { cachedReview = null; }}

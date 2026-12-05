@@ -340,6 +340,11 @@ def _schedule(
                 f"{slot.label} expires after Gameweek {slot.stop}; projected value is "
                 f"{value:.1f}, so use it rather than lose it."
             )
+        elif value <= 0:
+            reason = (
+                f"Projected value is {value:.1f} in Gameweek {gw}; hold this chip until "
+                "a Gameweek has positive projected value."
+            )
         else:
             reason = (
                 f"Projected value is {value:.1f} in Gameweek {gw}, the best available "
@@ -378,12 +383,22 @@ def _verdict(
     if expiring_now:
         return ChipVerdict("use it or lose it", expiring_now.reason)
     if recommended:
-        return ChipVerdict("play now", recommended.reason)
-    scheduled_now = next((e for e in schedule if e.gameweek == gw), None)
+        if recommended.value is None or recommended.value > 0:
+            return ChipVerdict("play now", recommended.reason)
+        return ChipVerdict(
+            "hold",
+            f"Hold this Gameweek; projected value is {recommended.value:.1f}, "
+            "so playing the chip has no projected benefit.",
+        )
+    scheduled_now = next(
+        (e for e in schedule if e.gameweek == gw and e.value is not None and e.value > 0), None
+    )
     if scheduled_now:
         return ChipVerdict("play now", scheduled_now.reason)
     held = next((e for e in schedule if e.name), None)
     if held:
+        if held.gameweek == gw and held.value is not None and held.value <= 0:
+            return ChipVerdict("hold", held.reason)
         return ChipVerdict(
             "hold", f"Hold this Gameweek; the schedule targets Gameweek {held.gameweek}."
         )

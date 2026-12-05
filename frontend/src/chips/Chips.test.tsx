@@ -73,7 +73,7 @@ test("a Plan without a selected chip shows the verdict inline", async () => {
     ? new Response(JSON.stringify({ ...review, chips }))
     : new Response("{}", { status: 404 })));
   render(<ReviewPage />);
-  expect(await screen.findByText("Hold: No chip meets its threshold today.")).toBeTruthy();
+  expect(await screen.findByText("Agent advice — Hold: No chip meets its threshold today.")).toBeTruthy();
 });
 
 test("chip helpers are exclusive and close on outside click or Escape with focus restored", async () => {

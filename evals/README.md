@@ -78,23 +78,50 @@ name clear. Compare per-GW points deltas and effects before interpreting an over
 positive mean with a wide spread can hide inconsistent performance. Use `--data-dir` before or
 after `replay` to select the agent data directory.
 
-### Round 3 run and early report
+### Season replay and paired comparison (no LLM calls)
 
-The full-season deterministic fallback replay (no LLM calls) is reproducible from a copied data
-folder with:
+The deterministic replay plans every finished Gameweek of the current season with the
+production graph's no-LLM fallback and scores it on the realised points. Use a copy of the
+owner's data folder (it reads `agent.db` for Preferences and caches FPL responses in
+`eval-cache`):
 
 ```sh
-cd evals && uv run python ../docs/evals/run_deterministic_history.py \
-  --team-id 6309720 --data-dir /path/to/copied/data \
-  --output ../docs/evals/deterministic-gw1-13.json
+cd evals && uv run fpl-eval --data-dir /path/to/copied/data season --variant baseline \
+  --team-id 6309720 --output ../docs/evals/round-4-baseline.json
 ```
 
-This replay loads each player's historical summary so the candidate pool is based on the previous
-three player-history records, not the target Gameweek's points. It also reconstructs historical
-selling prices and club IDs from season-start costs, transfer records, player histories and
-fixtures. Target-GW minutes are used only to mask unrealised points during scoring. GW1 has no
-prior squad in current-season history and is listed as skipped. A historical template baseline is
-not available unless a template plan is supplied.
+To test a projection or rule change, register it as a named variant in
+`src/fpl_evals/season.py` (`VARIANTS`; its `patch` switches the change on while each Plan is
+made) and compare it with the baseline on the same Gameweeks:
+
+```sh
+cd evals && uv run fpl-eval --data-dir /path/to/copied/data compare baseline my-variant \
+  --team-id 6309720 [--gameweeks 2-14] [--output result.json]
+```
+
+It prints each Gameweek's agent points for both variants and their difference (second minus
+first), then the mean difference and its standard error over all paired Gameweeks, the early
+season (GW2-8) and the later season (GW9 on). A change is kept only when it helps or is
+neutral. `blind` is the round-3 replay assumption (everyone fully available), kept for reference.
+
+What the replay sees is rebuilt as FPL showed it before the Deadline:
+
+- Player figures (minutes, points, form, points per game, xG and xA per 90, starts, price, club)
+  come from earlier Gameweeks' match rows only. Gameweeks and fixtures from the replayed one on
+  keep their schedule only, and league-table fields are dropped.
+- Availability is estimated from earlier matches: a player who played the last match is
+  available; otherwise they are doubtful, with a chance of playing equal to the share of the last
+  three matches they played, in FPL's 25% steps. FPL's injury news is not replayable.
+- The candidate pool is every player with an earlier match. The optimiser then keeps its top 25
+  per position, the same pool as a live Run.
+- Target-Gameweek points, minutes and the owner's picks are used only to score the Plan.
+- Known gaps: fixture difficulty ratings, club `strength` ratings and rescheduled fixtures are
+  today's values, and a price change after a player's last match is missed. A variant that reads
+  club strength (W4) must say so when reporting.
+
+GW1 has no prior squad in current-season history and is listed as skipped with that reason. A
+historical template baseline is not available. Hit weeks and hit points are counted from the
+Gameweek rows in the result JSON.
 
 Ticket #89 paid replays use the selected CLI model name `sonnet` (one session per Gameweek):
 

@@ -89,7 +89,7 @@ _Avoid_: Booster, power-up
 
 **Chip schedule**:
 The advisory target Gameweeks for unused Chips, recomputed from the current Snapshot on every Run. A target is provisional when FPL has not published fixtures that far ahead.
-_Avoid_: Chip commitment, chip calendar
+_Avoid_: Chip commitment, chip calendar, Chip plan, chip roadmap
 
 ### Interface
 

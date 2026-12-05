@@ -235,3 +235,6 @@ node_modules/
 frontend/e2e/.data/
 frontend/test-results/
 frontend/playwright-report/
+
+# Local UI review screenshots
+docs/screenshots/ui/round3-*/

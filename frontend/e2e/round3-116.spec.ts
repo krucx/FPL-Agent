@@ -38,9 +38,7 @@ test("chip helpers are exclusive, dismiss cleanly and fit desktop and phone", as
       const overflow = await page.evaluate(() => Math.max(document.body.scrollWidth, document.documentElement.scrollWidth) - document.documentElement.clientWidth);
       expect(overflow).toBeLessThanOrEqual(0);
       await expectNoSeriousA11yIssues(page);
-      if (width !== 768) {
-        await page.screenshot({ path: `../docs/screenshots/ui/round3-116/chips-${theme}-${width}.png`, fullPage: true });
-      }
+      await page.screenshot({ path: `../docs/screenshots/ui/round3-116/chips-${theme}-${width}.png`, fullPage: true });
     }
 
     await page.mouse.move(0, 0);

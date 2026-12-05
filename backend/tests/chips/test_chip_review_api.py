@@ -1,6 +1,7 @@
 """Chips through the review API: shown on the Plan, a separate confirmation to play one."""
 
 import json
+from datetime import UTC, datetime
 
 import pytest
 from fastapi.testclient import TestClient
@@ -29,10 +30,11 @@ def make_client(tmp_path, *, doubles=None, chips_used=None, chips=None):
     if chips_used is not None:
         doc["chips_used"] = chips_used
     (tmp_path / "team.json").write_text(json.dumps(doc))
-    return TestClient(create_app(tmp_path), base_url="http://localhost")
+    return TestClient(create_app(tmp_path, now=lambda: TEST_NOW), base_url="http://localhost")
 
 
 BOOST_ONLY = [{"name": "bboost", "number": 1, "start_event": 1, "stop_event": 38}]
+TEST_NOW = datetime(2026, 12, 4, 12, tzinfo=UTC)
 
 
 @pytest.fixture

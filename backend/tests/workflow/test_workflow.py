@@ -32,6 +32,7 @@ def make_workflow(tmp_path: Path, script: list[object], **kw: Any) -> Recommenda
         "fetch_snapshot": lambda: snap,
         "fetch_team": lambda _snap: team(),
         "router_factory": router_factory(script, **kw.pop("router", {})),
+        "now": lambda: TAKEN.replace(hour=12),
     }
     opts.update(kw)
     return RecommendationWorkflow(**opts)

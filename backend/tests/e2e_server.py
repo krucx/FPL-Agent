@@ -16,7 +16,7 @@ from wf_support import GOOD_EXPLANATION, NO_OPINION, reply, router_factory
 from fpl_agent.api import create_app
 from fpl_agent.applier import FplAccountReader, MissingCredentials
 from fpl_agent.snapshot import SnapshotStore
-from plan_helpers import OWNED_IDS, owned_players, player, snapshot, universe
+from plan_helpers import OWNED_IDS, TAKEN, owned_players, player, snapshot, universe
 
 
 def main(data_dir: Path, dist: Path, port: int) -> None:
@@ -49,6 +49,7 @@ def main(data_dir: Path, dist: Path, port: int) -> None:
             fetch_snapshot=lambda: snapshot(players),
             router_factory=fake_router,
             review_swipes=False,
+            now=lambda: TAKEN.replace(hour=12),
         ),
         host="127.0.0.1",
         port=port,

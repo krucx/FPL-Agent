@@ -67,6 +67,9 @@ export interface Plan {
 export interface Review {
   gameweek: number;
   deadline: string | null;
+  // The Gameweek whose Deadline has passed and that is still being played (team locked).
+  gameweek_in_play?: number | null;
+  approval?: { allowed: boolean; reason: string | null };
   dry_run: boolean;
   transfers_write_verified: boolean;
   current_team: CurrentTeam;

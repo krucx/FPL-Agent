@@ -198,7 +198,7 @@ class ReviewService:
             "gameweek": snap.gameweek,
             "deadline": snap.rules.next_deadline.isoformat() if snap.rules.next_deadline else None,
             "gameweek_in_play": gameweek_window(snap.bootstrap, now=self._now()).in_play,
-            "approval": {"allowed": True, "reason": None},
+            "approval": _approval(snap),
             "current_team": current_team_view(sq, team, cap, vice),
             "fixture_grid": fixture_grid(sq, club_ids),
             "plan": view,
@@ -752,7 +752,8 @@ class ReviewService:
         if play_chip and rec.chip is None:
             raise ChipError("no chip is recommended for this Plan, so there is none to play")
         try:
-            reasons = self.check(plan_id)
+            latest = self._latest()
+            reasons = self._check_reasons(rec, latest, self._team_data()[0])
         except GameweekNotOpenError as e:
             raise StalePlanError(
                 [
@@ -764,6 +765,9 @@ class ReviewService:
         except SnapshotExpiredError as e:
             locked = e.message.split(". ")[0]
             raise StalePlanError([f"{locked}. Run the recommendation to plan the next one."]) from e
+        blocked = _approval(latest)["reason"]
+        if blocked:
+            reasons.append(blocked)
         if reasons:
             raise StalePlanError(reasons)
         sq = Squad(rec.snap, project(rec.snap, rec.rules.horizon, rec.rules.risk_aversion))
@@ -1106,6 +1110,21 @@ def _record_from_doc(doc: dict[str, Any]) -> _Record:
 
 def _plan_id(plan: Plan) -> str:
     return plan_id_from_doc(json.loads(json.dumps(asdict(plan))))
+
+
+def _approval(snap: Snapshot) -> dict[str, Any]:
+    """Whether FPL accepts changes for the Plan's Gameweek now, from FPL's own `can_manage`
+    flag on that event. During a live Gameweek FPL accepts changes for the next one."""
+    event: dict[str, Any] = next(
+        (e for e in snap.bootstrap["events"] if e["id"] == snap.gameweek), {}
+    )
+    if event.get("can_manage", True) is not False:
+        return {"allowed": True, "reason": None}
+    return {
+        "allowed": False,
+        "reason": f"FPL is not accepting changes for Gameweek {snap.gameweek} yet. Approve becomes "
+        "possible when FPL opens it; the review checks again each time you open it.",
+    }
 
 
 def _finished_since(planned: Snapshot, latest: Snapshot) -> list[str]:

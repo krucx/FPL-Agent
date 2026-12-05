@@ -157,3 +157,22 @@ def test_when_the_gameweek_in_play_finishes_the_plan_is_flagged_and_an_edited_on
     )
     kept = client.get("/api/review").json()["plan"]
     assert kept["captain"]["id"] == new_captain and kept["edited_by_owner"] is True
+
+
+def test_approve_follows_what_fpl_allows_for_the_target_gameweek(tmp_path):
+    write_team(tmp_path)
+    clock = [LIVE_TAKEN]
+    closed = rolled_snapshot(owned_players(universe()))
+    for e in closed.bootstrap["events"]:
+        if e["id"] == NEXT_GW:
+            e["can_manage"] = False
+    client = app(tmp_path, clock, Source(closed))
+
+    body = client.get("/api/review").json()
+
+    assert body["approval"]["allowed"] is False
+    assert body["approval"]["reason"].startswith("FPL is not accepting changes for Gameweek 15")
+    r = client.post(f"/api/plans/{body['plan']['id']}/approve")
+    assert r.status_code == 409
+    assert r.json()["detail"]["reasons"] == [body["approval"]["reason"]]
+    assert not (tmp_path / "approvals.jsonl").exists()

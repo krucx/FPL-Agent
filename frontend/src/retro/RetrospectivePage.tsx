@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api } from "../api";
+import { ApiError, api } from "../api";
 import { CollapsibleSection } from "../ui/CollapsibleSection";
 import { ProgressIndicator, type ProgressInfo } from "../ui/ProgressIndicator";
 import { LoadError } from "../ui/LoadError";
@@ -17,6 +17,7 @@ export function RetrospectivePage() {
   const [reviews, setReviews] = useState<Review[]>([]);
   const [lessons, setLessons] = useState<Lesson[]>([]);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   const [loading, setLoading] = useState(true);
   const [jobId, setJobId] = useState<string | null>(null);
   const [jobProgress, setJobProgress] = useState<ProgressInfo | null>(null);
@@ -41,13 +42,19 @@ export function RetrospectivePage() {
   }, [jobId]);
   async function runLatest() {
     setError("");
+    setNotice("");
     try {
       const options = await api<{ gameweek: number | null }>("/preferences/options");
       if (options.gameweek === null) throw new Error("Fetch a Snapshot first.");
       const job = await api<{ job_id: string }>(`/retrospectives/${Math.max(1, options.gameweek - 1)}`, { method: "POST" });
       setJobProgress({ stage: "fetch results", context: "Getting the final scores and your decisions.", percent: 0, state: "running" });
       setJobId(job.job_id);
-    } catch (e) { setError((e as Error).message); }
+    } catch (e) {
+      // The Gameweek in play has no results yet: that is a wait, not a failure.
+      const detail = e instanceof ApiError ? (e.detail as { code?: string; message?: string } | null) : null;
+      if (detail?.code === "not_finished" && detail.message) setNotice(detail.message);
+      else setError((e as Error).message);
+    }
   }
   async function toggle(lesson: Lesson) {
     try {
@@ -61,6 +68,7 @@ export function RetrospectivePage() {
       <button className="button-secondary retro-run" disabled={Boolean(jobId)} onClick={() => void runLatest()}>{jobId ? "Retrospective running…" : "Run latest finished Gameweek"}</button>
     </header>
     {error && <LoadError message={error} onRetry={load} label="Retrospective is unavailable" />}
+    {notice && <p className="retro-notice" role="status">{notice}</p>}
     {jobProgress && <ProgressIndicator progress={jobProgress} />}
     <CollapsibleSection id="retro-season-trend" title="Season trend" summary={`${reviews.length} Gameweeks`}>
       {loading ? <p role="status">Loading retrospective…</p> : reviews.length === 0 ? <p className="retro-empty">No finished Gameweeks to review yet.</p> : <div className="retro-table-wrap" role="region" aria-label="Season trend table" tabIndex={0}><table className="retro-table"><caption className="sr-only">Season points compared with projection</caption><thead><tr><th scope="col">Gameweek</th><th scope="col">Projected</th><th scope="col">Actual</th><th scope="col">Difference</th></tr></thead><tbody>{reviews.map((x) => <tr key={x.gameweek}><th scope="row">GW {x.gameweek}</th><td>{x.projected_points ?? "—"}</td><td>{x.actual_points}</td><td className={x.projection_delta !== null && x.projection_delta >= 0 ? "delta-positive" : ""}>{x.projection_delta === null ? "—" : `${x.projection_delta > 0 ? "+" : ""}${x.projection_delta}`}</td></tr>)}</tbody></table></div>}

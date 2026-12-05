@@ -16,7 +16,8 @@ from pathlib import Path
 from typing import Any, cast
 
 from fpl_agent.chips import may_auto_apply
-from fpl_agent.snapshot import Snapshot
+from fpl_agent.rules import gameweek_window
+from fpl_agent.snapshot import GameweekNotOpenError, Snapshot
 
 REVIEW_URL = "http://127.0.0.1:8000/review"
 MANUAL_FALLBACK = {
@@ -152,6 +153,10 @@ class Scheduler:
             try:
                 snap = self._fetch_snapshot()
                 break
+            except GameweekNotOpenError:
+                # FPL lags a few minutes behind a passed Deadline; the next tick tries again.
+                self._save(state)
+                return
             except Exception as e:
                 last_error = e
         if snap is None:
@@ -204,6 +209,7 @@ class Scheduler:
         if gw.get("main_started") and not gw.get("plan_notified"):
             gw.setdefault("elements", _element_signatures(snap))
         self._notify_completed_plan(snap.gameweek, gw)
+        self._notify_finished_in_play(snap, gw, now)
         if (
             now < deadline
             and now >= deadline - timedelta(hours=3)
@@ -306,6 +312,26 @@ class Scheduler:
                     urgent=True,
                 )
         self._save(state)
+
+    def _notify_finished_in_play(self, snap: Snapshot, gw: dict[str, Any], now: datetime) -> None:
+        """Once the Gameweek in play has final data, say a Plan made during it can be refreshed."""
+        in_play = gameweek_window(snap.bootstrap, now=now).in_play
+        if in_play is not None:
+            gw["in_play"] = in_play
+            return
+        locked = gw.get("in_play")
+        if locked is None or gw.get("in_play_finished_notified"):
+            return
+        gw["in_play_finished_notified"] = True
+        run = self._latest_run()
+        if run is None or run.get("status") != "done" or run.get("gameweek") != snap.gameweek:
+            return
+        self._send(
+            "plan-refresh",
+            f"Gameweek {locked} has finished",
+            f"The Gameweek {snap.gameweek} Plan was made before Gameweek {locked}'s final data. "
+            "Open the review page: a refreshed Plan is one click away.",
+        )
 
     def _notify_completed_plan(self, gameweek: int, gw: dict[str, Any]) -> None:
         if not gw.get("main_started"):

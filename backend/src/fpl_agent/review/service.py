@@ -35,7 +35,8 @@ from fpl_agent.plan import (
 )
 from fpl_agent.review.checklist import build_checklist
 from fpl_agent.review.view import Squad, current_team_view, fixture_grid, plan_view, swap_candidates
-from fpl_agent.snapshot import Snapshot, SnapshotStore
+from fpl_agent.rules import gameweek_window, is_final
+from fpl_agent.snapshot import GameweekNotOpenError, Snapshot, SnapshotStore, not_open_message
 from fpl_agent.workflow.store import AgentStore
 
 
@@ -53,6 +54,21 @@ class EditError(ValueError):
 
 class ChipError(ValueError):
     """The chip confirmation does not match what the Plan recommends."""
+
+
+class SnapshotExpiredError(Exception):
+    """The stored Snapshot is from before a Deadline that has passed; a fresh one is needed.
+
+    Not a failure: the owner's team is locked for `in_play`, and a Run fetches the Snapshot for
+    `target`, the Gameweek FPL opens next."""
+
+    def __init__(self, in_play: int | None, target: int | None) -> None:
+        self.in_play, self.target = in_play, target
+        locked = f"Gameweek {in_play}" if in_play else "The Gameweek"
+        nxt = f"Gameweek {target}" if target else "the next Gameweek"
+        self.locked = f"{locked} is in play and locked"
+        self.message = f"{self.locked}. Getting FPL data for {nxt}."
+        super().__init__(self.message)
 
 
 class StalePlanError(Exception):
@@ -143,6 +159,9 @@ class ReviewService:
         current_run_id = self._latest_run_id()
         if self._cached_review is not None and current_run_id != self._state_run_id:
             self.invalidate()
+        if self._cached_review is not None and self._cached_expired():
+            # The Plan's Gameweek is locked now; it is replaced by one for the next Gameweek.
+            self.invalidate()
         self._state_run_id = current_run_id
         if self._cached_review is not None:
             cached = deepcopy(self._cached_review)
@@ -179,6 +198,8 @@ class ReviewService:
         result = {
             "gameweek": snap.gameweek,
             "deadline": snap.rules.next_deadline.isoformat() if snap.rules.next_deadline else None,
+            "gameweek_in_play": gameweek_window(snap.bootstrap, now=self._now()).in_play,
+            "approval": _approval(snap),
             "current_team": current_team_view(sq, team, cap, vice),
             "fixture_grid": fixture_grid(sq, club_ids),
             "plan": view,
@@ -190,6 +211,11 @@ class ReviewService:
         self._cached_review = result
         self._save_state()
         return deepcopy(result)
+
+    def _cached_expired(self) -> bool:
+        assert self._cached_review is not None
+        rec = self._records.get(self._cached_review["plan"]["id"])
+        return rec is not None and gameweek_window(rec.snap.bootstrap, now=self._now()).opening
 
     def revalidate(self) -> dict[str, Any]:
         """Check the persisted Plan against the latest Snapshot without replacing owner edits."""
@@ -329,9 +355,11 @@ class ReviewService:
             reasons.append(
                 f"the Plan is for Gameweek {rec.snap.gameweek} but FPL is now on {latest.gameweek}"
             )
-        deadline = latest.rules.next_deadline
-        if deadline is not None and deadline <= self._now():
-            reasons.append("the Deadline has passed")
+        if gameweek_window(rec.snap.bootstrap, now=self._now()).opening:
+            reasons.append(
+                f"Gameweek {rec.snap.gameweek} is locked now, so this Plan can no longer be applied"
+            )
+        reasons.extend(_finished_since(rec.snap, latest))
         if current_team is not None and not _same_team(rec.team, current_team):
             reasons.append("the current FPL squad, bank, or free transfers changed")
         names = {p["id"]: p for p in latest.bootstrap["elements"]}
@@ -724,7 +752,23 @@ class ReviewService:
         rec = self._record(plan_id)
         if play_chip and rec.chip is None:
             raise ChipError("no chip is recommended for this Plan, so there is none to play")
-        reasons = self.check(plan_id)
+        try:
+            latest = self._latest()
+            reasons = self._check_reasons(rec, latest, self._team_data()[0])
+        except GameweekNotOpenError as e:
+            raise StalePlanError(
+                [
+                    f"{not_open_message(e.gameweek)}. Approve becomes possible as soon as FPL "
+                    f"opens it, usually a few minutes after the Gameweek {rec.snap.gameweek} "
+                    "Deadline."
+                ]
+            ) from e
+        except SnapshotExpiredError as e:
+            reason = f"{e.locked}. Run the recommendation to plan the next one."
+            raise StalePlanError([reason]) from e
+        blocked = _approval(latest)["reason"]
+        if blocked:
+            reasons.append(blocked)
         if reasons:
             raise StalePlanError(reasons)
         sq = Squad(rec.snap, project(rec.snap, rec.rules.horizon, rec.rules.risk_aversion))
@@ -782,6 +826,9 @@ class ReviewService:
         stored_snap = SnapshotStore(self._dir).latest()
         if stored_snap is None:
             raise NoSnapshotError("no stored Snapshot; run `fpl-agent snapshot` first")
+        window = gameweek_window(stored_snap.bootstrap, now=self._now())
+        if window.opening:
+            raise SnapshotExpiredError(window.in_play, window.target)
         return stored_snap
 
     def _team_data(self) -> tuple[Team, int | None, int | None, list[UsedChip] | None]:
@@ -1064,6 +1111,32 @@ def _record_from_doc(doc: dict[str, Any]) -> _Record:
 
 def _plan_id(plan: Plan) -> str:
     return plan_id_from_doc(json.loads(json.dumps(asdict(plan))))
+
+
+def _approval(snap: Snapshot) -> dict[str, Any]:
+    """Whether FPL accepts changes for the Plan's Gameweek now, from FPL's own `can_manage`
+    flag on that event. During a live Gameweek FPL accepts changes for the next one."""
+    event: dict[str, Any] = next(
+        (e for e in snap.bootstrap["events"] if e["id"] == snap.gameweek), {}
+    )
+    if event.get("can_manage", True) is not False:
+        return {"allowed": True, "reason": None}
+    return {
+        "allowed": False,
+        "reason": f"FPL is not accepting changes for Gameweek {snap.gameweek} yet. Approve becomes "
+        "possible when FPL opens it; the review checks again each time you open it.",
+    }
+
+
+def _finished_since(planned: Snapshot, latest: Snapshot) -> list[str]:
+    """The Gameweek that was in play when the Plan was made has finished with final data."""
+    in_play = gameweek_window(planned.bootstrap, now=planned.taken_at).in_play
+    if in_play is None:
+        return []
+    event = next((e for e in latest.bootstrap["events"] if e["id"] == in_play), None)
+    if event is None or not is_final(event):
+        return []
+    return [f"Gameweek {in_play} has finished; refresh the Plan on its final data"]
 
 
 def _same_team(left: Team, right: Team) -> bool:

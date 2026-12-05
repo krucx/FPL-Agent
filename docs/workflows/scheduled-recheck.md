@@ -6,7 +6,7 @@ The backend scheduler reads the next [Deadline](../GLOSSARY.md#deadline) from th
 
 ## 2. Strategy
 
-The scheduler starts the main Run at the configured lead time (24 hours by default), notifies when its Plan is ready, checks for changed status among planned players and a target price rising above its planned buy price at Deadline minus three hours, then reminds before Deadline if there is no Approval. A re-check only runs when those specific changes are detected. For example, a target whose price rose above the Plan's buy price triggers a new Run; an unrelated player's status change does not.
+The scheduler starts the main Run at the configured lead time (24 hours by default), notifies when its Plan is ready, checks for changed status among planned players and a target price rising above its planned buy price at Deadline minus three hours, then reminds before Deadline if there is no Approval. After a Deadline passes, the scheduler moves to the next Gameweek's Deadline as FPL lists it. While FPL is still rolling over, it retries quietly. It reports only the existing "missed its Deadline" note for the expired Gameweek (see [Past a Deadline](past-deadline.md)). A re-check only runs when those specific changes are detected. For example, a target whose price rose above the Plan's buy price triggers a new Run; an unrelated player's status change does not.
 
 ## 3. Memory and reasoning
 

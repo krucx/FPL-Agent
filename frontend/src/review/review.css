@@ -1,5 +1,6 @@
 .review { max-width: 1120px; margin: 0 auto; padding: 0 16px 48px; }
-.gw-header { display:flex; align-items:center; justify-content:space-between; gap:1rem; }
+.gw-header { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:.5rem 1rem; }
+.gw-header > div:first-child { flex:1 1 18rem; min-width:0; }
 .gw-header h1 { margin:.1rem 0; }
 .run-status { border:1px solid var(--border); border-radius:999px; padding:.35rem .7rem; background:var(--surface); }
 .gw-steps { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:.5rem; margin:1rem 0 1.5rem; }

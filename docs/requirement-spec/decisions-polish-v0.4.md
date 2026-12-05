@@ -33,4 +33,4 @@
 
 ## Tickets
 
-W1 replay stops being blind; W2 judge explains itself; W3 early-season prior (after W1); W4 minutes and team strength (after W1); W5 shadow log of live-only signals; W6 smarter hits (after W1, W3); W7 prompts v2 (after W2); W8 round 4 eval report (after W3, W4, W6, W7). Order: W1, W2, W5; then W3, W4, W7; then W6; then W8. Tickets are on `integration/polish-4`.
+Issues: W1 #129, W2 #130, W3 #132, W4 #133, W5 #131, W6 #135, W7 #134, W8 #136. W1 replay stops being blind; W2 judge explains itself; W3 early-season prior (after W1); W4 minutes and team strength (after W1); W5 shadow log of live-only signals; W6 smarter hits (after W1, W3); W7 prompts v2 (after W2); W8 round 4 eval report (after W3, W4, W6, W7). Order: W1, W2, W5; then W3, W4, W7; then W6; then W8. Tickets are on `integration/polish-4`.

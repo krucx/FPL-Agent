@@ -426,14 +426,86 @@ def test_a_run_cut_off_before_its_first_checkpoint_fails_cleanly(tmp_path: Path)
     assert store.unfinished_runs() == []
 
 
-def test_a_paused_run_on_out_of_date_data_is_not_resumed(tmp_path: Path) -> None:
-    first = make_workflow(tmp_path, [], interrupt_before=("optimise",))
+@pytest.mark.parametrize(
+    "interrupt", [{"interrupt_before": ("optimise",)}, {"review_swipes": True}]
+)
+def test_a_paused_run_past_its_deadline_restarts_for_the_next_gameweek(
+    tmp_path: Path, interrupt: dict[str, Any]
+) -> None:
+    from plan_helpers import LIVE_TAKEN, rolled_snapshot
+
+    first = make_workflow(tmp_path, [], **interrupt)
     paused = first.run()
     first.close()
+    assert paused.gameweek == 14
 
-    after_deadline = datetime(2026, 12, 6, 12, 0, tzinfo=UTC)
-    run = make_workflow(tmp_path, [], now=lambda: after_deadline).resume(paused.run_id)
+    second = make_workflow(
+        tmp_path,
+        [reply(GOOD_EXPLANATION)],
+        snap=rolled_snapshot(),
+        now=lambda: LIVE_TAKEN,
+        review_swipes="review_swipes" in interrupt,
+    )
+    run = second.resume(paused.run_id)
 
-    assert run.status == "failed"
-    assert run.failure is not None and run.failure["stage"] == "resume"
-    assert "Deadline" in run.failure["message"]
+    assert run.failure is None
+    assert run.run_id == paused.run_id and run.gameweek == 15
+    assert run.status == ("paused" if "review_swipes" in interrupt else "done")
+    assert any("Gameweek 14's Deadline passed" in n for n in run.notices)
+
+
+# ---- past a Deadline (#118) -------------------------------------------------------------------
+
+
+def test_a_run_waits_for_fpl_to_open_the_next_gameweek_instead_of_failing(tmp_path: Path) -> None:
+    from fpl_agent.snapshot import GameweekNotOpenError
+    from plan_helpers import LIVE_TAKEN, rolled_snapshot
+
+    lagging = [GameweekNotOpenError(15)] * 4
+    seen_progress: list[dict[str, Any]] = []
+
+    def fetch() -> Snapshot:
+        if lagging:
+            raise lagging.pop()
+        return rolled_snapshot()
+
+    wf: RecommendationWorkflow
+
+    def sleep(_s: float) -> None:
+        run = wf.store.latest_run()
+        assert run is not None
+        seen_progress.append(dict(run.progress))
+
+    wf = make_workflow(
+        tmp_path,
+        [reply(GOOD_EXPLANATION)],
+        fetch_snapshot=fetch,
+        sleep=sleep,
+        now=lambda: LIVE_TAKEN,
+    )
+
+    run = wf.run()
+
+    assert run.status == "done" and run.failure is None
+    assert run.gameweek == 15 and run.plan is not None and run.plan["gameweek"] == 15
+    assert len(seen_progress) == 4
+    waiting = "FPL has not opened Gameweek 15 yet, retrying."
+    assert all(p["context"] == waiting for p in seen_progress)
+    assert all(p["stage"] == "fetch data" and p["state"] == "running" for p in seen_progress)
+
+
+def test_a_run_still_waiting_after_the_retry_window_says_so_without_the_deadline(
+    tmp_path: Path,
+) -> None:
+    from fpl_agent.snapshot import GameweekNotOpenError
+
+    def lag() -> Snapshot:
+        raise GameweekNotOpenError(15)
+
+    wf = make_workflow(tmp_path, [], fetch_snapshot=lag, sleep=lambda _s: None)
+
+    run = wf.run()
+
+    assert run.failure is not None
+    assert "FPL has not opened Gameweek 15 yet" in run.failure["message"]
+    assert "Deadline" not in run.failure["message"]

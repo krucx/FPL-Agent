@@ -1,7 +1,7 @@
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { ReviewPage } from "../review/ReviewPage";
+import { clearReviewMemoryCache, ReviewPage } from "../review/ReviewPage";
 import { review } from "../review/fixtures";
 import type { ChipReport } from "./types";
 
@@ -26,6 +26,7 @@ const withChip = { ...review, chips, plan: { ...review.plan, chip: "bboost" } };
 
 let bodies: unknown[];
 beforeEach(() => {
+  clearReviewMemoryCache();
   window.localStorage?.removeItem("fpl-section:chip-advice");
   bodies = [];
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
@@ -98,6 +99,20 @@ test("chip helpers are exclusive and close on outside click or Escape with focus
   await user.click(screen.getByRole("heading", { name: "Gameweek 14" }));
   expect(first.getAttribute("aria-expanded")).toBe("false");
   expect(document.activeElement).toBe(first);
+});
+
+test("chip history that cannot be read is shown instead of empty available chips", async () => {
+  const unavailable: ChipReport = {
+    slots: [], advice: [], recommended: null, warnings: ["Chip history unavailable: sign in to check"],
+  };
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => `${init?.method ?? "GET"} ${url}` === "GET /api/review"
+    ? new Response(JSON.stringify({ ...review, chips: unavailable }))
+    : new Response("{}", { status: 404 })));
+  const user = userEvent.setup();
+  render(<ReviewPage />);
+  await user.click(await screen.findByRole("button", { name: "Chip status" }));
+  expect(await screen.findByText("Chip history unavailable: sign in to check")).toBeTruthy();
+  expect(screen.queryByRole("list", { name: "Chip windows" })).toBeNull();
 });
 
 test("approving does not play the chip unless it is confirmed separately", async () => {

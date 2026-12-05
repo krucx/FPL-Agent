@@ -7,13 +7,14 @@ import pytest
 from fastapi.testclient import TestClient
 
 from fpl_agent.api import create_app
+from fpl_agent.applier import SignedInTeam
 from fpl_agent.snapshot import SnapshotStore
 from plan_helpers import GW, OWNED_IDS, fixtures, owned_players, snapshot, universe
 
 ALL_DOUBLE = {t: [GW] for t in (1, 3, 5, 7)}
 
 
-def make_client(tmp_path, *, doubles=None, chips_used=None, chips=None):
+def make_client(tmp_path, *, doubles=None, chips_used=(), chips=None, account_reader=None):
     players = owned_players(universe())
     snap = snapshot(players, fixtures(doubles=doubles))
     if chips is not None:
@@ -30,7 +31,10 @@ def make_client(tmp_path, *, doubles=None, chips_used=None, chips=None):
     if chips_used is not None:
         doc["chips_used"] = chips_used
     (tmp_path / "team.json").write_text(json.dumps(doc))
-    return TestClient(create_app(tmp_path, now=lambda: TEST_NOW), base_url="http://localhost")
+    return TestClient(
+        create_app(tmp_path, now=lambda: TEST_NOW, account_reader=account_reader),
+        base_url="http://localhost",
+    )
 
 
 BOOST_ONLY = [{"name": "bboost", "number": 1, "start_event": 1, "stop_event": 38}]
@@ -67,6 +71,74 @@ def test_used_chips_come_from_the_team_file(tmp_path):
     assert body["chips"]["slots"][0]["used_event"] == 3
     assert body["chips"]["slots"][0]["icon_key"] == "bboost"
     assert body["plan"]["chip"] is None and body["chips"]["recommended"] is None
+
+
+def test_review_discloses_unavailable_history_and_does_not_recommend_a_chip(tmp_path):
+    client = make_client(tmp_path, doubles=ALL_DOUBLE, chips=BOOST_ONLY, chips_used=None)
+
+    body = client.get("/api/review").json()
+
+    assert body["plan"]["chip"] is None
+    assert body["chips"]["recommended"] is None
+    assert body["chips"]["slots"] == []
+    assert body["chips"]["warnings"] == ["Chip history unavailable: sign in to check"]
+
+
+def test_real_my_team_chip_shape_blocks_used_chip_from_plan_and_confirmation(tmp_path):
+    chips = [
+        {"name": "wildcard", "number": 1, "start_event": 1, "stop_event": 19},
+        {"name": "wildcard", "number": 1, "start_event": 20, "stop_event": 38},
+    ]
+
+    class SignedInReader:
+        def my_team(self, _team_id_override=None):
+            return SignedInTeam(
+                789,
+                {
+                    "picks": [
+                        {
+                            "element": i,
+                            "selling_price": 60,
+                            "is_captain": i == 10,
+                            "is_vice_captain": i == 20,
+                        }
+                        for i in OWNED_IDS
+                    ],
+                    "transfers": {"bank": 0, "limit": 1},
+                    "chips": [
+                        {"name": "wildcard", "status_for_entry": "played", "played_by_entry": [5]},
+                        {
+                            "name": "wildcard",
+                            "status_for_entry": "available",
+                            "played_by_entry": [],
+                        },
+                    ],
+                },
+            )
+
+        def manager_history_chips(self, _entry_id):
+            return [{"name": "wildcard", "event": 5}]
+
+    client = make_client(
+        tmp_path,
+        chips=chips,
+        account_reader=SignedInReader(),
+    )
+
+    body = client.get("/api/review").json()
+    slots = body["chips"]["slots"]
+    assert [(slot["status"], slot["used_event"]) for slot in slots] == [
+        ("used", 5),
+        ("upcoming", None),
+    ]
+    assert body["chips"]["recommended"] is None
+    assert body["plan"]["chip"] is None
+    assert (
+        client.post(
+            f"/api/plans/{body['plan']['id']}/approve", json={"play_chip": True}
+        ).status_code
+        == 422
+    )
 
 
 def test_an_expiring_chip_warning_is_shown_on_the_plan(tmp_path):

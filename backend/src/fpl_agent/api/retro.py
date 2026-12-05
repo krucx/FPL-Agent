@@ -8,6 +8,7 @@ from typing import Any, cast
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
+from fpl_agent.retro import GameweekNotFinishedError
 from fpl_agent.workflow.lessons import Lesson
 
 retro_router = APIRouter()
@@ -28,6 +29,9 @@ def run_retrospective(gameweek: int, request: Request) -> dict[str, Any]:
     try:
         service = request.app.state.retrospectives
         return {"job_id": service.start_run(gameweek)}
+    except GameweekNotFinishedError as e:
+        detail = {"code": "not_finished", "gameweek": e.gameweek, "message": e.message}
+        raise HTTPException(409, detail) from e
     except ValueError as e:
         raise HTTPException(409, str(e)) from e
 

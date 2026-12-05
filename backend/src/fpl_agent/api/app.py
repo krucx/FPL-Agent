@@ -29,8 +29,8 @@ from fpl_agent.applier import (
     MissingCredentials,
     PlanApplier,
     configured_team_id_override,
+    cross_check_used_chips,
     default_token_store,
-    used_chips_from_my_team,
 )
 from fpl_agent.chips import UsedChip, load_used_chips
 from fpl_agent.image_cache import ImageCache
@@ -150,7 +150,9 @@ def create_app(
 
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=LOCAL_HOSTS)
     snapshot_source = fetch_snapshot or (
-        live_snapshot(tracer=provider.get_tracer("fpl_agent")) if schedule_enabled else None
+        live_snapshot(tracer=provider.get_tracer("fpl_agent"), now=now)
+        if schedule_enabled
+        else None
     )
     account_reader = account_reader or FplAccountReader(default_token_store())
     app.state.account_reader = account_reader
@@ -169,10 +171,24 @@ def create_app(
         except MissingCredentials:
             return team_file(Path(data_dir) / "team.json")(snap)
 
+    def fetch_used_chips() -> list[UsedChip] | None:
+        try:
+            signed_team = account_reader.my_team(_team_id_override())
+        except MissingCredentials:
+            return load_used_chips(Path(data_dir) / "team.json")
+        except Exception:
+            return None
+        try:
+            history = account_reader.manager_history_chips(signed_team.entry_id)
+        except Exception:
+            history = None
+        return cross_check_used_chips(signed_team, history)
+
     workflow = WorkflowService(
         Path(data_dir),
         fetch_snapshot=snapshot_source,
         fetch_team=fetch_current_team,
+        fetch_used_chips=fetch_used_chips,
         router_factory=router_factory,
         tracer=provider.get_tracer("fpl_agent"),
         review_swipes=review_swipes,
@@ -195,11 +211,15 @@ def create_app(
     )
     app.state.applier = applier
 
-    def fetch_account() -> tuple[Team, int | None, int | None, list[UsedChip]]:
+    def fetch_account() -> tuple[Team, int | None, int | None, list[UsedChip] | None]:
         try:
             signed_team = account_reader.my_team(_team_id_override())
             team, captain, vice = signed_team.as_review_team()
-            return team, captain, vice, used_chips_from_my_team(signed_team)
+            try:
+                history = account_reader.manager_history_chips(signed_team.entry_id)
+            except Exception:
+                history = None
+            return team, captain, vice, cross_check_used_chips(signed_team, history)
         except MissingCredentials:
             team, captain, vice = load_team(Path(data_dir) / "team.json")
             return team, captain, vice, load_used_chips(Path(data_dir) / "team.json")

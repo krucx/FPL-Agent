@@ -28,7 +28,7 @@ from langgraph.graph.state import CompiledStateGraph
 from opentelemetry import metrics, trace
 from opentelemetry.trace import Tracer
 
-from fpl_agent.chips import ChipRules, load_used_chips
+from fpl_agent.chips import ChipRules, UsedChip, load_used_chips
 from fpl_agent.chips import advise as advise_chips
 from fpl_agent.fpl_client import FplApiError, FplClient
 from fpl_agent.llm.backends import redact
@@ -37,12 +37,16 @@ from fpl_agent.plan import LocksClashError, OwnedPlayer, Plan, Projection, Team,
 from fpl_agent.plan.optimiser import make_plan
 from fpl_agent.plan.projections import project
 from fpl_agent.progress import RUN_STAGE_BY_NODE, completed_percent, run_progress
+from fpl_agent.rules import gameweek_window
 from fpl_agent.shortlist import Reaction, apply_reactions, build_shortlist, reason_cards
 from fpl_agent.snapshot import (
+    GameweekNotOpenError,
     Snapshot,
     SnapshotStore,
     StaleSnapshotError,
     build_snapshot,
+    check_open,
+    not_open_message,
     validate,
 )
 from fpl_agent.telemetry import trace_url
@@ -107,16 +111,23 @@ TeamSource = Callable[[Snapshot], Team]
 
 
 def live_snapshot(
-    client: FplClient | None = None, *, tracer: Tracer | None = None
+    client: FplClient | None = None,
+    *,
+    tracer: Tracer | None = None,
+    now: Callable[[], datetime] = lambda: datetime.now(UTC),
 ) -> SnapshotSource:
-    """Fetch the next-GW Snapshot from the FPL API and refuse a stale or inconsistent one."""
+    """Fetch the next-GW Snapshot from the FPL API and refuse a stale or inconsistent one.
+
+    Raises GameweekNotOpenError (a StaleSnapshotError) while FPL lags behind a passed Deadline.
+    """
 
     def fetch() -> Snapshot:
         api = client or FplClient()
         if tracer is not None:
             api.set_tracer(tracer)
         snap = build_snapshot(api)
-        problems = validate(snap, now=datetime.now(UTC))
+        check_open(snap, now=now())
+        problems = validate(snap, now=now())
         if problems:
             raise StaleSnapshotError(problems)
         return snap
@@ -133,8 +144,11 @@ class RecommendationWorkflow:
         fetch_snapshot: SnapshotSource,
         fetch_team: TeamSource,
         router_factory: Callable[[], Router],
+        fetch_used_chips: Callable[[], list[UsedChip] | None] | None = None,
         fetch_attempts: int = 3,
         retry_delay_s: float = 10.0,
+        open_wait_attempts: int = 120,  # an hour: FPL took 33 minutes after the GW14 Deadline
+        open_retry_delay_s: float = 30.0,
         time_budget_s: float = TIME_BUDGET_S,
         llm_reserve_s: float = LLM_RESERVE_S,
         sleep: Callable[[float], None] = time.sleep,
@@ -148,8 +162,12 @@ class RecommendationWorkflow:
     ) -> None:
         self.store, self.snapshots = store, snapshots
         self._fetch_snapshot, self._fetch_team = fetch_snapshot, fetch_team
+        self._fetch_used_chips = fetch_used_chips or (
+            lambda: load_used_chips(self.store.path.parent / "team.json")
+        )
         self._router_factory = router_factory
         self._attempts, self._delay, self._sleep = fetch_attempts, retry_delay_s, sleep
+        self._open_attempts, self._open_delay = open_wait_attempts, open_retry_delay_s
         self._budget, self._reserve, self._now = time_budget_s, llm_reserve_s, now
         self._tracer = tracer or trace.get_tracer("fpl_agent.workflow")
         self._prompt_version = prompt_version
@@ -224,15 +242,20 @@ class RecommendationWorkflow:
         ) as span:
             values = self.graph.get_state({"configurable": {"thread_id": run_id}}).values
             problems = []
+            expired = None
             if values.get("snapshot_path") and not values.get("failure"):
                 snap = self._snap(values)
-                if values.get("waiting_for_swipes"):
+                if gameweek_window(snap.bootstrap, now=self._now()).opening:
+                    expired = values.get("gameweek", snap.gameweek)
+                elif values.get("waiting_for_swipes"):
                     deadline = snap.rules.next_deadline
                     if deadline is not None and deadline <= self._now():
                         problems = [f"Deadline for Gameweek {values['gameweek']} has passed"]
                 else:
                     problems = validate(snap, now=self._now())
-            if problems:
+            if expired is not None:
+                run = self._restart(run_id, values, expired)
+            elif problems:
                 run = self._failed(
                     run_id,
                     values["started_at"],
@@ -267,6 +290,32 @@ class RecommendationWorkflow:
             span.set_attribute("run.llm_calls", run.llm_calls)
             self.store.save_run(run)
             return run
+
+    def _restart(self, run_id: str, values: Mapping[str, Any], gameweek: int) -> Run:
+        """Start a paused Run again from fresh FPL data once its Gameweek's Deadline has passed:
+        the team is locked for that Gameweek, so the Run now plans the next one."""
+        now = self._now().isoformat()
+        self._progress_done[run_id] = set()
+        known = self.store.get_run(run_id)
+        if known is not None:
+            known.progress = run_progress("fetch data", 0)
+            self.store.save_run(known)
+        inp: State = {
+            "run_id": run_id,
+            "started_at": values["started_at"],
+            "budget_started_at": now,
+            "budget_elapsed_s": 0.0,
+            "reactions": [],
+            "shortlist": [],
+            "waiting_for_swipes": False,
+            "notices": [
+                f"Gameweek {gameweek}'s Deadline passed while this Run was paused, so it started "
+                "again on fresh FPL data."
+            ],
+        }
+        if "rules_override" in values:
+            inp["rules_override"] = values["rules_override"]
+        return self._drive(run_id, inp)
 
     def submit_swipes(self, run_id: str, reactions: list[Reaction]) -> Run:
         self.save_swipes(run_id, reactions)
@@ -489,6 +538,14 @@ class RecommendationWorkflow:
                 current.progress = progress
                 self.store.save_run(current)
 
+    def _show_waiting(self, state: State, context: str) -> None:
+        run_id = state.get("run_id")
+        current = self.store.get_run(run_id) if run_id else None
+        if current is not None:
+            with self._progress_lock:
+                current.progress = {**run_progress("fetch data", 0), "context": context}
+                self.store.save_run(current)
+
     def _record_grounding_start(self, state: State) -> None:
         run_id = state.get("run_id")
         if not run_id:
@@ -505,18 +562,31 @@ class RecommendationWorkflow:
 
     def _fetch(self, s: State) -> State:
         last: Exception | None = None
-        for attempt in range(self._attempts):
-            if attempt:
-                self._sleep(self._delay)
+        failures = waits = 0
+        while True:
             try:
                 snap = self._fetch_snapshot()
                 break
+            except GameweekNotOpenError as e:
+                # FPL lags a few minutes behind a passed Deadline; wait for it, not a failure.
+                if waits >= self._open_attempts:
+                    raise _Failure(
+                        f"{not_open_message(e.gameweek)} after waiting "
+                        f"{round(waits * self._open_delay / 60)} minutes. Start the Run again "
+                        "in a few minutes."
+                    ) from e
+                waits += 1
+                self._show_waiting(s, f"{not_open_message(e.gameweek)}, retrying.")
+                self._sleep(self._open_delay)
             except (FplApiError, StaleSnapshotError) as e:
                 last = e
-        else:
-            raise _Failure(
-                f"Could not get current FPL data after {self._attempts} tries: {redact(str(last))}"
-            )
+                failures += 1
+                if failures >= self._attempts:
+                    raise _Failure(
+                        f"Could not get current FPL data after {self._attempts} tries: "
+                        f"{redact(str(last))}"
+                    ) from e
+                self._sleep(self._delay)
         team = self._fetch_team(snap)
         path = self.snapshots.save(snap)
         self._snaps[str(path)] = snap
@@ -591,7 +661,7 @@ class RecommendationWorkflow:
         report = advise_chips(
             snap,
             _team_from(s["team"]),
-            load_used_chips(self.store.path.parent / "team.json"),
+            self._fetch_used_chips(),
             ChipRules(horizon=rules.horizon),
             proj=_proj_from(s["projections"]),
         )

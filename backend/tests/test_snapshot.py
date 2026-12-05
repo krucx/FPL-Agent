@@ -28,7 +28,7 @@ def test_fresh_snapshot_validates(make_client, now):
 def test_refuses_when_deadline_passed(make_client, now):
     snap = make(make_client)
     problems = validate(snap, now=now + timedelta(days=2))
-    assert any("Deadline" in p and "passed" in p for p in problems)
+    assert "FPL has not opened Gameweek 15 yet" in problems
     assert any("older than" in p for p in problems)
 
 
@@ -110,3 +110,60 @@ def test_build_refuses_when_no_next_gameweek(make_client, routes):
         e["is_next"] = False
     with pytest.raises(StaleSnapshotError, match="no next Gameweek"):
         make(make_client)
+
+
+# ---- past a Deadline (#118) -------------------------------------------------------------------
+
+
+def gw15_fixtures() -> list[dict]:
+    return [
+        {"id": 140 + i, "event": 15, "team_h": h, "team_a": a, "finished": False}
+        for i, (h, a) in enumerate([(14, 6), (8, 2), (11, 3)])
+    ]
+
+
+def phase_client(routes, transport, clock, phase, at):
+    from fpl_agent.fpl_client import FplClient
+    from gw_phases import set_phase
+
+    set_phase(routes["/api/bootstrap-static/"]["events"], phase)
+    routes["/api/fixtures/"] = routes["/api/fixtures/"] + gw15_fixtures()
+    return FplClient(
+        transport=transport, monotonic=clock.monotonic, sleep=clock.sleep, wall_clock=lambda: at
+    )
+
+
+def test_live_snapshot_says_fpl_has_not_opened_the_next_gameweek_while_it_lags(
+    routes, transport, clock
+):
+    from fpl_agent.snapshot import GameweekNotOpenError
+    from fpl_agent.workflow.graph import live_snapshot
+    from gw_phases import JUST_AFTER_DEADLINE
+
+    client = phase_client(routes, transport, clock, "lagging", JUST_AFTER_DEADLINE)
+    with pytest.raises(GameweekNotOpenError) as caught:
+        live_snapshot(client, now=lambda: JUST_AFTER_DEADLINE)()
+    assert caught.value.gameweek == 15
+    assert caught.value.reasons == ["FPL has not opened Gameweek 15 yet"]
+    assert "Deadline" not in str(caught.value)
+
+
+@pytest.mark.parametrize("phase,at", [("live", "DURING_LIVE"), ("finished", "AFTER_FINISH")])
+def test_live_snapshot_targets_the_next_gameweek_once_fpl_rolls_over(
+    routes, transport, clock, phase, at
+):
+    import gw_phases
+    from fpl_agent.workflow.graph import live_snapshot
+
+    when = getattr(gw_phases, at)
+    client = phase_client(routes, transport, clock, phase, when)
+    snap = live_snapshot(client, now=lambda: when)()
+    assert snap.gameweek == 15
+
+
+def test_a_stored_snapshot_past_its_deadline_reports_the_gameweek_fpl_must_open(make_client):
+    from gw_phases import JUST_AFTER_DEADLINE
+
+    snap = make(make_client)
+    problems = validate(snap, now=JUST_AFTER_DEADLINE, max_age=timedelta(days=1))
+    assert problems == ["FPL has not opened Gameweek 15 yet"]

@@ -13,11 +13,13 @@ interface Props {
   showExplanation?: boolean;
   runButtonVariant?: "primary" | "secondary";
   planGameweek?: number | null;
+  // Start a Run as soon as the panel opens unless one is already running (an expired Snapshot).
+  autoStart?: boolean;
 }
 
 // Start a Run on demand and show where the latest one stands: its explanation, the solver rules
 // the Preferences became, any notices, or the failure with the manual fallback.
-export function RunPanel({ pollMs, playerLabel, positions, onComplete, onRunStart, showExplanation = true, runButtonVariant = "primary", planGameweek }: Props) {
+export function RunPanel({ pollMs, playerLabel, positions, onComplete, onRunStart, showExplanation = true, runButtonVariant = "primary", planGameweek, autoStart = false }: Props) {
   const [run, setRun] = useState<Run | null>(null);
   const [error, setError] = useState<string | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -35,19 +37,24 @@ export function RunPanel({ pollMs, playerLabel, positions, onComplete, onRunStar
     [pollMs],
   );
 
+  const autoStarted = useRef(false);
   useEffect(() => {
     api<Run>("/runs/latest")
       .then((r) => {
         if (r.status === "running") activeRunId.current = r.run_id;
         setRun(r);
         if (r.status === "running") follow(r.run_id);
+        else if (autoStart) void startOnce();
       })
       .catch((e) => {
-        if (!(e instanceof ApiError && e.status === 404)) setError((e as Error).message);
+        if (e instanceof ApiError && e.status === 404) {
+          if (autoStart) void startOnce();
+        } else setError((e as Error).message);
       });
     return () => {
       if (timer.current) clearTimeout(timer.current);
     };
+    // autoStart is read once when the panel opens; startOnce guards against a second start.
   }, [follow]);
   useEffect(() => {
     if (run?.status === "done" && run.run_id === activeRunId.current) {
@@ -56,7 +63,13 @@ export function RunPanel({ pollMs, playerLabel, positions, onComplete, onRunStar
     }
   }, [run?.run_id, run?.status, onComplete]);
 
-  const start = async () => {
+  const startOnce = async () => {
+    if (autoStarted.current) return;
+    autoStarted.current = true;
+    await start();
+  };
+
+  async function start() {
     setError(null);
     try {
       const { run_id } = await api<{ run_id: string }>("/runs", { method: "POST" });
@@ -67,7 +80,7 @@ export function RunPanel({ pollMs, playerLabel, positions, onComplete, onRunStar
     } catch (e) {
       setError((e as Error).message);
     }
-  };
+  }
 
   const running = run?.status === "running";
   return (

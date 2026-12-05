@@ -3,8 +3,6 @@
 import json
 from dataclasses import replace
 
-import pytest
-
 from fpl_agent.chips import (
     ChipRules,
     UsedChip,
@@ -82,6 +80,19 @@ def test_a_window_that_ended_unused_is_expired():
 def test_a_chip_with_several_uses_in_a_window_stays_held_until_all_are_used():
     slots = build_slots([_c(chip("bboost", 1, 19, number=2))], [UsedChip("bboost", 3)], GW)
     assert slots[0].status == "available" and slots[0].remaining == 1
+
+
+def test_using_a_chip_in_the_first_window_leaves_the_second_window_available():
+    slots = build_slots(
+        [_c(chip("wildcard", 1, 19)), _c(chip("wildcard", 20, 38))],
+        [UsedChip("wildcard", 5)],
+        GW,
+    )
+
+    assert [(slot.status, slot.remaining, slot.used_event) for slot in slots] == [
+        ("used", 0, 5),
+        ("upcoming", 1, None),
+    ]
 
 
 def _c(d):
@@ -264,10 +275,17 @@ def test_used_chips_are_read_from_the_team_file(tmp_path):
     path.write_text(json.dumps({"chips_used": [{"name": "wildcard", "event": 5}]}))
     assert load_used_chips(path) == [UsedChip("wildcard", 5)]
     path.write_text(json.dumps({}))
-    assert load_used_chips(path) == []
+    assert load_used_chips(path) is None
     path.write_text(json.dumps({"chips_used": [{"name": "wildcard"}]}))
-    with pytest.raises(ValueError, match="chips_used"):
-        load_used_chips(path)
+    assert load_used_chips(path) is None
+
+
+def test_missing_chip_history_disables_chip_recommendations():
+    report = advise(snap_with(chips=[chip("bboost", 1, 38)]), team(), None)
+
+    assert report.slots == ()
+    assert report.recommended is None
+    assert report.warnings == ("Chip history unavailable: sign in to check",)
 
 
 def test_auto_apply_can_never_play_a_chip():

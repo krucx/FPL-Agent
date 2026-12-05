@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from fpl_agent.fpl_client import FplClient, FplResponse
-from fpl_agent.rules import SeasonRules
+from fpl_agent.rules import SeasonRules, gameweek_window
 
 PATHS = ("/bootstrap-static/", "/fixtures/")
 DEFAULT_MAX_AGE = timedelta(hours=1)
@@ -22,6 +22,28 @@ class StaleSnapshotError(Exception):
     def __init__(self, reasons: list[str]) -> None:
         self.reasons = reasons
         super().__init__("; ".join(reasons))
+
+
+class GameweekNotOpenError(StaleSnapshotError):
+    """FPL still lists the Gameweek in play as next after its Deadline: it has not opened the
+    following one yet. Not a failure; FPL catches up within minutes, so callers retry."""
+
+    def __init__(self, gameweek: int | None) -> None:
+        self.gameweek = gameweek
+        super().__init__([not_open_message(gameweek)])
+
+
+def not_open_message(gameweek: int | None) -> str:
+    if gameweek is None:
+        return "FPL has not opened the next Gameweek yet"
+    return f"FPL has not opened Gameweek {gameweek} yet"
+
+
+def check_open(snap: Snapshot, *, now: datetime) -> None:
+    """Raise GameweekNotOpenError when FPL has not rolled over past a passed Deadline."""
+    window = gameweek_window(snap.bootstrap, now=now)
+    if window.opening:
+        raise GameweekNotOpenError(window.target)
 
 
 @dataclass(frozen=True)
@@ -73,8 +95,9 @@ def validate(snap: Snapshot, *, now: datetime, max_age: timedelta = DEFAULT_MAX_
             f"Gameweek mismatch: snapshot says {snap.gameweek}, "
             f"FPL data says next is {rules.next_gameweek}"
         )
-    if rules.next_deadline <= now:
-        problems.append(f"Deadline for Gameweek {rules.next_gameweek} has passed")
+    window = gameweek_window(boot, now=now)
+    if window.opening:
+        problems.append(not_open_message(window.target))
     if not any(f.get("event") == rules.next_gameweek for f in snap.fixtures):
         problems.append(f"fixtures contain no matches for Gameweek {rules.next_gameweek}")
     stamps = [r.fetched_at for r in snap.responses.values()]

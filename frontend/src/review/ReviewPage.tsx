@@ -15,6 +15,18 @@ import { ImageWarmupStatus } from "../ui/ImageWarmupStatus";
 import { CollapsibleSection } from "../ui/CollapsibleSection";
 import "./review.css";
 
+// How long to wait before asking again while FPL has not opened the next Gameweek.
+export const PAST_DEADLINE_RETRY_MS = 30_000;
+
+// Past a Deadline the review answers with one of these instead of a failure.
+type PastDeadline = { code: "snapshot_expired" | "gameweek_not_open"; gameweek: number | null; gameweek_in_play?: number | null; message: string };
+
+function pastDeadline(e: unknown): PastDeadline | null {
+  if (!(e instanceof ApiError)) return null;
+  const detail = e.detail as Partial<PastDeadline> | null;
+  return detail && (detail.code === "snapshot_expired" || detail.code === "gameweek_not_open") ? (detail as PastDeadline) : null;
+}
+
 let cachedReview: Review | null = null;
 let cachedPlayers: SearchPlayer[] = [];
 let cachedPlayersSnapshotTime: string | null = null;
@@ -27,6 +39,7 @@ export function ReviewPage() {
   const [playersSnapshotTime, setPlayersSnapshotTime] = useState<string | null>(cachedPlayersSnapshotTime);
   const [plan, setPlan] = useState<Plan | null>(cachedReview?.plan ?? null);
   const [error, setError] = useState<string | null>(null);
+  const [waiting, setWaiting] = useState<PastDeadline | null>(null);
   const [staleReasons, setStaleReasons] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [undoAvailable, setUndoAvailable] = useState(false);
@@ -42,11 +55,20 @@ export function ReviewPage() {
       setError(null);
       api<{ stale: boolean; reasons: string[] }>("/review/revalidate", { method: "POST" })
         .then((result) => setStaleReasons(result.stale ? result.reasons : []))
-        .catch(() => undefined);
+        .catch((e: Error) => {
+          // The open Plan's Gameweek is locked now: drop it and refresh for the next one.
+          const past = pastDeadline(e);
+          if (!past) return;
+          cachedReview = null;
+          setReview(null);
+          setPlan(null);
+          setWaiting(past);
+        });
     } else {
       setError(null);
       api<Review>("/review")
         .then((r) => {
+          setWaiting(null);
           cachedReview = r;
           setReview(r);
           setPlan(r.plan);
@@ -54,7 +76,11 @@ export function ReviewPage() {
             .then((result) => setStaleReasons(result.stale ? result.reasons : []))
             .catch(() => undefined);
         })
-        .catch((e: Error) => setError(e.message));
+        .catch((e: Error) => {
+          const past = pastDeadline(e);
+          if (past) setWaiting(past);
+          else setError(e.message);
+        });
     }
     api<PlayersIndex>("/players").then((index) => { cachedPlayers = index.players; cachedPlayersSnapshotTime = index.snapshot_time; setPlayers(index.players); setPlayersSnapshotTime(index.snapshot_time); }).catch(() => setPlayers(cachedPlayers));
     api<Options>("/preferences/options").then((value) => { cachedOptions = value; setOptions(value); }).catch(() => undefined);
@@ -70,6 +96,11 @@ export function ReviewPage() {
       });
   }, []);
   useEffect(load, [load]);
+  useEffect(() => {
+    if (waiting?.code !== "gameweek_not_open") return;
+    const timer = window.setTimeout(load, PAST_DEADLINE_RETRY_MS);
+    return () => window.clearTimeout(timer);
+  }, [waiting, load]);
   useEffect(() => {
     if (!undoAvailable) return;
     const timer = window.setTimeout(() => setUndoAvailable(false), 5000);
@@ -92,6 +123,17 @@ export function ReviewPage() {
     }
   }
 
+  if (waiting && !review) {
+    return (
+      <div className="review">
+        <header className="gw-header"><div><p className="eyebrow">NEXT GAMEWEEK</p><h1>{waiting.gameweek ? `Gameweek ${waiting.gameweek}` : "Next Gameweek"}</h1>
+          <p className="gw-lock-note" role="status">{waiting.message}</p></div></header>
+        {waiting.code === "snapshot_expired" && (
+          <RunPanel pollMs={2000} playerLabel={(id) => players.find((p) => p.id === id)?.web_name ?? `player ${id}`} positions={options.positions} onRunStart={() => { cachedReview = null; }} onComplete={load} showExplanation={false} runButtonVariant="secondary" autoStart />
+        )}
+      </div>
+    );
+  }
   if (error && !review) {
     return (
       <p role="alert">
@@ -120,8 +162,12 @@ export function ReviewPage() {
               : latestRun?.status === "failed"
                 ? "Provisional Plan · latest Run failed"
                 : "Provisional Plan · complete a Run first";
-  const approvalDisabled = !runProducedPlan;
-  const approvalReason = latestRunState === "checking"
+  const fplBlocksApproval = review.approval?.allowed === false;
+  const approvalDisabled = !runProducedPlan || fplBlocksApproval;
+  const lockedGameweek = review.gameweek_in_play != null && review.gameweek_in_play !== review.gameweek ? review.gameweek_in_play : null;
+  const approvalReason = fplBlocksApproval
+    ? review.approval?.reason ?? "FPL does not accept changes for this Gameweek yet."
+    : latestRunState === "checking"
     ? "Checking whether a Run produced this Plan."
     : latestRunState === "unavailable"
       ? "Run status is unavailable. Refresh before approving this Plan."
@@ -145,8 +191,12 @@ export function ReviewPage() {
   }
   return (
     <div className="review">
-      <header className="gw-header"><div><p className="eyebrow">THIS GAMEWEEK</p><h1>Gameweek {review.gameweek}</h1>
-        {review.deadline && <p className="muted">Deadline {new Date(review.deadline).toLocaleString()}</p>}</div>
+      <header className="gw-header"><div><p className="eyebrow">{lockedGameweek ? "NEXT GAMEWEEK" : "THIS GAMEWEEK"}</p><h1>Gameweek {review.gameweek}</h1>
+        {review.deadline && <p className="muted">Deadline {new Date(review.deadline).toLocaleString()}</p>}
+        {lockedGameweek && <>
+          <p className="gw-lock-note">Gameweek {lockedGameweek} is in play and locked. This Plan is for Gameweek {review.gameweek}.</p>
+          <p className="muted">Projections use the statistics FPL has published so far; Gameweek {lockedGameweek} is not finished, so its results are not final.</p>
+        </>}</div>
         <span className="run-status">{runStatus}</span></header>
       <nav className="gw-steps" aria-label="Gameweek steps">
         <a href="/swipe">1 <span>Shortlist</span></a>

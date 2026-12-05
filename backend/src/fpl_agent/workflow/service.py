@@ -24,6 +24,7 @@ from fpl_agent.applier import (
     configured_team_id_override,
     default_token_store,
 )
+from fpl_agent.chips import UsedChip
 from fpl_agent.llm.backends import Backend, ClaudeCodeBackend, CodexBackend
 from fpl_agent.llm.config import config_from_dict
 from fpl_agent.llm.router import Router
@@ -111,6 +112,7 @@ class WorkflowService:
         *,
         fetch_snapshot: SnapshotSource | None = None,
         fetch_team: TeamSource | None = None,
+        fetch_used_chips: Callable[[], list[UsedChip] | None] | None = None,
         router_factory: Callable[[], Router] | None = None,
         tracer: Tracer | None = None,
         background: bool = True,
@@ -128,8 +130,9 @@ class WorkflowService:
         self.workflow = RecommendationWorkflow(
             store=self.store,
             snapshots=self.snapshots,
-            fetch_snapshot=fetch_snapshot or live_snapshot(tracer=self._tracer),
+            fetch_snapshot=fetch_snapshot or live_snapshot(tracer=self._tracer, now=now),
             fetch_team=fetch_team or signed_team_source(self.data_dir / "team.json"),
+            fetch_used_chips=fetch_used_chips,
             router_factory=self.router_factory,
             tracer=self._tracer,
             review_swipes=review_swipes,

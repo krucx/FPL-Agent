@@ -13,6 +13,10 @@ _Avoid_: Round, matchday, event
 **Deadline**:
 The moment FPL locks the owner's team for a Gameweek. Taken from FPL's data, never assumed.
 
+**Gameweek in play**:
+The Gameweek whose Deadline has passed and whose final data FPL has not confirmed yet. The owner's team is locked for it, its results do not exist yet, and the Plan is for the Gameweek after it.
+_Avoid_: Live round, current week
+
 **Horizon**:
 The number of upcoming Gameweeks the agent looks at when judging a change. Default 5.
 _Avoid_: Lookahead, window

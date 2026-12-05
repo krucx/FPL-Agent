@@ -1,6 +1,8 @@
 """The review flow through the HTTP API: open, check, edit, approve. No FPL write anywhere."""
 
 import json
+import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from pathlib import Path
 
@@ -766,3 +768,26 @@ def test_a_new_run_replaces_the_persisted_review_plan(tmp_path):
 
     assert refreshed["horizon"] == 2
     assert refreshed["id"] != first["id"]
+
+
+def test_concurrent_review_state_saves_do_not_race_on_a_shared_temp_file(tmp_path, monkeypatch):
+    write_data(tmp_path)
+    client = TestClient(create_app(tmp_path), base_url="http://localhost")
+    open_review(client)
+    service = client.app.state.review
+
+    original_write_text = Path.write_text
+
+    def overlapping_write(path, *args, **kwargs):
+        result = original_write_text(path, *args, **kwargs)
+        if path == tmp_path / "review-state.tmp":
+            time.sleep(0.02)
+        return result
+
+    monkeypatch.setattr(Path, "write_text", overlapping_write)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        futures = [pool.submit(service._save_state) for _ in range(8)]
+        for future in futures:
+            future.result()
+
+    assert json.loads((tmp_path / "review-state.json").read_text())["review"]

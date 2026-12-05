@@ -8,6 +8,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import tempfile
+import threading
 from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
@@ -124,6 +127,7 @@ class ReviewService:
         self._latest_run_id = latest_run_id
         self._records: dict[str, _Record] = {}
         self._approved: set[tuple[str, str | None]] = set()
+        self._state_lock = threading.RLock()
         self._state_path = self._dir / "review-state.json"
         self._cached_review: dict[str, Any] | None = None
         self._state_run_id: str | None = None
@@ -132,6 +136,10 @@ class ReviewService:
     # ---- open -----------------------------------------------------------------------------
 
     def review(self) -> dict[str, Any]:
+        with self._state_lock:
+            return self._review()
+
+    def _review(self) -> dict[str, Any]:
         current_run_id = self._latest_run_id()
         if self._cached_review is not None and current_run_id != self._state_run_id:
             self.invalidate()
@@ -201,10 +209,11 @@ class ReviewService:
 
     def invalidate(self) -> None:
         """Discard the active review when a new Run supersedes its Plan."""
-        self._records.clear()
-        self._cached_review = None
-        self._state_run_id = self._latest_run_id()
-        self._state_path.unlink(missing_ok=True)
+        with self._state_lock:
+            self._records.clear()
+            self._cached_review = None
+            self._state_run_id = self._latest_run_id()
+            self._state_path.unlink(missing_ok=True)
 
     # ---- check, edit, approve -------------------------------------------------------------
 
@@ -283,6 +292,10 @@ class ReviewService:
 
     def _mark_schedule_plan_changed(self, gameweek: int) -> None:
         """Make an old approval stop satisfying the scheduler after a stale Plan is replaced."""
+        with self._state_lock:
+            self._write_schedule_plan_changed(gameweek)
+
+    def _write_schedule_plan_changed(self, gameweek: int) -> None:
         path = self._dir / "schedule.json"
         try:
             state = json.loads(path.read_text())
@@ -291,9 +304,22 @@ class ReviewService:
         gw = state.setdefault(str(gameweek), {})
         gw["plan_changed"] = True
         gw["recheck_completed_at"] = self._now().isoformat()
-        temporary = path.with_suffix(".tmp")
-        temporary.write_text(json.dumps(state, sort_keys=True))
-        temporary.replace(path)
+        temporary_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=path.parent,
+                prefix=f".{path.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as temporary:
+                temporary_path = Path(temporary.name)
+                json.dump(state, temporary, sort_keys=True)
+            os.replace(temporary_path, path)
+        finally:
+            if temporary_path is not None:
+                temporary_path.unlink(missing_ok=True)
 
     def _check_reasons(
         self, rec: _Record, latest: Snapshot, current_team: Team | None = None
@@ -381,6 +407,10 @@ class ReviewService:
 
     def manual_edit(self, plan_id: str, edit: dict[str, Any]) -> dict[str, Any]:
         """Apply one exact owner edit. This path never invokes the optimiser."""
+        with self._state_lock:
+            return self._manual_edit(plan_id, edit)
+
+    def _manual_edit(self, plan_id: str, edit: dict[str, Any]) -> dict[str, Any]:
         rec = self._record(plan_id)
         original = rec.original_plan or rec.plan
         plan = rec.plan
@@ -828,27 +858,40 @@ class ReviewService:
             self._cached_review = None
 
     def _save_state(self) -> None:
-        if not self._records:
-            return
-        plan_id = (
-            self._cached_review["plan"]["id"]
-            if self._cached_review
-            else next(reversed(self._records))
-        )
-        rec = self._records.get(plan_id) or next(reversed(self._records.values()))
-        self._dir.mkdir(parents=True, exist_ok=True)
-        tmp = self._state_path.with_suffix(".tmp")
-        self._state_run_id = self._latest_run_id()
-        tmp.write_text(
-            json.dumps(
-                {
-                    "record": _record_doc(rec),
-                    "review": self._cached_review,
-                    "run_id": self._state_run_id,
-                }
+        with self._state_lock:
+            if not self._records:
+                return
+            plan_id = (
+                self._cached_review["plan"]["id"]
+                if self._cached_review
+                else next(reversed(self._records))
             )
-        )
-        tmp.replace(self._state_path)
+            rec = self._records.get(plan_id) or next(reversed(self._records.values()))
+            self._dir.mkdir(parents=True, exist_ok=True)
+            self._state_run_id = self._latest_run_id()
+            temporary_path: Path | None = None
+            try:
+                with tempfile.NamedTemporaryFile(
+                    mode="w",
+                    encoding="utf-8",
+                    dir=self._dir,
+                    prefix=f".{self._state_path.name}.",
+                    suffix=".tmp",
+                    delete=False,
+                ) as temporary:
+                    temporary_path = Path(temporary.name)
+                    json.dump(
+                        {
+                            "record": _record_doc(rec),
+                            "review": self._cached_review,
+                            "run_id": self._state_run_id,
+                        },
+                        temporary,
+                    )
+                os.replace(temporary_path, self._state_path)
+            finally:
+                if temporary_path is not None:
+                    temporary_path.unlink(missing_ok=True)
 
     @staticmethod
     def _signature(snap: Snapshot, plan: Plan, team: Team) -> dict[int, tuple[str, int]]:

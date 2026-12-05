@@ -10,26 +10,27 @@ local app on port 8000 alone.
 ## First run
 
 1. Install Docker Desktop and `terminal-notifier` (`brew install terminal-notifier`).
-2. Create an external data directory and a private refresh-token file:
+2. Create an external data directory:
 
    ```sh
-   mkdir -p "$HOME/Library/Application Support/FPL-Agent/data" "$HOME/.config/fpl-agent"
-   touch "$HOME/.config/fpl-agent/refresh-token"
-   chmod 700 "$HOME/.config/fpl-agent" "$HOME/Library/Application Support/FPL-Agent"
-   chmod 600 "$HOME/.config/fpl-agent/refresh-token"
+   mkdir -p "$HOME/Library/Application Support/FPL-Agent/data"
+   chmod 700 "$HOME/Library/Application Support/FPL-Agent"
    ```
 
-3. Copy `.env.example` to `.env`, set `FPL_DATA_DIR` and `FPL_CREDENTIAL_FILE` to those absolute
-   paths, and set `FPL_UID` and `FPL_GID` to the output of `id -u` and `id -g`. Keep `.env` out of
+3. Copy `.env.example` to `.env`, set `FPL_DATA_DIR` and `FPL_CREDENTIAL_DIR` to absolute
+   paths (the credential directory is `~/.config/fpl-agent`, created by the login command), and set `FPL_UID` and `FPL_GID` to the output of `id -u` and `id -g`. Keep `.env` out of
    version control. Create Langfuse's local service credentials with `./infra/langfuse/init.sh`.
-4. Import the FPL refresh token into the external file from the FPL website DevTools clipboard:
+4. Import the FPL refresh token from the FPL website DevTools clipboard:
 
    ```sh
-   FPL_CREDENTIAL_FILE="$HOME/.config/fpl-agent/refresh-token" backend/.venv/bin/fpl-login
+   make fpl-login
    ```
 
-   The login command validates and rotates the token. It stores only the refresh token in the
-   external file; it does not write it to this checkout.
+   The login command validates and rotates the token. It creates `~/.config/fpl-agent` (0700)
+   and `refresh-token` (0600) if missing, stores only the refresh token there and deletes the
+   retired Keychain item. Compose bind-mounts the directory, not the single file, so the host
+   app and the container share the file, its `refresh-token.lock` and atomic replaces. Never
+   keep a second copy: FPL rotates the token on every use.
 5. Run `make up` once. The first startup uses the clearly marked example Langfuse keys so the
    whole stack can start; open `http://localhost:3000`, create a Langfuse project and API keys,
    then update `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` and `LANGFUSE_AUTH_B64` in `.env`.
@@ -77,7 +78,7 @@ local app on port 8000 alone.
 ## Local launchd mode
 
 The existing `infra/launchd/com.krucx.fpl-agent.plist` remains available for native local mode.
-It keeps Keychain credentials and direct `terminal-notifier` notifications. Install it by copying
+It uses the same credential file as Compose and direct `terminal-notifier` notifications. Install it by copying
 `infra/launchd/com.krucx.fpl-agent.plist` to `~/Library/LaunchAgents/`, updating its checkout and
 data paths, then running `launchctl bootstrap gui/$(id -u)
 ~/Library/LaunchAgents/com.krucx.fpl-agent.plist`. Remove it with

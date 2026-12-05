@@ -1,6 +1,6 @@
 # ADR 0006: Container runtime credentials and notifications
 
-- **Status:** accepted
+- **Status:** accepted; the credential decisions are superseded by ADR 0007
 - **Date:** 2026-12-05
 - **Context:** the full application runs in Docker Compose, whose containers cannot access the
   macOS Keychain or post native macOS notifications. FPL refresh tokens and notification content
@@ -9,8 +9,7 @@
 
 ## Decision
 
-- In native local mode, keep the existing Keychain token store and direct
-  `terminal-notifier` delivery.
+- In native local mode, keep direct `terminal-notifier` delivery.
 - In Compose, select `SecretFileTokenStore` through `FPL_CREDENTIAL_FILE`. The token file is
   created outside the repository, mounted into the backend, mode `0600`, and updated when FPL
   rotates the refresh token. It is a runtime bind mount, never a build argument or image layer.

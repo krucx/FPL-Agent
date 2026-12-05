@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from fpl_agent.applier import ApplyError, FplAccountReader, KeychainTokenStore
+from fpl_agent.applier import ApplyError, FplAccountReader, default_token_store
 from fpl_agent.fpl_client import FplClient
 from fpl_agent.llm.router import NodeConfig, ProviderChoice, Router, RouterConfig
 from fpl_agent.telemetry import setup_tracing
@@ -141,7 +141,7 @@ def resolve_team_id() -> int:
         if not override.isdigit() or int(override) < 1:
             raise ValueError("FPL_TEAM_ID must be a positive team id")
         return int(override)
-    return FplAccountReader(KeychainTokenStore()).my_team().entry_id
+    return FplAccountReader(default_token_store()).my_team().entry_id
 
 
 def normalize_model(model: str) -> str:

@@ -9,8 +9,7 @@ services:
       dockerfile: backend/Dockerfile
     restart: unless-stopped
     environment:
-      FPL_CREDENTIAL_FILE: /run/secrets/fpl_credentials
-      FPL_AGENT_TOKEN_LOCK: /data/token.lock
+      FPL_CREDENTIAL_FILE: /run/secrets/fpl/refresh-token
       FPL_REVIEW_URL: http://localhost:8080/
       FPL_OBSERVABILITY_ENABLED: "1"
       FPL_METRICS_ENABLED: "1"
@@ -30,8 +29,8 @@ services:
         source: ${FPL_DATA_DIR:?Set FPL_DATA_DIR to an external data directory}
         target: /data
       - type: bind
-        source: ${FPL_CREDENTIAL_FILE:?Set FPL_CREDENTIAL_FILE to an external secret file}
-        target: /run/secrets/fpl_credentials
+        source: ${FPL_CREDENTIAL_DIR:?Set FPL_CREDENTIAL_DIR to the credential directory}
+        target: /run/secrets/fpl
     ports:
       - "127.0.0.1:8002:8000"
     healthcheck:

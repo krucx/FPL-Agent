@@ -23,8 +23,8 @@ from fpl_agent.plan import OwnedPlayer, Team
 
 AUTHORITY = os.getenv("FPL_OIDC_AUTHORITY", "https://account.premierleague.com/as")
 CLIENT_ID = os.getenv("FPL_OIDC_CLIENT_ID", "bfcbaf69-aade-4c1b-8f00-c1cb8a193030")
-KEYCHAIN_SERVICE = "fpl-agent"
-KEYCHAIN_ACCOUNT = "fpl-oidc-refresh-token"
+LEGACY_KEYCHAIN_SERVICE = "fpl-agent"  # retired; only `make fpl-login` deletes it
+CREDENTIAL_ACCOUNT = "fpl-oidc-refresh-token"
 FPL_API = "https://fantasy.premierleague.com/api"
 LOGIN_HINT = "run `make fpl-login`"
 TOKEN_LOCK_PATH = Path(
@@ -66,7 +66,7 @@ class InvalidGrant(ApplyError):
 
 
 class MissingCredentials(ApplyError):
-    """There is no Keychain item, so a caller may use its documented local fallback."""
+    """There is no credential file, so a caller may use its documented local fallback."""
 
 
 class TokenStore(Protocol):
@@ -75,72 +75,25 @@ class TokenStore(Protocol):
     def set(self, token: str) -> None: ...
 
 
-class KeychainTokenStore:
-    """The macOS Keychain entry is the only persistent token source."""
-
-    cache_key = ("keychain", KEYCHAIN_SERVICE, KEYCHAIN_ACCOUNT)
-
-    def get(self) -> str:
-        try:
-            result = subprocess.run(
-                [
-                    "security",
-                    "find-generic-password",
-                    "-s",
-                    KEYCHAIN_SERVICE,
-                    "-a",
-                    KEYCHAIN_ACCOUNT,
-                    "-w",
-                ],
-                check=True,
-                capture_output=True,
-                text=True,
-            )
-        except (OSError, subprocess.CalledProcessError) as error:
-            raise MissingCredentials("FPL sign-in is missing; " + LOGIN_HINT) from error
-        token = result.stdout.strip()
-        if not token:
-            raise MissingCredentials("FPL sign-in is missing; " + LOGIN_HINT)
-        return token
-
-    def set(self, token: str) -> None:
-        try:
-            subprocess.run(
-                [
-                    "security",
-                    "add-generic-password",
-                    "-U",
-                    "-s",
-                    KEYCHAIN_SERVICE,
-                    "-a",
-                    KEYCHAIN_ACCOUNT,
-                    "-w",
-                    token,
-                ],
-                check=True,
-                capture_output=True,
-                text=True,
-            )
-        except (OSError, subprocess.CalledProcessError) as error:
-            raise ApplyError("FPL sign-in could not be saved to Keychain") from error
-
-
 class SecretFileTokenStore:
-    """Refresh-token store for containers; path is mounted from outside the repository."""
+    """The credential file is the only token store, for the native app and for containers.
+
+    It lives in a private directory (0700, file 0600) that containers bind-mount, so one atomic
+    replace and one lock file beside it serve every process.
+    """
 
     def __init__(self, path: Path | str) -> None:
         self.path = Path(path)
-        self.cache_key = ("secret-file", str(self.path.resolve()), KEYCHAIN_ACCOUNT)
-        # The lock lives with the mounted file so every container sharing it shares the lock.
+        self.cache_key = ("secret-file", str(self.path.resolve()), CREDENTIAL_ACCOUNT)
         self.lock_path = self.path.with_name(self.path.name + ".lock")
 
     def get(self) -> str:
         try:
             token = self.path.read_text(encoding="utf-8").strip()
         except OSError as error:
-            raise MissingCredentials("FPL sign-in secret file is unavailable") from error
+            raise MissingCredentials("FPL sign-in is missing; " + LOGIN_HINT) from error
         if not token:
-            raise MissingCredentials("FPL sign-in secret file is empty")
+            raise MissingCredentials("FPL sign-in is missing; " + LOGIN_HINT)
         return token
 
     def set(self, token: str) -> None:
@@ -154,16 +107,54 @@ class SecretFileTokenStore:
             os.chmod(temp_name, 0o600)
             os.replace(temp_name, self.path)
         except OSError as error:
-            raise ApplyError("FPL sign-in could not be updated in the secret file") from error
+            raise ApplyError("FPL sign-in could not be saved to the credential file") from error
         finally:
             if temp_name:
                 Path(temp_name).unlink(missing_ok=True)
 
 
+def credential_file_path() -> Path:
+    """The configured credential file, else ~/.config/fpl-agent/refresh-token."""
+    configured = os.getenv("FPL_CREDENTIAL_FILE")
+    if configured:
+        return Path(configured)
+    return Path.home() / ".config" / "fpl-agent" / "refresh-token"
+
+
 def default_token_store() -> TokenStore:
-    """Use a mounted token file in containers and Keychain for the native Mac runtime."""
-    path = os.getenv("FPL_CREDENTIAL_FILE")
-    return SecretFileTokenStore(path) if path else KeychainTokenStore()
+    return SecretFileTokenStore(credential_file_path())
+
+
+def login_token_store() -> TokenStore:
+    """Create the private credential directory and file when missing."""
+    path = credential_file_path()
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if not path.exists():
+            path.touch(mode=0o600)
+    except OSError as error:
+        raise ApplyError(f"credential file could not be created: {error}") from error
+    return SecretFileTokenStore(path)
+
+
+def remove_legacy_keychain_item() -> bool:
+    """Delete the retired Keychain copy once, so no stale refresh token is left behind."""
+    try:
+        result = subprocess.run(
+            [
+                "security",
+                "delete-generic-password",
+                "-s",
+                LEGACY_KEYCHAIN_SERVICE,
+                "-a",
+                CREDENTIAL_ACCOUNT,
+            ],
+            capture_output=True,
+            text=True,
+        )
+    except OSError:
+        return False
+    return result.returncode == 0
 
 
 def oidc_credentials_from_clipboard(value: str) -> tuple[str, str]:
@@ -310,7 +301,9 @@ class AuthSession:
                     )
                 _write_token_state(state_path, state_key, new_entry)
                 if save_error is not None:
-                    raise ApplyError("FPL sign-in could not be saved to Keychain") from save_error
+                    raise ApplyError(
+                        "FPL sign-in could not be saved to the credential file"
+                    ) from save_error
                 return access_token
         except InvalidGrant:
             raise
@@ -454,7 +447,7 @@ class SignedInTeam:
 
 
 class FplAccountReader:
-    """Reads `/api/me/` and the matching private my-team response with Keychain auth."""
+    """Reads `/api/me/` and the matching private my-team response with the stored sign-in."""
 
     def __init__(
         self,
@@ -785,7 +778,7 @@ def run_fpl_login(
     store: TokenStore | None = None,
     http: httpx.Client | None = None,
 ) -> int:
-    """Interactive clipboard bootstrap; no token or oidc.user file is created."""
+    """Interactive clipboard bootstrap; only the rotated refresh token is stored, in the file."""
     import sys
 
     print(
@@ -797,7 +790,11 @@ def run_fpl_login(
         lambda: subprocess.run(["pbpaste"], check=True, capture_output=True, text=True).stdout
     )
     prompt = read_input or input
-    token_store = store or default_token_store()
+    try:
+        token_store = store or login_token_store()
+    except ApplyError as error:
+        print(f"FPL login failed at credential file: {error}", file=sys.stderr)
+        return 1
     for attempt in range(3):
         prompt("Copy the value in DevTools, then press Enter here: ")
         try:
@@ -824,12 +821,14 @@ def run_fpl_login(
             print(f"FPL login failed at token exchange: {error}", file=sys.stderr)
             return 1
         except (OSError, subprocess.CalledProcessError, EOFError) as error:
-            print(f"FPL login failed at Keychain save: {error}", file=sys.stderr)
+            print(f"FPL login failed at token save: {error}", file=sys.stderr)
             return 1
         break
     else:
         return 1
     print("FPL login succeeded")
+    if store is None and remove_legacy_keychain_item():
+        print("Removed the old Keychain copy of the FPL sign-in; the credential file is now used.")
     return 0
 
 

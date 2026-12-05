@@ -229,10 +229,10 @@ def test_rotated_token_survives_a_failed_save_and_is_stored_on_the_next_call(tmp
     class FlakyStore(FileStore):
         def set(self, token):
             if failing[0]:
-                raise OSError("Keychain locked")
+                raise OSError("disk busy")
             super().set(token)
 
-    with pytest.raises(ApplyError, match="could not be saved"):
+    with pytest.raises(ApplyError, match="could not be saved to the credential file"):
         session(FlakyStore(token_file), issuer, tmp_path).access_token()
     assert token_file.read_text() == "t0"  # the stored token is now consumed
 
@@ -282,3 +282,112 @@ def test_secret_file_store_has_its_own_lock_next_to_the_mounted_file(tmp_path, m
     assert (secret.parent / "fpl-token.lock").exists()
     assert not (tmp_path / "elsewhere").exists()
     assert json.loads(secret.parent.joinpath("fpl-token.lock.state").read_text())
+
+
+def test_default_store_is_the_credential_file_in_a_private_directory(tmp_path, monkeypatch):
+    monkeypatch.delenv("FPL_CREDENTIAL_FILE", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    store = applier.default_token_store()
+    assert isinstance(store, SecretFileTokenStore)
+    assert store.path == tmp_path / ".config" / "fpl-agent" / "refresh-token"
+    assert store.lock_path == store.path.with_name("refresh-token.lock")
+
+
+def test_missing_or_empty_file_tells_the_owner_to_run_fpl_login(tmp_path):
+    store = SecretFileTokenStore(tmp_path / "nope" / "refresh-token")
+    with pytest.raises(applier.MissingCredentials, match="run `make fpl-login`"):
+        store.get()
+    (tmp_path / "empty").write_text("")
+    with pytest.raises(applier.MissingCredentials, match="run `make fpl-login`"):
+        SecretFileTokenStore(tmp_path / "empty").get()
+
+
+def test_login_creates_private_directory_and_file_and_writes_only_there(tmp_path, monkeypatch):
+    target = tmp_path / "cfg" / "fpl-agent" / "refresh-token"
+    monkeypatch.setenv("FPL_CREDENTIAL_FILE", str(target))
+    calls = []
+    monkeypatch.setattr(
+        applier.subprocess,
+        "run",
+        lambda cmd, **kw: (
+            calls.append(cmd)
+            or type("R", (), {"stdout": '{"refresh_token":"t0"}', "returncode": 44})()
+        ),
+    )
+    monkeypatch.setattr("builtins.input", lambda prompt: "")
+    issuer = FakeIssuer()
+    with httpx.Client(transport=httpx.MockTransport(issuer)) as http:
+        monkeypatch.setattr(applier, "AUTHORITY", ISSUER)
+        assert applier.run_fpl_login(http=http) == 0
+
+    assert target.read_text() == "t1"
+    assert target.stat().st_mode & 0o777 == 0o600
+    assert target.parent.stat().st_mode & 0o777 == 0o700
+    security = [c for c in calls if c[0] == "security"]
+    assert [c[1] for c in security] == ["delete-generic-password"]  # the one-time cleanup
+
+
+def test_login_says_when_it_removed_the_old_keychain_item(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("FPL_CREDENTIAL_FILE", str(tmp_path / "d" / "refresh-token"))
+
+    def run(cmd, **kw):
+        code = 0 if cmd[0] == "security" else 0
+        return type("R", (), {"stdout": '{"refresh_token":"t0"}', "returncode": code})()
+
+    monkeypatch.setattr(applier.subprocess, "run", run)
+    monkeypatch.setattr("builtins.input", lambda prompt: "")
+    with httpx.Client(transport=httpx.MockTransport(FakeIssuer())) as http:
+        assert applier.run_fpl_login(http=http) == 0
+    assert "Removed the old Keychain copy" in capsys.readouterr().out
+
+
+def test_refresh_never_invokes_the_security_cli(tmp_path, monkeypatch):
+    def forbidden(*args, **kwargs):
+        raise AssertionError(f"security CLI invoked: {args}")
+
+    monkeypatch.setattr(applier.subprocess, "run", forbidden)
+    monkeypatch.setattr(applier.subprocess, "Popen", forbidden)
+    path = tmp_path / "refresh-token"
+    path.write_text("t0")
+    store = SecretFileTokenStore(path)
+    http = httpx.Client(transport=httpx.MockTransport(FakeIssuer()))
+    assert AuthSession(store, authority=ISSUER, http=http).access_token() == "access-1"
+    assert path.read_text() == "t1"
+    assert not hasattr(applier, "KeychainTokenStore")
+
+
+def _file_store_process(path, log, start):
+    from pathlib import Path
+
+    issuer = FakeIssuer(valid=Path(path).read_text())
+
+    def respond(request):
+        if request.url.path.endswith("openid-configuration"):
+            return httpx.Response(200, json={"token_endpoint": f"{ISSUER}/token"})
+        with open(log, "a") as stream:
+            stream.write(parse_qs(request.content.decode())["refresh_token"][0] + "\n")
+        time.sleep(0.05)
+        return issuer(request)
+
+    start.wait()
+    http = httpx.Client(transport=httpx.MockTransport(respond))
+    AuthSession(SecretFileTokenStore(path), authority=ISSUER, http=http).access_token()
+
+
+def test_two_processes_on_the_credential_file_leave_one_valid_token(tmp_path):
+    path = tmp_path / "refresh-token"
+    path.write_text("t0")
+    log = tmp_path / "exchanges"
+    ctx = multiprocessing.get_context("spawn")
+    start = ctx.Barrier(2)
+    workers = [
+        ctx.Process(target=_file_store_process, args=(str(path), str(log), start)) for _ in range(2)
+    ]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join(15)
+        assert worker.exitcode == 0
+    assert log.read_text().splitlines() == ["t0"]
+    assert path.read_text() == "t1"
+    assert (tmp_path / "refresh-token.lock").exists()

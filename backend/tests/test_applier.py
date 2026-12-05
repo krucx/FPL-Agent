@@ -67,7 +67,8 @@ def test_fpl_login_waits_for_enter_retries_invalid_clipboard_and_succeeds(monkey
 
     monkeypatch.setattr("fpl_agent.applier.subprocess.run", fake_pbpaste)
     monkeypatch.setattr("builtins.input", lambda prompt: prompts.append(prompt) or "")
-    monkeypatch.setattr("fpl_agent.applier.KeychainTokenStore", lambda: store)
+    monkeypatch.setattr("fpl_agent.applier.login_token_store", lambda: store)
+    monkeypatch.setattr("fpl_agent.applier.remove_legacy_keychain_item", lambda: False)
     monkeypatch.setattr("fpl_agent.applier.import_clipboard_token", lambda **kw: kw["clipboard"]())
 
     assert run_fpl_login() == 0
@@ -85,7 +86,7 @@ def test_fpl_login_reports_safe_step_and_error_without_secrets(monkeypatch, caps
         lambda *a, **k: type("Result", (), {"stdout": '{"refresh_token":"secret"}'})(),
     )
     monkeypatch.setattr("builtins.input", lambda prompt: "")
-    monkeypatch.setattr("fpl_agent.applier.KeychainTokenStore", MemoryTokenStore)
+    monkeypatch.setattr("fpl_agent.applier.login_token_store", MemoryTokenStore)
 
     def fail_parse(**kwargs):
         raise ValueError("safe detail")
@@ -241,7 +242,7 @@ def test_transient_token_endpoint_failure_is_not_classified_as_expired(tmp_path)
 def test_rotated_token_save_failure_surfaces_without_returning_access(tmp_path):
     class FailedSaveStore(MemoryTokenStore):
         def set(self, token):
-            raise OSError("fake Keychain failure")
+            raise OSError("fake save failure")
 
     def respond(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("openid-configuration"):
@@ -255,7 +256,7 @@ def test_rotated_token_save_failure_surfaces_without_returning_access(tmp_path):
             http=http,
             lock_path=tmp_path / "token.lock",
         )
-        with pytest.raises(Exception, match="could not be saved to Keychain"):
+        with pytest.raises(Exception, match="could not be saved to the credential file"):
             session.access_token()
 
 

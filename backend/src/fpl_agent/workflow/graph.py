@@ -38,6 +38,7 @@ from fpl_agent.plan.optimiser import make_plan
 from fpl_agent.plan.projections import project
 from fpl_agent.progress import RUN_STAGE_BY_NODE, completed_percent, run_progress
 from fpl_agent.rules import gameweek_window
+from fpl_agent.shadow import ShadowLog, make_run_records
 from fpl_agent.shortlist import Reaction, apply_reactions, build_shortlist, reason_cards
 from fpl_agent.snapshot import (
     GameweekNotOpenError,
@@ -687,6 +688,26 @@ class RecommendationWorkflow:
                 router,
                 prompt_version=self._prompt_version_for("shortlist-reasons"),
             )
+        try:
+            team = _team_from(s["team"])
+            projections = _proj_from(s["projections"])
+            ShadowLog(self.store.path.parent).append(
+                make_run_records(
+                    run_id=s["run_id"],
+                    gameweek=snap.gameweek,
+                    started_at=s["started_at"],
+                    horizon=to_plan_rules(s["rules"]).horizon,
+                    team_ids={player.player_id for player in team.players},
+                    candidate_ids={int(str(card["player_id"])) for card in cards},
+                    elements=snap.bootstrap["elements"],
+                    projections={
+                        player_id: projection.by_gameweek
+                        for player_id, projection in projections.items()
+                    },
+                )
+            )
+        except OSError as error:
+            notice = f"shadow signal log could not be written ({type(error).__name__})"
         return {
             "shortlist": cards,
             "waiting_for_swipes": True,

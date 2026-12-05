@@ -1,0 +1,131 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from fpl_agent.shadow import ShadowLog, build_report, make_run_records
+
+
+def test_run_log_captures_squad_and_candidates_over_horizon_without_odds(tmp_path: Path) -> None:
+    records = make_run_records(
+        run_id="run-1",
+        gameweek=14,
+        started_at="2026-12-06T10:00:00+00:00",
+        horizon=2,
+        team_ids={1},
+        candidate_ids={2},
+        elements=[
+            {"id": 1, "ep_next": "3.1", "penalties_order": 1},
+            {"id": 2, "ep_next": "4.2", "corners_and_indirect_freekicks_order": 2},
+        ],
+        projections={1: {14: 3.0, 15: 2.0}, 2: {14: 4.5, 15: 3.5}},
+    )
+
+    assert [record["player_id"] for record in records] == [1, 2]
+    assert records[0]["projection_by_gameweek"] == {"14": 3.0, "15": 2.0}
+    assert records[0]["signals"]["ep_next"] == 3.1
+    assert records[0]["signals"]["penalties_order"] == 1
+    assert records[1]["signals"]["corners_and_indirect_freekicks_order"] == 2
+    assert "odds" not in records[0]
+
+
+def test_log_is_bounded_and_replacing_a_run_does_not_duplicate_it(tmp_path: Path) -> None:
+    log = ShadowLog(tmp_path, max_records=2)
+    first = {"run_id": "old", "gameweek": 1, "player_id": 1}
+    newer = {"run_id": "new", "gameweek": 2, "player_id": 2}
+    log.append([first])
+    log.append([newer])
+    log.append([{**first, "gameweek": 3}])
+
+    saved = [json.loads(line) for line in log.path.read_text().splitlines()]
+    assert saved == [newer, {**first, "gameweek": 3}]
+    log.append([{**first, "gameweek": 4}])
+    assert len(log.read()) == 2
+
+
+def test_report_compares_ep_next_and_projection_and_summarizes_set_piece_residuals() -> None:
+    records = [
+        {
+            "run_id": "r1",
+            "gameweek": 14,
+            "player_id": 1,
+            "projection": 4.0,
+            "signals": {
+                "ep_next": 6.0,
+                "penalties_order": 1,
+                "corners_and_indirect_freekicks_order": None,
+            },
+        },
+        {
+            "run_id": "r2",
+            "gameweek": 14,
+            "player_id": 2,
+            "projection": 5.0,
+            "signals": {
+                "ep_next": 3.0,
+                "penalties_order": None,
+                "corners_and_indirect_freekicks_order": 1,
+            },
+        },
+    ]
+
+    report = build_report(records, gameweek=14, actual_points={1: 8, 2: 2})
+
+    assert report["points_forecasts"]["ep_next"] == {
+        "players": 2,
+        "mae": 1.5,
+        "bias": 0.5,
+    }
+    assert report["points_forecasts"]["projection"] == {
+        "players": 2,
+        "mae": 3.5,
+        "bias": 0.5,
+    }
+    penalty = report["set_pieces"]["penalties_order"]
+    assert penalty["coverage"] == {"players": 1, "eligible": 2, "rate": 0.5}
+    assert penalty["on_duty"]["mean_residual"] == 4.0
+    assert penalty["off_duty"]["mean_residual"] == -3.0
+
+
+def test_shadow_report_command_joins_fpl_points_and_writes_report(tmp_path: Path) -> None:
+    from argparse import Namespace
+
+    from fpl_agent.shadow_cli import run
+
+    class Client:
+        def get(self, path: str):
+            if path == "/bootstrap-static/":
+                return type("Response", (), {"body": {"events": [{"id": 14, "finished": True}]}})()
+            assert path == "/event/14/live/"
+            return type(
+                "Response",
+                (),
+                {"body": {"elements": [{"id": 7, "stats": {"total_points": 5}}]}},
+            )()
+
+    ShadowLog(tmp_path).append(
+        [
+            {
+                "run_id": "r",
+                "gameweek": 14,
+                "player_id": 7,
+                "projection": 4.0,
+                "signals": {"ep_next": 3.0},
+            }
+        ]
+    )
+    output = tmp_path / "report.md"
+
+    status = run(Namespace(gameweek=14, output=output, data_dir=tmp_path), client=Client())
+
+    assert status == 0
+    report = output.read_text()
+    assert "| ep_next | 1 | 2.00 | 2.00 |" in report
+    assert "| projection | 1 | 1.00 | 1.00 |" in report
+    assert "Odds are omitted" in report
+
+
+def test_disabled_odds_source_has_no_external_behavior() -> None:
+    from fpl_agent.shadow import DisabledOddsSource
+
+    assert DisabledOddsSource().fetch({1, 2}) == {}

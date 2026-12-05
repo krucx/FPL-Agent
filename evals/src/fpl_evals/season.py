@@ -23,7 +23,12 @@ from fpl_agent.workflow.store import AgentStore
 
 from fpl_evals.deterministic import check_sources, score_plan
 from fpl_evals.runner import HistoryReplay
-from fpl_evals.workflow import _MemorySnapshots, _snapshot_from_history, _team_from_history
+from fpl_evals.workflow import (
+    AVAILABILITY_MODES,
+    _MemorySnapshots,
+    _snapshot_from_history,
+    _team_from_history,
+)
 
 # The report splits the season where round 3 saw the agent turn: GW2-8 early, GW9 on later.
 EARLY_LAST_GAMEWEEK = 8
@@ -41,6 +46,10 @@ class ReplayVariant:
     description: str
     availability: str = "estimated"
     patch: Callable[[], AbstractContextManager[Any]] = field(default=nullcontext)
+
+    def __post_init__(self) -> None:
+        if self.availability not in AVAILABILITY_MODES:
+            raise ValueError(f"unknown availability mode: {self.availability}")
 
 
 VARIANTS: dict[str, ReplayVariant] = {
@@ -89,7 +98,7 @@ def replay_season(
                 rows[v.name].append(replay_gameweek(history, preferences, v))
             except Exception as error:  # noqa: BLE001 - recorded as the Gameweek's skip reason
                 skipped[v.name].append(_skip(gameweek, error))
-    return {v.name: summarise(v.name, rows[v.name], skipped[v.name]) for v in selected}
+    return {v.name: summarise(v, rows[v.name], skipped[v.name]) for v in selected}
 
 
 def replay_gameweek(
@@ -148,17 +157,15 @@ def replay_gameweek(
 
 
 def summarise(
-    variant_name: str, rows: list[dict[str, Any]], skipped: list[dict[str, Any]]
+    variant: ReplayVariant, rows: list[dict[str, Any]], skipped: list[dict[str, Any]]
 ) -> dict[str, Any]:
     """One variant's season result; every count is computed from the Gameweek rows."""
     hit_effects = [int(row["effects"].get("hits", 0)) for row in rows]
     return {
-        "variant": variant_name,
-        "description": VARIANTS[variant_name].description if variant_name in VARIANTS else None,
+        "variant": variant.name,
+        "description": variant.description,
         "replay": {
-            "availability": (
-                VARIANTS[variant_name].availability if variant_name in VARIANTS else None
-            ),
+            "availability": variant.availability,
             "candidate_pool": (
                 "every player with an earlier match; the optimiser keeps its top "
                 f"{CANDIDATES_PER_POSITION} per position, as in a live Run"

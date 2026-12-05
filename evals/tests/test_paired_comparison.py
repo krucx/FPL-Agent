@@ -2,7 +2,7 @@
 
 import pytest
 
-from fpl_evals.season import compare, summarise
+from fpl_evals.season import ReplayVariant, compare, summarise
 
 
 def _season(variant, points_by_gameweek, hits=None):
@@ -19,7 +19,7 @@ def _season(variant, points_by_gameweek, hits=None):
         }
         for gw, points in points_by_gameweek.items()
     ]
-    return summarise(variant, rows, skipped=[])
+    return summarise(ReplayVariant(variant, "test"), rows, skipped=[])
 
 
 def test_comparison_reports_per_gameweek_difference_mean_standard_error_and_split():
@@ -166,3 +166,8 @@ def test_compare_command_prints_the_paired_summary_and_saves_both_seasons(
     saved = json.loads(output.read_text())
     assert saved["comparison"]["overall"]["mean_difference"] == -0.5
     assert set(saved["seasons"]) == {"baseline", "blind"}
+
+
+def test_a_variant_with_an_unknown_availability_mode_is_rejected_when_declared():
+    with pytest.raises(ValueError, match="unknown availability mode"):
+        ReplayVariant("typo", "test", availability="estimate")

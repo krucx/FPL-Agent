@@ -1,6 +1,9 @@
 """Run the history replay and deterministic scorers without any LLM calls.
 
-Kept for the round-3 report's command. New runs use the eval CLI, which also compares variants:
+Kept so the round-3 report's command still runs. It now runs the current replay
+(``season --variant baseline``: point-in-time availability and the live candidate pool), so it
+does not reproduce ``deterministic-gw1-13.json``. Prefer the eval CLI, which also compares
+variants:
 
     cd evals && uv run fpl-eval --data-dir /path/to/copied/data season \
       --team-id 6309720 --output /path/to/result.json

@@ -115,7 +115,9 @@ What the replay sees is rebuilt as FPL showed it before the Deadline:
 - The candidate pool is every player with an earlier match. The optimiser then keeps its top 25
   per position, the same pool as a live Run.
 - Target-Gameweek points, minutes and the owner's picks are used only to score the Plan.
-- Known gaps: fixture difficulty ratings and rescheduled fixtures are today's values.
+- Known gaps: fixture difficulty ratings, club `strength` ratings and rescheduled fixtures are
+  today's values, and a price change after a player's last match is missed. A variant that reads
+  club strength (W4) must say so when reporting.
 
 GW1 has no prior squad in current-season history and is listed as skipped with that reason. A
 historical template baseline is not available. Hit weeks and hit points are counted from the

@@ -110,6 +110,8 @@ _FIXTURE_SCHEDULE = (
     "team_h_difficulty",
     "team_a_difficulty",
 )
+# "estimated" judges availability from earlier matches; "blind" is the round-3 replay assumption.
+AVAILABILITY_MODES = ("estimated", "blind")
 # Recent team matches used to estimate whether a player will play.
 AVAILABILITY_WINDOW = 3
 
@@ -122,7 +124,7 @@ def _snapshot_from_history(history: HistoryReplay, *, availability: str = "estim
     player's status and chance of playing from earlier appearances; ``"blind"`` keeps the round-3
     replay's assumption that everyone is fully available.
     """
-    if availability not in ("estimated", "blind"):
+    if availability not in AVAILABILITY_MODES:
         raise ValueError(f"unknown availability mode: {availability}")
     raw = history.raw
     gameweek = history.gameweek

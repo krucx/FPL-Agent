@@ -39,6 +39,6 @@ Gameweeks replayed: 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13. Skipped: GW1 (ValueE
 - Alpha vs owner plan: mean -7.17, standard error 4.47. Alpha vs keep team: mean -5.58, standard error 5.01.
 - Hit weeks: **5** (GW2, GW3, GW4, GW5, GW6), -20 points in total. Counted from the rows; the round-3 report's text said four.
 - Source errors: 0. LLM calls: 0.
-- Paired check, `blind` (everyone fully available, the round-3 assumption) minus `baseline`: mean difference +0.00, standard error 0.00, N=12. The availability estimate changes no Plan with today's projections: the players it marks doubtful are mostly ones who were not getting minutes, whom the projection already scores near zero. It matters once a variant uses minutes or availability more strongly (W4).
+- Paired check, `blind` (everyone fully available, the round-3 assumption) minus `baseline`: mean difference +0.00, standard error 0.00, N=12. The availability estimate changes projections but no decision (the same XI, captain and transfers every Gameweek): the players it marks doubtful are mostly ones who were not getting minutes, whom the projection already scores near zero. It matters once a variant uses minutes or availability more strongly (W4).
 
-Alpha is realised points, not a causal estimate. Fixture difficulty ratings and rescheduled fixtures are today's values, and FPL's injury news cannot be replayed.
+Alpha is realised points, not a causal estimate. Fixture difficulty ratings, club strength ratings and rescheduled fixtures are today's values, and FPL's injury news cannot be replayed.

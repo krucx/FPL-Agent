@@ -191,7 +191,7 @@ def test_cached_access_token_is_reused_until_safety_margin(tmp_path, monkeypatch
     import fpl_agent.applier as applier
 
     now = [100.0]
-    monkeypatch.setattr(applier.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(applier.time, "time", lambda: now[0])
     requests = []
 
     def respond(request: httpx.Request) -> httpx.Response:
@@ -295,7 +295,7 @@ def _process_exchange(store_path, lock_path, exchange_log, start):
         ).access_token()
 
 
-def test_two_processes_never_exchange_the_same_refresh_token(tmp_path):
+def test_two_processes_exchange_the_refresh_token_once_and_share_the_access_token(tmp_path):
     store = tmp_path / "refresh-token"
     store.write_text("original")
     log = tmp_path / "exchanges"
@@ -314,9 +314,8 @@ def test_two_processes_never_exchange_the_same_refresh_token(tmp_path):
         worker.join(10)
         assert worker.exitcode == 0
     used = log.read_text().splitlines()
-    assert len(used) == 2
-    assert len(set(used)) == 2
-    assert "rotated-original" in used
+    # The second process reuses the access token the first published instead of rotating again.
+    assert used == ["original"]
 
 
 def test_invalid_grant_tells_owner_to_rerun_login():

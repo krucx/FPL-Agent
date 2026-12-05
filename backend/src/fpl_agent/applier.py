@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fcntl
+import hashlib
 import json
 import os
 import subprocess
@@ -130,6 +131,8 @@ class SecretFileTokenStore:
     def __init__(self, path: Path | str) -> None:
         self.path = Path(path)
         self.cache_key = ("secret-file", str(self.path.resolve()), KEYCHAIN_ACCOUNT)
+        # The lock lives with the mounted file so every container sharing it shares the lock.
+        self.lock_path = self.path.with_name(self.path.name + ".lock")
 
     def get(self) -> str:
         try:
@@ -194,11 +197,20 @@ def oidc_credentials_from_clipboard(value: str) -> tuple[str, str]:
 
 @dataclass(frozen=True)
 class AuthSession:
+    """Exchanges the stored refresh token for an access token, safely across processes.
+
+    FPL rotates refresh tokens: each one works once and replaying a used one is rejected (and
+    may revoke the whole session). So every refresh runs under one cross-process file lock that
+    sits next to the token store, re-reads the store inside the lock, and publishes the new
+    access token and expiry to a private state file beside the lock, so other processes reuse it
+    instead of rotating again.
+    """
+
     store: TokenStore
     authority: str = AUTHORITY
     client_id: str = CLIENT_ID
     http: httpx.Client | None = None
-    lock_path: Path = TOKEN_LOCK_PATH
+    lock_path: Path | None = None
 
     def access_token(
         self, initial_token: str | None = None, *, require_rotation: bool = False
@@ -214,61 +226,91 @@ class AuthSession:
                 initial_token is None
                 and not require_rotation
                 and cached
-                and cached[2] > time.monotonic()
+                and cached[2] > time.time()
             ):
                 return cached[1]
             # The process lock is held while checking the cache and refreshing. Other threads
             # wait here and can reuse the cache entry written by the refresh owner.
             return self._refresh_locked(cache_key, initial_token, require_rotation)
 
+    def _lock_path(self) -> Path:
+        return Path(self.lock_path or getattr(self.store, "lock_path", None) or TOKEN_LOCK_PATH)
+
+    def _state_key(self) -> str:
+        scope = getattr(self.store, "cache_key", "default")
+        return hashlib.sha256(repr((self.authority, self.client_id, scope)).encode()).hexdigest()
+
     def _refresh_locked(
         self, cache_key: tuple[str, str, object], initial_token: str | None, require_rotation: bool
     ) -> str:
         client = self.http or httpx.Client(timeout=20)
+        lock_path = self._lock_path()
+        state_path = lock_path.with_name(lock_path.name + ".state")
+        state_key = self._state_key()
         try:
-            with _token_file_lock(self.lock_path):
-                # Another process may have rotated the token while this process waited.
-                refresh_token = initial_token if initial_token is not None else self.store.get()
-                discovery = self._request_with_retry(
-                    lambda: client.get(
-                        f"{self.authority.rstrip('/')}/.well-known/openid-configuration"
-                    )
-                )
-                discovery.raise_for_status()
-                token_endpoint = discovery.json()["token_endpoint"]
-                response = self._request_with_retry(
-                    lambda: client.post(
-                        token_endpoint,
-                        data={
-                            "grant_type": "refresh_token",
-                            "client_id": self.client_id,
-                            "refresh_token": refresh_token,
-                        },
-                    )
-                )
-                if response.status_code == 400 and response.json().get("error") == "invalid_grant":
-                    raise InvalidGrant("FPL sign-in expired; " + LOGIN_HINT)
-                response.raise_for_status()
-                tokens = response.json()
+            with _token_file_lock(lock_path):
+                # Another process may have refreshed while this one waited for the lock.
+                entry = _read_token_state(state_path).get(state_key, {})
+                pending = entry.get("pending_refresh_token")
+                if initial_token is None and isinstance(pending, str) and pending:
+                    # A rotated token the store could not save earlier; the stored one is spent.
+                    if self._save_rotated(pending) is None:
+                        entry = {k: v for k, v in entry.items() if k != "pending_refresh_token"}
+                        _write_token_state(state_path, state_key, entry)
+                        pending = None
+                if initial_token is None and not require_rotation:
+                    shared = entry.get("access_token")
+                    expires_at = entry.get("expires_at")
+                    if (
+                        isinstance(shared, str)
+                        and isinstance(expires_at, (int, float))
+                        and expires_at > time.time()
+                    ):
+                        _access_token_cache[cache_key] = (self.store, shared, float(expires_at))
+                        return shared
+                if initial_token is not None:
+                    refresh_token = initial_token
+                elif isinstance(pending, str) and pending:
+                    refresh_token = pending
+                else:
+                    refresh_token = self.store.get()
+                try:
+                    tokens = self._exchange(client, refresh_token)
+                except InvalidGrant:
+                    # Something outside this lock (for example `make fpl-login`) may have stored
+                    # a newer token after we read it. Retry once with that before giving up.
+                    if initial_token is not None or pending:
+                        raise
+                    latest = self.store.get()
+                    if latest == refresh_token:
+                        raise
+                    tokens = self._exchange(client, latest)
                 access_token = tokens.get("access_token")
                 rotated = tokens.get("refresh_token")
                 if not isinstance(access_token, str) or not access_token:
                     raise ApplyError("FPL sign-in returned no access token")
                 if require_rotation and (not isinstance(rotated, str) or not rotated):
                     raise ApplyError("FPL sign-in returned no rotated refresh token")
-                if isinstance(rotated, str) and rotated:
-                    try:
-                        self.store.set(rotated)
-                    except Exception as error:
-                        raise ApplyError("FPL sign-in could not be saved to Keychain") from error
+                new_entry: dict[str, Any] = {}
                 expires_in = tokens.get("expires_in")
                 if isinstance(expires_in, (int, float)):
                     lifetime = max(0, float(expires_in) - TOKEN_SAFETY_MARGIN)
+                    expires_at = time.time() + lifetime
+                    new_entry = {"access_token": access_token, "expires_at": expires_at}
+                save_error: Exception | None = None
+                if isinstance(rotated, str) and rotated:
+                    save_error = self._save_rotated(rotated)
+                    if save_error is not None:
+                        new_entry["pending_refresh_token"] = rotated
+                if "access_token" in new_entry and save_error is None:
                     _access_token_cache[cache_key] = (
                         self.store,
                         access_token,
-                        time.monotonic() + lifetime,
+                        float(new_entry["expires_at"]),
                     )
+                _write_token_state(state_path, state_key, new_entry)
+                if save_error is not None:
+                    raise ApplyError("FPL sign-in could not be saved to Keychain") from save_error
                 return access_token
         except InvalidGrant:
             raise
@@ -278,22 +320,101 @@ class AuthSession:
             if self.http is None:
                 client.close()
 
+    def _exchange(self, client: httpx.Client, refresh_token: str) -> dict[str, Any]:
+        discovery = self._request_with_retry(
+            lambda: client.get(f"{self.authority.rstrip('/')}/.well-known/openid-configuration")
+        )
+        discovery.raise_for_status()
+        token_endpoint = discovery.json()["token_endpoint"]
+        response = self._request_with_retry(
+            lambda: client.post(
+                token_endpoint,
+                data={
+                    "grant_type": "refresh_token",
+                    "client_id": self.client_id,
+                    "refresh_token": refresh_token,
+                },
+            ),
+            consumes_token=True,
+        )
+        if response.status_code == 400 and response.json().get("error") == "invalid_grant":
+            raise InvalidGrant("FPL sign-in expired; " + LOGIN_HINT)
+        response.raise_for_status()
+        tokens = response.json()
+        if not isinstance(tokens, dict):
+            raise ValueError("token response is not an object")
+        return tokens
+
+    def _save_rotated(self, rotated: str) -> Exception | None:
+        """Persist the new refresh token; the old one is already spent, so never give up early."""
+        error: Exception | None = None
+        for delay in (*TOKEN_RETRY_DELAYS, None):
+            try:
+                self.store.set(rotated)
+                return None
+            except Exception as failure:  # noqa: BLE001 - any store failure leaves the token pending
+                error = failure
+            if delay is not None:
+                time.sleep(delay)
+        return error
+
     @staticmethod
-    def _request_with_retry(request: Callable[[], httpx.Response]) -> httpx.Response:
+    def _request_with_retry(
+        request: Callable[[], httpx.Response], *, consumes_token: bool = False
+    ) -> httpx.Response:
+        """Retry transient failures. A token exchange may have been processed by the server
+        before the failure, so only failures that prove it was not are retried: resending a
+        spent refresh token is itself reuse and can revoke the session."""
         for delay in (*TOKEN_RETRY_DELAYS, None):
             try:
                 response = request()
-            except httpx.HTTPError:
-                if delay is None:
+            except httpx.HTTPError as error:
+                if delay is None or (
+                    consumes_token
+                    and not isinstance(error, (httpx.ConnectError, httpx.ConnectTimeout))
+                ):
                     raise
             else:
-                if response.status_code < 500 and response.status_code != 429:
+                retryable = (
+                    response.status_code in (429, 503)
+                    if consumes_token
+                    else response.status_code >= 500 or response.status_code == 429
+                )
+                if not retryable or delay is None:
                     return response
-                if delay is None:
-                    return response
-            if delay is not None:
-                time.sleep(delay)
+            time.sleep(delay)
         raise AssertionError("unreachable")
+
+
+def _read_token_state(path: Path) -> dict[str, dict[str, Any]]:
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return document if isinstance(document, dict) else {}
+
+
+def _write_token_state(path: Path, key: str, entry: dict[str, Any]) -> None:
+    """Best effort: a failure here only costs an extra refresh, except for a pending token."""
+    state = _read_token_state(path)
+    if entry:
+        state[key] = entry
+    else:
+        state.pop(key, None)
+    temp_name = ""
+    try:
+        fd, temp_name = tempfile.mkstemp(dir=path.parent, prefix=".fpl-token-state.")
+        with os.fdopen(fd, "w", encoding="utf-8") as file:
+            json.dump(state, file)
+            file.flush()
+            os.fsync(file.fileno())
+        os.chmod(temp_name, 0o600)
+        os.replace(temp_name, path)
+    except OSError:
+        pass
+    finally:
+        if temp_name:
+            Path(temp_name).unlink(missing_ok=True)
 
 
 @dataclass(frozen=True)

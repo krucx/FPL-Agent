@@ -8,6 +8,15 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
+def isolated_token_state(tmp_path, monkeypatch):
+    """Token refresh tests never touch the owner's real lock or caches."""
+    from fpl_agent import applier
+
+    monkeypatch.setattr(applier, "TOKEN_LOCK_PATH", tmp_path / "default-token.lock")
+    monkeypatch.setattr(applier, "_access_token_cache", {})
+
+
+@pytest.fixture(autouse=True)
 def never_read_real_keychain(monkeypatch):
     """Application tests always see a missing fake token store, never the user's Keychain."""
     from fpl_agent import image_cache as image_cache_module

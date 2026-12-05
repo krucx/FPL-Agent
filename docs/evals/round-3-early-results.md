@@ -1,6 +1,6 @@
 # Round 3 evaluation report (#89)
 
-**Status:** partial. Deterministic replay covers all 12 replayable finished Gameweeks; paid LLM/judge attempts were made for GWs 2–13. The subscription CLI providers returned errors for GWs 10–13 in this full pass. GWs 2–9 scored; GW1 is not replayable because FPL has no previous-season squad.
+**Status:** complete. Deterministic replay covers all 12 replayable finished Gameweeks; paid LLM/judge runs scored GWs 2–13. GW1 is not replayable because FPL has no previous-season squad.
 
 ## Method and reproducibility
 
@@ -35,16 +35,16 @@ The raw normalized paid results and per-provider call records are in [paid-resul
 | 7 | 0.45 | 2 | scored | subscription CLI, no per-call price |
 | 8 | 0.65 | 2 | scored | subscription CLI, no per-call price |
 | 9 | 0.42 | 2 | scored | subscription CLI, no per-call price |
-| 10 | — | 4 | unavailable | subscription CLI, no per-call price |
-| 11 | — | 4 | unavailable | subscription CLI, no per-call price |
-| 12 | — | 4 | unavailable | subscription CLI, no per-call price |
-| 13 | — | 4 | unavailable | subscription CLI, no per-call price |
+| 10 | 0.66 | 2 | scored | subscription CLI, no per-call price |
+| 11 | 0.42 | 2 | scored | subscription CLI, no per-call price |
+| 12 | 0.75 | 2 | scored | subscription CLI, no per-call price |
+| 13 | 0.79 | 2 | scored | subscription CLI, no per-call price |
 
-Scored judge outputs: **8/12** in this final pass (mean 0.561 where available). GW1 was skipped. Failed runs GWs10–13 each recorded four provider attempts (Claude and Codex for both generation and judging); no provider returned a result. The earlier supported-model sample had successful scores on GWs3, 8, and 13, but the final reruns for GW13 were unavailable. Do not treat failed provider attempts as scored outcomes.
+Scored judge outputs: **12/12** replayable Gameweeks in this final pass (mean 0.593). GW1 was skipped. GWs10–13 were rerun successfully after the earlier provider failures; each used two calls (generation and judging). The earlier supported-model sample had successful scores on GWs3, 8, and 13; those sampled runs are separate from this final pass.
 
-This pass used **32 calls total**: 2 each for GWs2–9 (16), 4 each for GWs10–13 (16 failed provider attempts), and 0 for GW1. Earlier sampled runs used 4 calls each for GWs3, 8, and 13; successful corrected-model reruns used 2 calls each for GWs3 and 8, while the GW13 corrected-model rerun was unavailable. A future ten-week batch is estimated at **20 calls** using the observed 2 calls per successful replay, with a hard upper bound of **400** at 40 calls per session. Cost remains **subscription CLI, no per-call price**.
+The four requested reruns used **8 calls total** (2 per GW). The final table contains **24 calls** across GWs2–13 (2 each); the earlier full pass used 32 calls, including the 16 provider failures that the GW10–13 reruns replaced in the final results. Earlier sampled runs used 4 calls each for GWs3, 8, and 13; successful corrected-model reruns used 2 calls each for GWs3 and 8. A future ten-week batch is estimated at **20 calls** using the observed 2 calls per successful replay, with a hard upper bound of **400** at 40 calls per session. Cost remains **subscription CLI, no per-call price**.
 
-The null score diagnosis was an invalid model alias: `claude-sonnet` was passed to CLI providers that accept `sonnet`. The CLI now normalizes the alias and the judge sends/reads a numeric `score` field in the required JSON object schema. A regression test covers model normalization and the judge schema. The later GWs10–13 failures are provider errors despite the corrected model alias; the harness preserves status and provider call records.
+The earlier null score diagnosis was an invalid model alias: `claude-sonnet` was passed to CLI providers that accept `sonnet`. The CLI now normalizes the alias and the judge sends/reads a numeric `score` field in the required JSON object schema. A regression test covers model normalization and the judge schema. The initial GWs10–13 reruns still received provider errors despite the corrected model alias; these final reruns scored successfully, and the raw file preserves their provider call records.
 
 ## Deterministic results by Gameweek
 
@@ -77,4 +77,4 @@ Prompt-version results: all plan generations used `explain-v1`; judges used `eva
 
 ## Limitations and verification
 
-LLM-generated plans’ point effects are not decomposed into captain, hit, chip, and transfer contributions by the current runner; the table reports those effects for deterministic fallback plans. Template-plan scoring is unavailable. LLM provider errors leave GWs10–13 without final scores in this pass. CI suite: `cd evals && uv run pytest -q` (18 passed). No source misses were detected.
+LLM-generated plans’ point effects are not decomposed into captain, hit, chip, and transfer contributions by the current runner; the table reports those effects for deterministic fallback plans. Template-plan scoring is unavailable. The final judge results are available for every replayable Gameweek. CI suite: `cd evals && uv run pytest -q` (18 passed). No source misses were detected.

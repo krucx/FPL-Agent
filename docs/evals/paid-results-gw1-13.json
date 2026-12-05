@@ -304,9 +304,9 @@
     },
     {
       "gameweek": 10,
-      "status": "unavailable",
-      "judge_score": null,
-      "calls": 4,
+      "status": "scored",
+      "judge_score": 0.66,
+      "calls": 2,
       "call_records": [
         {
           "node": "explain_plan",
@@ -314,21 +314,10 @@
           "provider": "claude",
           "model": "sonnet",
           "prompt_version": "explain-v1",
-          "latency_s": 2.1934526250115596,
-          "input_tokens": null,
-          "output_tokens": null,
-          "outcome": "error"
-        },
-        {
-          "node": "explain_plan",
-          "prompt_name": "explain",
-          "provider": "codex",
-          "model": "sonnet",
-          "prompt_version": "explain-v1",
-          "latency_s": 4.765018082980532,
-          "input_tokens": null,
-          "output_tokens": null,
-          "outcome": "error"
+          "latency_s": 5.024638874980155,
+          "input_tokens": 2,
+          "output_tokens": 417,
+          "outcome": "ok"
         },
         {
           "node": "eval_judge",
@@ -336,21 +325,10 @@
           "provider": "claude",
           "model": "sonnet",
           "prompt_version": "eval-judge-v1",
-          "latency_s": 1.8769846670038532,
-          "input_tokens": null,
-          "output_tokens": null,
-          "outcome": "error"
-        },
-        {
-          "node": "eval_judge",
-          "prompt_name": "eval_judge",
-          "provider": "codex",
-          "model": "sonnet",
-          "prompt_version": "eval-judge-v1",
-          "latency_s": 4.351046209019842,
-          "input_tokens": null,
-          "output_tokens": null,
-          "outcome": "error"
+          "latency_s": 11.577751875011018,
+          "input_tokens": 2,
+          "output_tokens": 793,
+          "outcome": "ok"
         }
       ],
       "realised_points": 78,
@@ -362,9 +340,9 @@
     },
     {
       "gameweek": 11,
-      "status": "unavailable",
-      "judge_score": null,
-      "calls": 4,
+      "status": "scored",
+      "judge_score": 0.42,
+      "calls": 2,
       "call_records": [
         {
           "node": "explain_plan",
@@ -372,21 +350,10 @@
           "provider": "claude",
           "model": "sonnet",
           "prompt_version": "explain-v1",
-          "latency_s": 1.8557506249926519,
-          "input_tokens": null,
-          "output_tokens": null,
-          "outcome": "error"
-        },
-        {
-          "node": "explain_plan",
-          "prompt_name": "explain",
-          "provider": "codex",
-          "model": "sonnet",
-          "prompt_version": "explain-v1",
-          "latency_s": 5.94550766699831,
-          "input_tokens": null,
-          "output_tokens": null,
-          "outcome": "error"
+          "latency_s": 6.605207042011898,
+          "input_tokens": 2,
+          "output_tokens": 429,
+          "outcome": "ok"
         },
         {
           "node": "eval_judge",
@@ -394,21 +361,10 @@
           "provider": "claude",
           "model": "sonnet",
           "prompt_version": "eval-judge-v1",
-          "latency_s": 2.4208722919865977,
-          "input_tokens": null,
-          "output_tokens": null,
-          "outcome": "error"
-        },
-        {
-          "node": "eval_judge",
-          "prompt_name": "eval_judge",
-          "provider": "codex",
-          "model": "sonnet",
-          "prompt_version": "eval-judge-v1",
-          "latency_s": 4.423727334011346,
-          "input_tokens": null,
-          "output_tokens": null,
-          "outcome": "error"
+          "latency_s": 12.69169841700932,
+          "input_tokens": 2,
+          "output_tokens": 856,
+          "outcome": "ok"
         }
       ],
       "realised_points": 37,
@@ -420,9 +376,9 @@
     },
     {
       "gameweek": 12,
-      "status": "unavailable",
-      "judge_score": null,
-      "calls": 4,
+      "status": "scored",
+      "judge_score": 0.75,
+      "calls": 2,
       "call_records": [
         {
           "node": "explain_plan",
@@ -430,21 +386,10 @@
           "provider": "claude",
           "model": "sonnet",
           "prompt_version": "explain-v1",
-          "latency_s": 2.63499399999273,
-          "input_tokens": null,
-          "output_tokens": null,
-          "outcome": "error"
-        },
-        {
-          "node": "explain_plan",
-          "prompt_name": "explain",
-          "provider": "codex",
-          "model": "sonnet",
-          "prompt_version": "explain-v1",
-          "latency_s": 4.679501250007888,
-          "input_tokens": null,
-          "output_tokens": null,
-          "outcome": "error"
+          "latency_s": 5.812971457984531,
+          "input_tokens": 2,
+          "output_tokens": 426,
+          "outcome": "ok"
         },
         {
           "node": "eval_judge",
@@ -452,21 +397,10 @@
           "provider": "claude",
           "model": "sonnet",
           "prompt_version": "eval-judge-v1",
-          "latency_s": 2.0131993340037297,
-          "input_tokens": null,
-          "output_tokens": null,
-          "outcome": "error"
-        },
-        {
-          "node": "eval_judge",
-          "prompt_name": "eval_judge",
-          "provider": "codex",
-          "model": "sonnet",
-          "prompt_version": "eval-judge-v1",
-          "latency_s": 4.986370124999667,
-          "input_tokens": null,
-          "output_tokens": null,
-          "outcome": "error"
+          "latency_s": 12.294414166972274,
+          "input_tokens": 2,
+          "output_tokens": 655,
+          "outcome": "ok"
         }
       ],
       "realised_points": 43,
@@ -478,9 +412,9 @@
     },
     {
       "gameweek": 13,
-      "status": "unavailable",
-      "judge_score": null,
-      "calls": 4,
+      "status": "scored",
+      "judge_score": 0.79,
+      "calls": 2,
       "call_records": [
         {
           "node": "explain_plan",
@@ -488,21 +422,10 @@
           "provider": "claude",
           "model": "sonnet",
           "prompt_version": "explain-v1",
-          "latency_s": 2.2698051249899436,
-          "input_tokens": null,
-          "output_tokens": null,
-          "outcome": "error"
-        },
-        {
-          "node": "explain_plan",
-          "prompt_name": "explain",
-          "provider": "codex",
-          "model": "sonnet",
-          "prompt_version": "explain-v1",
-          "latency_s": 5.052741207997315,
-          "input_tokens": null,
-          "output_tokens": null,
-          "outcome": "error"
+          "latency_s": 4.895459499995923,
+          "input_tokens": 2,
+          "output_tokens": 357,
+          "outcome": "ok"
         },
         {
           "node": "eval_judge",
@@ -510,21 +433,10 @@
           "provider": "claude",
           "model": "sonnet",
           "prompt_version": "eval-judge-v1",
-          "latency_s": 1.8628297919931356,
-          "input_tokens": null,
-          "output_tokens": null,
-          "outcome": "error"
-        },
-        {
-          "node": "eval_judge",
-          "prompt_name": "eval_judge",
-          "provider": "codex",
-          "model": "sonnet",
-          "prompt_version": "eval-judge-v1",
-          "latency_s": 4.382389166014036,
-          "input_tokens": null,
-          "output_tokens": null,
-          "outcome": "error"
+          "latency_s": 9.469724208000116,
+          "input_tokens": 2,
+          "output_tokens": 463,
+          "outcome": "ok"
         }
       ],
       "realised_points": 47,

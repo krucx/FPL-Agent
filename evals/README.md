@@ -113,6 +113,10 @@ The club-strength blend weight is configurable from 0 to 1 and defaults to 0.5. 
 Snapshot also captures FPL's whole-league live stats for up to the five most recent finished
 Gameweeks, so the Run uses the same start/substitute calculation without per-player requests.
 
+`round-four-combined` enables the early-season prior, minutes from starts, team strength at the
+default blend weight 0.5, and the evidence-based Hit margin together. It is an evaluation variant;
+the paired report determines whether this combination is supported by the replay.
+
 The minutes variant builds a start/substitute profile from the five most recent earlier match
 rows. Rows receive linear recency weights from 1 (oldest) to 5 (newest); the profile estimates
 start and substitute appearance rates, minutes conditional on each case, and the share of each

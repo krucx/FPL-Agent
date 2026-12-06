@@ -130,6 +130,19 @@ def test_minutes_and_strength_variants_run_alone_and_together_at_both_weights():
     assert VARIANTS["minutes-and-team-strength-full"].strength_blend_weight == 1.0
 
 
+def test_round_four_combined_variant_enables_prior_minutes_strength_and_hit_margin():
+    from fpl_agent.workflow.preferences import HIT_EVIDENCE_SETTING
+
+    from fpl_evals.season import VARIANTS
+
+    combined = VARIANTS["round-four-combined"]
+    assert combined.prior is True
+    assert combined.minutes_from_starts is True
+    assert combined.team_strength is True
+    assert combined.strength_blend_weight == 0.5
+    assert HIT_EVIDENCE_SETTING not in combined.settings
+
+
 def test_compare_command_prints_the_paired_summary_and_saves_both_seasons(
     monkeypatch, tmp_path, capsys
 ):

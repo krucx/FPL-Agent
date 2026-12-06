@@ -127,6 +127,14 @@ VARIANTS: dict[str, ReplayVariant] = {
             strength_blend_weight=1.0,
             settings=_NO_EVIDENCE_MARGIN,
         ),
+        ReplayVariant(
+            "round-four-combined",
+            "Early-season prior, minutes from starts, fixture strength blended at w=0.5, "
+            "and the evidence-based Hit margin.",
+            prior=True,
+            minutes_from_starts=True,
+            team_strength=True,
+        ),
     )
 }
 

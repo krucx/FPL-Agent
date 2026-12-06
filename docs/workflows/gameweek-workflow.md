@@ -14,6 +14,23 @@ The usual path is Data → pending Retrospective when applicable → Strategy �
 
 The stage map is linear and clickable. It names the current stage, greys past stages, and shows future stages on a neutral surface. Small-screen icons supplement visible names and have accessible labels. A long-running stage continues while the owner navigates elsewhere as long as Compose remains up.
 
+```mermaid
+flowchart TD
+  Start["Start now or scheduled Run"] --> Data["Data and source status"]
+  Data --> Gate{"Prior Retrospective pending and results final?"}
+  Gate -->|Yes| Prior["Review or acknowledge continuing without it"]
+  Gate -->|No| Strategy["Strategy"]
+  Prior --> Strategy
+  Strategy --> Swipes["Swipes or Continue"]
+  Swipes --> Plan["Generate and edit Plan"]
+  Plan --> Approval["Approve Plan and confirm any Chip"]
+  Approval -->|Chip declined| Plan
+  Approval -->|Approved| Apply["Confirm Apply and verify FPL read-back"]
+  Apply --> Final["Final FPL results"]
+  Plan -->|Plan never approved or applied| Final
+  Final --> Review["Review Retrospective and select Done"]
+```
+
 ## 3. Progress and recovery
 
 The progress view names the current stage and completed tasks. It interpolates between meaningful checkpoint updates when an estimate is available, shows no ETA, stays below 100% until success, and switches to indeterminate activity when duration cannot be estimated. If retrying repeats work, progress may decrease and the retry is labelled.

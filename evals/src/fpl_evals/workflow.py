@@ -80,6 +80,22 @@ class WorkflowReplayEngine:
                 },
                 sort_keys=True,
             ),
+            prompt_outputs={
+                "explain": (result.explanation or {}).get("summary", ""),
+                "interpret": json.dumps(result.rules or {}, sort_keys=True),
+                "shortlist-reasons": json.dumps(
+                    [
+                        {"player_id": card.get("player_id"), "reason": card.get("reason", "")}
+                        for card in result.shortlist
+                    ],
+                    sort_keys=True,
+                ),
+                **(
+                    {"retrospective": str(history.raw["retrospective_output"])}
+                    if history.raw.get("retrospective_output")
+                    else {}
+                ),
+            },
         )
 
 

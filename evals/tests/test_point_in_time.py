@@ -174,6 +174,30 @@ def test_season_totals_come_from_earlier_gameweeks_only():
     assert element["points_per_game"] == "4.0"
 
 
+def test_minutes_profile_uses_only_pre_deadline_rows_and_recency_weights():
+    pre_deadline = [_row(1, 90, 6), _row(2, 20, 1), _row(3, 90, 8), _row(4, 30, 1)]
+    today_rows = pre_deadline + [_row(5, 90, 15), _row(6, 90, 12)]
+    before = _snapshot_from_history(_history(pre_deadline)).bootstrap["elements"][0]
+    today = _snapshot_from_history(_history(today_rows, later_results=True)).bootstrap["elements"][
+        0
+    ]
+
+    assert before["recent_minutes_profile"] == today["recent_minutes_profile"]
+    assert before["recent_minutes_profile"] == {
+        "start_rate": 0.4,
+        "sub_rate": 0.6,
+        "start_minutes": 90.0,
+        "sub_minutes": 26.666666666666668,
+        "start_60_rate": 1.0,
+        "sub_60_rate": 0.0,
+    }
+
+
+def test_minutes_profile_waits_for_two_gameweeks_and_excludes_target_week():
+    before = _snapshot_from_history(_history([_row(4, 90, 6)]))
+    assert "recent_minutes_profile" not in before.bootstrap["elements"][0]
+
+
 def test_blind_availability_keeps_the_round_three_assumption():
     history = _history([_row(1, 90, 2), _row(2, 0, 0), _row(3, 0, 0), _row(4, 0, 0)])
 
@@ -259,3 +283,23 @@ def test_replay_keeps_the_owners_target_picks_for_scoring_only():
     assert history.raw["picks_before_gameweek"] == {"picks": [{"element": 2, "position": 1}]}
     assert history.raw["picks_for_gameweek"] == {"picks": [{"element": 3, "position": 1}]}
     assert history.owner_override_points == 61
+
+
+def test_prior_variant_attaches_previous_season_priors_only_when_asked():
+    history = _history([_row(1, 90, 6), _row(2, 90, 2)])
+    history.raw["history_past"] = {
+        1: [{"season_name": "2025/26", "total_points": 180, "minutes": 2700}]
+    }
+    assert _snapshot_from_history(history).priors == {}
+    prior = _snapshot_from_history(history, prior=True).priors[1]
+    assert prior.points_per_90 == 6.0
+    # Past seasons never change, so the prior cannot leak the replayed Gameweek's outcome.
+    history.raw["player_history"][1] += [_row(GAMEWEEK, 90, 20)]
+    assert _snapshot_from_history(history, prior=True).priors == {1: prior}
+
+
+def test_a_player_with_no_previous_history_gets_the_band_average_in_the_replay():
+    history = _history([_row(1, 90, 6), _row(2, 90, 2)])
+    history.raw["history_past"] = {1: []}
+    prior = _snapshot_from_history(history, prior=True).priors[1]
+    assert prior.points_per_90 == 4.0  # the only player of that band: 8 points in 180 minutes

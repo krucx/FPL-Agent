@@ -28,6 +28,7 @@ from fpl_agent.chips import UsedChip
 from fpl_agent.llm.backends import Backend, ClaudeCodeBackend, CodexBackend
 from fpl_agent.llm.config import config_from_dict
 from fpl_agent.llm.router import Router
+from fpl_agent.odds_api import OddsApiSource
 from fpl_agent.plan import PlanRules, Team
 from fpl_agent.plan.cli import load_team
 from fpl_agent.retro import RETRO_NODE
@@ -36,14 +37,24 @@ from fpl_agent.shortlist import REASON_NODE, Reaction
 from fpl_agent.snapshot import Snapshot, SnapshotStore
 from fpl_agent.workflow.explain import NODE as EXPLAIN_NODE
 from fpl_agent.workflow.graph import (
+    PriorsFetcher,
     RecommendationWorkflow,
     SnapshotSource,
     TeamSource,
+    live_priors,
     live_snapshot,
     new_run_id,
 )
 from fpl_agent.workflow.interpret import NODE as INTERPRET_NODE
-from fpl_agent.workflow.preferences import PRESETS, Preferences, merge_rules, to_plan_rules
+from fpl_agent.workflow.preferences import (
+    HIT_EVIDENCE_DEFAULT_ON,
+    HIT_EVIDENCE_SETTING,
+    PRESETS,
+    Preferences,
+    merge_rules,
+    to_plan_rules,
+    with_hit_evidence,
+)
 from fpl_agent.workflow.store import AgentStore, Run
 
 DEFAULT_CHAIN = [{"provider": "claude"}, {"provider": "codex"}]
@@ -114,6 +125,7 @@ class WorkflowService:
         fetch_snapshot: SnapshotSource | None = None,
         fetch_team: TeamSource | None = None,
         fetch_used_chips: Callable[[], list[UsedChip] | None] | None = None,
+        fetch_priors: PriorsFetcher | None = None,
         odds_source: OddsSource | None = None,
         router_factory: Callable[[], Router] | None = None,
         tracer: Tracer | None = None,
@@ -129,13 +141,16 @@ class WorkflowService:
         self.router_factory = router_factory or default_router_factory(
             self.data_dir, tracer=self._tracer
         )
+        if fetch_priors is None and fetch_snapshot is None:  # live data: fetch last season's too
+            fetch_priors = live_priors(self.data_dir / "prior-cache")
         self.workflow = RecommendationWorkflow(
             store=self.store,
             snapshots=self.snapshots,
             fetch_snapshot=fetch_snapshot or live_snapshot(tracer=self._tracer, now=now),
             fetch_team=fetch_team or signed_team_source(self.data_dir / "team.json"),
             fetch_used_chips=fetch_used_chips,
-            odds_source=odds_source,
+            fetch_priors=fetch_priors,
+            odds_source=odds_source or OddsApiSource(),
             router_factory=self.router_factory,
             tracer=self._tracer,
             review_swipes=review_swipes,
@@ -255,7 +270,9 @@ class WorkflowService:
             return to_plan_rules(run.rules)
         if gw is None:
             return PlanRules()
-        return to_plan_rules(merge_rules(self.store.load_preferences(), {}, gw))
+        merged = merge_rules(self.store.load_preferences(), {}, gw)
+        on = bool(self.store.get_setting(HIT_EVIDENCE_SETTING, HIT_EVIDENCE_DEFAULT_ON))
+        return to_plan_rules(with_hit_evidence(merged, on))
 
     def fallbacks_used(self) -> list[str]:
         """What the review's Plan had to fall back on, for the Approve screen's warnings: the
@@ -276,7 +293,11 @@ class WorkflowService:
                 f"the latest Run failed at the {run.failure['stage']} step "
                 f"({run.failure['message']}); this Plan uses your presets and settings only"
             ]
-        return list(run.notices) if run.status == "done" else []
+        return (
+            [notice for notice in run.notices if not notice.startswith("Betting odds")]
+            if run.status == "done"
+            else []
+        )
 
     # ---- Runs ---------------------------------------------------------------------------
 

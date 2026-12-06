@@ -89,7 +89,7 @@ test("retries failed Settings subsection loads", async () => {
 test("retries failed Agent and app subsection loads", async () => {
   let failed = false;
   let settingsCalls = 0;
-  const settings = { reminder_minutes: 120, auto_apply_unapproved: false, backend_order: ["claude", "codex"], call_cap: 12, retry_cap: 3, lessons_enabled: true, theme: "system", dry_run: true, confirm_live_writes: false, transfers_write_verified: false, fpl_signed_in: false, last_successful_fetch: null };
+  const settings = { reminder_minutes: 120, auto_apply_unapproved: false, backend_order: ["claude", "codex"], call_cap: 12, retry_cap: 3, lessons_enabled: true, projection_minutes_from_starts: true, projection_team_strength: false, projection_strength_blend_weight: 0.5, theme: "system", dry_run: true, confirm_live_writes: false, transfers_write_verified: false, fpl_signed_in: false, last_successful_fetch: null };
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
     if (url.endsWith("/api/preferences")) return Response.json({ preferences: initial, presets });
     if (url.endsWith("/api/preferences/options")) return Response.json(options);
@@ -104,4 +104,31 @@ test("retries failed Agent and app subsection loads", async () => {
   renderSettings("/settings/reminders");
   fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
   expect(await screen.findByRole("heading", { name: "Reminders and automation" })).toBeTruthy();
+});
+
+test("projection inputs have independent persisted switches and a configurable blend", async () => {
+  let settings = { reminder_minutes: 120, auto_apply_unapproved: false, backend_order: ["claude", "codex"], call_cap: 12, retry_cap: 3, lessons_enabled: true, projection_minutes_from_starts: true, projection_team_strength: false, projection_strength_blend_weight: 0.5, theme: "system" as const, dry_run: true, confirm_live_writes: false, transfers_write_verified: false, fpl_signed_in: false, last_successful_fetch: null };
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    const method = init?.method ?? "GET";
+    if (url.endsWith("/api/preferences")) return Response.json({ preferences: initial, presets });
+    if (url.endsWith("/api/preferences/options")) return Response.json(options);
+    if (url.endsWith("/api/players")) return Response.json({ players: [] });
+    if (url.endsWith("/api/settings") && method === "PUT") {
+      settings = JSON.parse(String(init?.body));
+      return Response.json(settings);
+    }
+    if (url.endsWith("/api/settings")) return Response.json(settings);
+    return Response.json({ detail: "not found" }, { status: 404 });
+  }));
+  renderSettings("/settings/ai");
+  expect(await screen.findByRole("heading", { name: "AI and Lessons" })).toBeTruthy();
+  const minutesSwitch = await screen.findByRole("switch", { name: "Use starts and substitute minutes" });
+  const strengthSwitch = screen.getByRole("switch", { name: "Use club strength in fixture projections" });
+  expect((minutesSwitch as HTMLInputElement).checked).toBe(true);
+  expect((strengthSwitch as HTMLInputElement).checked).toBe(false);
+  fireEvent.click(strengthSwitch);
+  expect(await screen.findByRole("spinbutton", { name: "Club strength blend" })).toBeTruthy();
+  await waitFor(() => expect(settings.projection_team_strength).toBe(true));
+  fireEvent.click(minutesSwitch);
+  await waitFor(() => expect(settings.projection_minutes_from_starts).toBe(false));
 });

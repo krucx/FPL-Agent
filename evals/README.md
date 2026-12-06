@@ -106,6 +106,27 @@ first), then the mean difference and its standard error over all paired Gameweek
 season (GW2-8) and the later season (GW9 on). A change is kept only when it helps or is
 neutral. `blind` is the round-3 replay assumption (everyone fully available), kept for reference.
 
+Round 4 projection variants include `minutes-from-starts`, `team-strength` (blend weight 0.5),
+`team-strength-full` (weight 1.0), and both combined at each weight. The live Settings page has
+independent switches for minutes and team strength; minutes defaults on and team strength off.
+The club-strength blend weight is configurable from 0 to 1 and defaults to 0.5. A live
+Snapshot also captures FPL's whole-league live stats for up to the five most recent finished
+Gameweeks, so the Run uses the same start/substitute calculation without per-player requests.
+
+The minutes variant builds a start/substitute profile from the five most recent earlier match
+rows. Rows receive linear recency weights from 1 (oldest) to 5 (newest); the profile estimates
+start and substitute appearance rates, minutes conditional on each case, and the share of each
+case reaching 60 minutes. Expected minutes use those two cases separately, and appearance and
+clean-sheet points use the corresponding 60-minute probabilities. When fewer than two earlier
+Gameweeks are present for a player, the projection uses the existing season minutes share.
+
+The strength variant computes venue-matched attack and defence ratios against the Snapshot mean
+ratings, blends those with the existing difficulty multiplier at weight `w`, and clamps the
+strength ratio to the range of difficulty multipliers in the Snapshot's fixtures. The attacking
+and clean-sheet components use separate ratios. Missing ratings use a neutral factor of 1.0.
+Historical replay uses current FPL fixture difficulty and club-strength ratings because those
+values are not point-in-time; results that use team strength must state this limitation.
+
 What the replay sees is rebuilt as FPL showed it before the Deadline:
 
 - Player figures (minutes, points, form, points per game, xG and xA per 90, starts, price, club)
@@ -124,6 +145,11 @@ What the replay sees is rebuilt as FPL showed it before the Deadline:
 GW1 has no prior squad in current-season history and is listed as skipped with that reason. A
 historical template baseline is not available. Hit weeks and hit points are counted from the
 Gameweek rows in the result JSON.
+
+Replay variants (`fpl-eval compare <base> <other>`): `baseline`, `blind`, `prior` (#132), `hits`
+(baseline plus the evidence margin for Hits, #135) and `prior-hits` (prior plus the evidence
+margin, the product default). A variant may set AgentStore settings; `baseline`, `blind` and
+`prior` switch the evidence margin off so their numbers stay the round-4 reference.
 
 Ticket #89 paid replays use the selected CLI model name `sonnet` (one session per Gameweek):
 

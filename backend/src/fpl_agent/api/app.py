@@ -45,6 +45,7 @@ from fpl_agent.telemetry import metrics_text, setup_tracing, shutdown_metrics
 from fpl_agent.workflow.api import workflow_router
 from fpl_agent.workflow.graph import SnapshotSource, live_snapshot
 from fpl_agent.workflow.service import WorkflowService, team_file
+from fpl_agent.workflow.store import AgentStore
 
 LOCAL_HOSTS = ["localhost", "127.0.0.1", "[::1]", "testserver"]
 FRONTEND_DIST = Path(
@@ -153,7 +154,15 @@ def create_app(
 
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=LOCAL_HOSTS + extra_hosts)
     snapshot_source = fetch_snapshot or (
-        live_snapshot(tracer=provider.get_tracer("fpl_agent"), now=now)
+        live_snapshot(
+            tracer=provider.get_tracer("fpl_agent"),
+            now=now,
+            include_recent_minutes=lambda: bool(
+                AgentStore(Path(data_dir) / "agent.db").get_setting(
+                    "projection_minutes_from_starts", True
+                )
+            ),
+        )
         if schedule_enabled
         else None
     )

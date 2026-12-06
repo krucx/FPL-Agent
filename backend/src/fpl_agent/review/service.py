@@ -153,6 +153,17 @@ class ReviewService:
         self._state_run_id: str | None = None
         self._load_state()
 
+    def _project(self, snap: Snapshot, horizon: int, risk_aversion: float) -> dict[int, Projection]:
+        store = AgentStore(self._dir / "agent.db")
+        return project(
+            snap,
+            horizon,
+            risk_aversion,
+            minutes_from_starts=bool(store.get_setting("projection_minutes_from_starts", True)),
+            team_strength=bool(store.get_setting("projection_team_strength", False)),
+            strength_blend_weight=float(store.get_setting("projection_strength_blend_weight", 0.5)),
+        )
+
     # ---- open -----------------------------------------------------------------------------
 
     def review(self) -> dict[str, Any]:
@@ -175,10 +186,10 @@ class ReviewService:
         snap = self._latest()
         team, cap, vice, used_chips = self._team_data()
         rules = self._rules()
-        sq = Squad(snap, project(snap, rules.horizon, rules.risk_aversion))
+        sq = Squad(snap, self._project(snap, rules.horizon, rules.risk_aversion))
         chips = self._chip_advice(snap, team, used_chips, sq.proj)
         chip = chips.recommended.name if chips.recommended else None
-        plan = make_plan(snap, team, rules, chip=chip)
+        plan = make_plan(snap, team, rules, projections=sq.proj, chip=chip)
         lock_sources, ban_sources = self._constraint_sources(snap, rules)
         record = _Record(
             plan,
@@ -268,12 +279,14 @@ class ReviewService:
         )
         if not reasons:
             return {"valid": True, "reasons": []}
-        old_squad = Squad(rec.snap, project(rec.snap, rec.rules.horizon, rec.rules.risk_aversion))
+        old_squad = Squad(
+            rec.snap, self._project(rec.snap, rec.rules.horizon, rec.rules.risk_aversion)
+        )
         old_view = self._plan_view(old_squad, rec, store=False)
-        squad = Squad(latest, project(latest, rec.rules.horizon, rec.rules.risk_aversion))
+        squad = Squad(latest, self._project(latest, rec.rules.horizon, rec.rules.risk_aversion))
         chips = self._chip_advice(latest, team, used_chips, squad.proj)
         chip = chips.recommended.name if chips.recommended else None
-        plan = make_plan(latest, team, rec.rules, chip=chip)
+        plan = make_plan(latest, team, rec.rules, projections=squad.proj, chip=chip)
         if rec.captain_override is not None:
             plan = self._with_captain(squad, plan, rec.captain_override, strict=False, chip=chip)
         if rec.vice_override is not None:
@@ -409,12 +422,18 @@ class ReviewService:
             )
             rules = replace(rules, locks=rules.locks - {out_id})
             try:
-                plan = make_plan(rec.snap, rec.team, rules, chip=rec.chip)
+                plan = make_plan(
+                    rec.snap,
+                    rec.team,
+                    rules,
+                    projections=self._project(rec.snap, rules.horizon, rules.risk_aversion),
+                    chip=rec.chip,
+                )
             except LocksClashError as e:
                 raise EditError("that swap clashes with: " + "; ".join(e.clashing)) from e
             except ValueError as e:
                 raise EditError(str(e)) from e
-        sq = Squad(rec.snap, project(rec.snap, rules.horizon, rules.risk_aversion))
+        sq = Squad(rec.snap, self._project(rec.snap, rules.horizon, rules.risk_aversion))
         if captain is not None:
             override = captain
         if override is not None:
@@ -477,7 +496,7 @@ class ReviewService:
             if rec.manual_edits and replacing_squad and not confirm_discard:
                 raise EditError("confirm replacing your manual edits before choosing this Chip")
 
-            projection = project(rec.snap, rec.rules.horizon, rec.rules.risk_aversion)
+            projection = self._project(rec.snap, rec.rules.horizon, rec.rules.risk_aversion)
             squad = Squad(rec.snap, projection)
             manual_edits = rec.manual_edits and not replacing_squad
             if (
@@ -577,7 +596,9 @@ class ReviewService:
             if len(kinds) != 1 or len(edit) != 1:
                 raise EditError("make exactly one edit at a time")
             kind = kinds[0]
-            sq = Squad(rec.snap, project(rec.snap, rec.rules.horizon, rec.rules.risk_aversion))
+            sq = Squad(
+                rec.snap, self._project(rec.snap, rec.rules.horizon, rec.rules.risk_aversion)
+            )
             if kind == "lineup":
                 move = edit[kind]
                 out_id, in_id = move.get("out"), move.get("in")
@@ -691,7 +712,11 @@ class ReviewService:
         if problems:
             raise EditError("the edited Plan failed grounding validation: " + "; ".join(problems))
         return self._plan_view(
-            Squad(rec.snap, project(rec.snap, rec.rules.horizon, rec.rules.risk_aversion)), new
+            Squad(
+                rec.snap,
+                self._project(rec.snap, rec.rules.horizon, rec.rules.risk_aversion),
+            ),
+            new,
         )
 
     @staticmethod
@@ -780,7 +805,7 @@ class ReviewService:
                 raise EditError("transfers must preserve the squad's position limits")
             outs.remove(matching)
             player_in, player_out = players[incoming], players[matching]
-            projections = project(rec.snap, rec.rules.horizon, rec.rules.risk_aversion)
+            projections = self._project(rec.snap, rec.rules.horizon, rec.rules.risk_aversion)
             points_diff = (
                 projections[incoming].by_gameweek[rec.plan.gameweek]
                 - projections[matching].by_gameweek[rec.plan.gameweek]
@@ -891,7 +916,7 @@ class ReviewService:
             reasons.append(blocked)
         if reasons:
             raise StalePlanError(reasons)
-        sq = Squad(rec.snap, project(rec.snap, rec.rules.horizon, rec.rules.risk_aversion))
+        sq = Squad(rec.snap, self._project(rec.snap, rec.rules.horizon, rec.rules.risk_aversion))
         view = self._plan_view(sq, rec, store=False)
         view["chip"] = rec.chip if play_chip else None
         if (plan_id, view["chip"]) not in self._approved:

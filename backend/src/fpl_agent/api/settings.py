@@ -41,6 +41,9 @@ class Settings(BaseModel):
     call_cap: int = Field(default=12, strict=True, ge=1, le=50)
     retry_cap: int = Field(default=3, strict=True, ge=0, le=10)
     lessons_enabled: bool = True
+    projection_minutes_from_starts: bool = True
+    projection_team_strength: bool = False
+    projection_strength_blend_weight: float = Field(default=0.5, ge=0.0, le=1.0)
     theme: str = "system"
     dry_run: bool = True
     confirm_live_writes: bool = False
@@ -107,6 +110,13 @@ def _settings(request: Request) -> Settings:
         call_cap=llm.get("call_cap", 12),
         retry_cap=llm.get("retry_cap", 3),
         lessons_enabled=lessons_enabled,
+        projection_minutes_from_starts=workflow.store.get_setting(
+            "projection_minutes_from_starts", True
+        ),
+        projection_team_strength=workflow.store.get_setting("projection_team_strength", False),
+        projection_strength_blend_weight=workflow.store.get_setting(
+            "projection_strength_blend_weight", 0.5
+        ),
         theme=workflow.store.get_setting("theme", "system"),
         dry_run=apply.get("dry_run", True),
         transfers_write_verified=apply.get("transfers_write_verified", False),
@@ -159,6 +169,13 @@ def put_settings(body: Settings, request: Request) -> dict[str, Any]:
     )
     workflow.store.save_preferences(prefs)
     workflow.store.set_setting("lessons_enabled", body.lessons_enabled)
+    workflow.store.set_setting(
+        "projection_minutes_from_starts", body.projection_minutes_from_starts
+    )
+    workflow.store.set_setting("projection_team_strength", body.projection_team_strength)
+    workflow.store.set_setting(
+        "projection_strength_blend_weight", body.projection_strength_blend_weight
+    )
     for lesson in workflow.store.load_lessons():
         if lesson.enabled != body.lessons_enabled:
             workflow.store.save_lesson(replace(lesson, enabled=body.lessons_enabled))

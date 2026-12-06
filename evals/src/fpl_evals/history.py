@@ -86,8 +86,11 @@ class FplHistorySource:
         # Fetch pre-GW histories before building the candidate pool. Using target-GW scores to
         # decide which players the optimiser can see leaks the outcome into the recommendation.
         prior_history: dict[int, list[dict[str, Any]]] = {}
+        history_past: dict[int, list[dict[str, Any]]] = {}
         for player_id in sorted(positions):
             body = self._get(f"/element-summary/{player_id}/")
+            # Previous seasons: FPL's `history_past`, used only as the early-season prior.
+            history_past[player_id] = body.get("history_past", [])
             # `history` is the current season; ignore target and later rounds.
             prior_history[player_id] = [
                 row for row in body.get("history", []) if int(row["round"]) < gameweek
@@ -113,6 +116,7 @@ class FplHistorySource:
                 "fixtures": fixtures,
                 "event_live": live,
                 "player_history": player_history,
+                "history_past": {pid: history_past.get(pid, []) for pid in player_ids},
                 "position_by_player": positions,
                 "candidate_ids": candidate_ids,
                 "entry_history_current": season_history,

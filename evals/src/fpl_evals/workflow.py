@@ -11,6 +11,9 @@ from typing import Any
 from fpl_agent.fpl_client import FplResponse
 from fpl_agent.llm.router import Router
 from fpl_agent.plan import OwnedPlayer, Team
+from fpl_agent.plan.projections import recent_minutes_profile
+from fpl_agent.prior import build_priors
+from fpl_agent.prior_source import select_prior_targets
 from fpl_agent.snapshot import Snapshot
 from fpl_agent.workflow.graph import RecommendationWorkflow
 from fpl_agent.workflow.preferences import Preferences
@@ -132,13 +135,16 @@ AVAILABILITY_MODES = ("estimated", "blind")
 AVAILABILITY_WINDOW = 3
 
 
-def _snapshot_from_history(history: HistoryReplay, *, availability: str = "estimated") -> Snapshot:
+def _snapshot_from_history(
+    history: HistoryReplay, *, availability: str = "estimated", prior: bool = False
+) -> Snapshot:
     """Rebuild the Snapshot as FPL showed it before the replayed Gameweek's Deadline.
 
     Only rows from earlier Gameweeks feed player figures. Gameweeks and fixtures from the
     replayed one onwards keep their schedule only. ``availability="estimated"`` estimates each
     player's status and chance of playing from earlier appearances; ``"blind"`` keeps the round-3
-    replay's assumption that everyone is fully available.
+    replay's assumption that everyone is fully available. ``prior=True`` adds the early-season
+    prior (previous-season history) for the squad and top candidates, as a live Run does.
     """
     if availability not in AVAILABILITY_MODES:
         raise ValueError(f"unknown availability mode: {availability}")
@@ -175,6 +181,9 @@ def _snapshot_from_history(history: HistoryReplay, *, availability: str = "estim
             original.get("cost_change_start", 0)
         )
         player.update(_season_to_date(rows))
+        minutes_profile = recent_minutes_profile(rows)
+        if minutes_profile is not None:
+            player["recent_minutes_profile"] = minutes_profile
         if rows:
             last = rows[-1]
             fixture = fixtures_by_id.get(int(last.get("fixture", 0)))
@@ -196,7 +205,22 @@ def _snapshot_from_history(history: HistoryReplay, *, availability: str = "estim
         "/bootstrap-static/": FplResponse("/bootstrap-static/", now, bootstrap),
         "/fixtures/": FplResponse("/fixtures/", now, fixtures),
     }
-    return Snapshot(gameweek, now, responses)
+    snapshot = Snapshot(gameweek, now, responses)
+    if prior:
+        snapshot = snapshot.with_priors(_replay_priors(snapshot, raw, picks))
+    return snapshot
+
+
+def _replay_priors(snapshot: Snapshot, raw: dict[str, Any], picks: dict[str, Any]) -> Any:
+    """Priors for the same players a live Run fetches: the squad and the top candidates."""
+    history_past = raw.get("history_past", {})
+    squad = {int(p["element"]) for p in picks.get("picks", [])}
+    targets = select_prior_targets(snapshot, squad)
+    return build_priors(
+        snapshot.bootstrap["elements"],
+        {pid: history_past[pid] for pid in targets if pid in history_past},
+        finished=snapshot.gameweek - 1,
+    )
 
 
 def _event_before(event: dict[str, Any], gameweek: int) -> dict[str, Any]:

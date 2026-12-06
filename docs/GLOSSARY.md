@@ -35,6 +35,10 @@ _Avoid_: Cache, dump
 The expected points of a player over the Horizon, computed from Snapshot data by fixed rules.
 _Avoid_: Prediction, forecast
 
+**Early-season prior**:
+What a player did last season (points per 90 and share of minutes, plus xG and xA per 90 when FPL has them), taken from `history_past` in FPL's own player summary and blended into the Projection while this season's sample is small. The weight on the prior is `5 / (5 + matches played)`, so it is 1 before any match, 0.5 after five and falls toward 0. A player with no history uses this season's average for his position and price band. Used only for this; previous seasons are never replayed.
+_Avoid_: Baseline, history boost
+
 **Grounding**:
 The rule that every player, number and fixture stated to the owner traces to the Snapshot, never to model memory.
 _Avoid_: Fact-checking, hallucination check
@@ -80,7 +84,7 @@ A Lock or Ban the owner sets in Preferences, optionally until a given Gameweek. 
 The owner's plain-language description of how they want the agent to approach a Plan. The agent interprets it into bounded planning rules; it is not itself a source of FPL facts.
 
 **Hit**:
-Points deducted for transfers beyond the free ones. The Plan always states its cost.
+Points deducted for transfers beyond the free ones. The Plan always states its cost. A Hit must clear its cost plus the Hit margin (the owner's, a preset's or the default) plus the **evidence margin**: extra points that fade as Gameweeks are played, because early projections rest on few matches or a prior. The Plan's Hit line states both. The owner's explicit margin stays a floor, `max_hits` is never changed, and a preset or strategy that sets its own margin (Aggressive Hits) replaces the evidence margin.
 _Avoid_: Penalty, cost
 
 **Chip**:

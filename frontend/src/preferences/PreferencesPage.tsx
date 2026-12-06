@@ -11,7 +11,7 @@ import "./preferences.css";
 
 type Status = "saved" | "error" | "saving" | null;
 type Item = { id: string; label: string; section: string };
-type AgentSettings = { reminder_minutes: number; auto_apply_unapproved: boolean; backend_order: string[]; call_cap: number; retry_cap: number; lessons_enabled: boolean; theme: "light" | "dark" | "system"; dry_run: boolean; confirm_live_writes: boolean; transfers_write_verified: boolean; fpl_signed_in: boolean; last_successful_fetch: string | null };
+type AgentSettings = { reminder_minutes: number; auto_apply_unapproved: boolean; backend_order: string[]; call_cap: number; retry_cap: number; lessons_enabled: boolean; projection_minutes_from_starts: boolean; projection_team_strength: boolean; projection_strength_blend_weight: number; theme: "light" | "dark" | "system"; dry_run: boolean; confirm_live_writes: boolean; transfers_write_verified: boolean; fpl_signed_in: boolean; last_successful_fetch: string | null };
 const items: Item[] = [
   { id: "strategy", label: "Strategy and presets", section: "Preferences" },
   { id: "bets", label: "Conviction bets", section: "Preferences" },
@@ -144,6 +144,9 @@ function AgentSettingsSection({ active }: { active: string }) {
       <label className="agent-setting-field">LLM calls per Run <input type="number" aria-label="LLM calls per Run" min={1} max={50} value={callCapDraft} onChange={(e) => setCallCapDraft(e.target.value)} onBlur={() => { const value = Number(callCapDraft); if (Number.isInteger(value) && value >= 1 && value <= 50) void save({ call_cap: value }); else setCallCapDraft(String(settings.call_cap)); }} /></label>
       <label className="agent-setting-field">Retry cap <input type="number" aria-label="Retry cap" min={0} max={10} value={retryCapDraft} onChange={(e) => setRetryCapDraft(e.target.value)} onBlur={() => { const value = Number(retryCapDraft); if (Number.isInteger(value) && value >= 0 && value <= 10) void save({ retry_cap: value }); else setRetryCapDraft(String(settings.retry_cap)); }} /></label>
       {switchField("Apply Lessons", settings.lessons_enabled, (v) => void save({ lessons_enabled: v }))}<p className="hint">This controls the same Lessons used in History. Changes apply from the next Run.</p>
+      {switchField("Use starts and substitute minutes", settings.projection_minutes_from_starts, (v) => void save({ projection_minutes_from_starts: v }))}<p className="hint">Estimates start and substitute appearances separately from recent Snapshot match history.</p>
+      {switchField("Use club strength in fixture projections", settings.projection_team_strength, (v) => void save({ projection_team_strength: v }))}<p className="hint">Blends FPL attack and defence ratings with fixture difficulty for each fixture.</p>
+      {settings.projection_team_strength && <label className="agent-setting-field">Club strength blend <input type="number" aria-label="Club strength blend" min={0} max={1} step={0.1} value={settings.projection_strength_blend_weight} onChange={(e) => { const value = Number(e.target.value); if (value >= 0 && value <= 1) void save({ projection_strength_blend_weight: value }); }} /></label>}
     </>}
     {active === "appearance" && <>
       <label className="agent-setting-field">Theme <select aria-label="Theme preference" value={theme} onChange={(e) => void save({ theme: e.target.value as Theme })}><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>

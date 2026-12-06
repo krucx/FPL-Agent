@@ -10,6 +10,7 @@ adds a notice). No FPL write happens here.
 from __future__ import annotations
 
 import json
+import logging
 import operator
 import os
 import sqlite3
@@ -36,6 +37,8 @@ from fpl_agent.llm.router import Router
 from fpl_agent.plan import LocksClashError, OwnedPlayer, Plan, Projection, Team, Transfer
 from fpl_agent.plan.optimiser import make_plan
 from fpl_agent.plan.projections import project
+from fpl_agent.prior import PRIOR_DEFAULT_ON, PRIOR_SETTING, PlayerPrior, build_priors
+from fpl_agent.prior_source import PriorSource, select_prior_targets
 from fpl_agent.progress import RUN_STAGE_BY_NODE, completed_percent, run_progress
 from fpl_agent.rules import gameweek_window
 from fpl_agent.shadow import DisabledOddsSource, OddsSource, ShadowLog, make_run_records
@@ -109,6 +112,22 @@ class State(TypedDict, total=False):
 
 SnapshotSource = Callable[[], Snapshot]
 TeamSource = Callable[[Snapshot], Team]
+# (snapshot, squad ids, progress(done, total)) -> priors for the squad and candidates
+PriorsFetcher = Callable[[Snapshot, set[int], Callable[[int, int], None]], dict[int, PlayerPrior]]
+
+
+def live_priors(cache_dir: Path, client: FplClient | None = None) -> PriorsFetcher:
+    """Previous-season history for the squad and top candidates, cached for good in `cache_dir`."""
+
+    def fetch(
+        snap: Snapshot, squad_ids: set[int], progress: Callable[[int, int], None]
+    ) -> dict[int, PlayerPrior]:
+        source = PriorSource(client or FplClient(), cache_dir)
+        history = source.history_past(select_prior_targets(snap, squad_ids), progress=progress)
+        finished = sum(1 for e in snap.bootstrap["events"] if e.get("finished"))
+        return build_priors(snap.bootstrap["elements"], history, finished=finished)
+
+    return fetch
 
 
 def live_snapshot(
@@ -146,6 +165,7 @@ class RecommendationWorkflow:
         fetch_team: TeamSource,
         router_factory: Callable[[], Router],
         fetch_used_chips: Callable[[], list[UsedChip] | None] | None = None,
+        fetch_priors: PriorsFetcher | None = None,
         odds_source: OddsSource | None = None,
         fetch_attempts: int = 3,
         retry_delay_s: float = 10.0,
@@ -164,6 +184,7 @@ class RecommendationWorkflow:
     ) -> None:
         self.store, self.snapshots = store, snapshots
         self._fetch_snapshot, self._fetch_team = fetch_snapshot, fetch_team
+        self._fetch_priors = fetch_priors
         self._odds_source = odds_source or DisabledOddsSource()
         self._fetch_used_chips = fetch_used_chips or (
             lambda: load_used_chips(self.store.path.parent / "team.json")
@@ -591,9 +612,31 @@ class RecommendationWorkflow:
                     ) from e
                 self._sleep(self._delay)
         team = self._fetch_team(snap)
+        snap = self._with_priors(s, snap, team)
         path = self.snapshots.save(snap)
         self._snaps[str(path)] = snap
         return {"snapshot_path": str(path), "gameweek": snap.gameweek, "team": _team_doc(team)}
+
+    def _with_priors(self, s: State, snap: Snapshot, team: Team) -> Snapshot:
+        """Add the early-season prior; any failure leaves the Snapshot as it was."""
+        if self._fetch_priors is None or not self.store.get_setting(
+            PRIOR_SETTING, PRIOR_DEFAULT_ON
+        ):
+            return snap
+
+        def progress(done: int, total: int) -> None:
+            self._show_waiting(
+                s,
+                f"First run this season: getting last season's history for {total} players "
+                f"({done} of {total}). Later runs reuse it.",
+            )
+
+        try:
+            squad = {o.player_id for o in team.players}
+            return snap.with_priors(self._fetch_priors(snap, squad, progress))
+        except Exception:  # noqa: BLE001 - the prior is an improvement, never a reason to fail
+            logging.getLogger(__name__).warning("early-season prior unavailable", exc_info=True)
+            return snap
 
     def _interpret(self, s: State) -> State:
         if "rules_override" in s:

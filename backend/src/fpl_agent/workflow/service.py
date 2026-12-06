@@ -36,9 +36,11 @@ from fpl_agent.shortlist import REASON_NODE, Reaction
 from fpl_agent.snapshot import Snapshot, SnapshotStore
 from fpl_agent.workflow.explain import NODE as EXPLAIN_NODE
 from fpl_agent.workflow.graph import (
+    PriorsFetcher,
     RecommendationWorkflow,
     SnapshotSource,
     TeamSource,
+    live_priors,
     live_snapshot,
     new_run_id,
 )
@@ -114,6 +116,7 @@ class WorkflowService:
         fetch_snapshot: SnapshotSource | None = None,
         fetch_team: TeamSource | None = None,
         fetch_used_chips: Callable[[], list[UsedChip] | None] | None = None,
+        fetch_priors: PriorsFetcher | None = None,
         odds_source: OddsSource | None = None,
         router_factory: Callable[[], Router] | None = None,
         tracer: Tracer | None = None,
@@ -129,12 +132,15 @@ class WorkflowService:
         self.router_factory = router_factory or default_router_factory(
             self.data_dir, tracer=self._tracer
         )
+        if fetch_priors is None and fetch_snapshot is None:  # live data: fetch last season's too
+            fetch_priors = live_priors(self.data_dir / "prior-cache")
         self.workflow = RecommendationWorkflow(
             store=self.store,
             snapshots=self.snapshots,
             fetch_snapshot=fetch_snapshot or live_snapshot(tracer=self._tracer, now=now),
             fetch_team=fetch_team or signed_team_source(self.data_dir / "team.json"),
             fetch_used_chips=fetch_used_chips,
+            fetch_priors=fetch_priors,
             odds_source=odds_source,
             router_factory=self.router_factory,
             tracer=self._tracer,

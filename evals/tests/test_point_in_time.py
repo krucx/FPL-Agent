@@ -259,3 +259,23 @@ def test_replay_keeps_the_owners_target_picks_for_scoring_only():
     assert history.raw["picks_before_gameweek"] == {"picks": [{"element": 2, "position": 1}]}
     assert history.raw["picks_for_gameweek"] == {"picks": [{"element": 3, "position": 1}]}
     assert history.owner_override_points == 61
+
+
+def test_prior_variant_attaches_previous_season_priors_only_when_asked():
+    history = _history([_row(1, 90, 6), _row(2, 90, 2)])
+    history.raw["history_past"] = {
+        1: [{"season_name": "2025/26", "total_points": 180, "minutes": 2700}]
+    }
+    assert _snapshot_from_history(history).priors == {}
+    prior = _snapshot_from_history(history, prior=True).priors[1]
+    assert prior.points_per_90 == 6.0
+    # Past seasons never change, so the prior cannot leak the replayed Gameweek's outcome.
+    history.raw["player_history"][1] += [_row(GAMEWEEK, 90, 20)]
+    assert _snapshot_from_history(history, prior=True).priors == {1: prior}
+
+
+def test_a_player_with_no_previous_history_gets_the_band_average_in_the_replay():
+    history = _history([_row(1, 90, 6), _row(2, 90, 2)])
+    history.raw["history_past"] = {1: []}
+    prior = _snapshot_from_history(history, prior=True).priors[1]
+    assert prior.points_per_90 == 4.0  # the only player of that band: 8 points in 180 minutes

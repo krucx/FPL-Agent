@@ -14,6 +14,15 @@ _BRACED_VALUE = re.compile(r"\{([^{}]*)\}")
 _NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*\Z")
 _VERSION = re.compile(r"v([0-9]+)\Z")
 
+# A prompt is promoted only after a paired evaluation supports it. Until then, shipped v2
+# files remain explicitly selectable while live Runs retain the accepted v1 behavior.
+DEFAULT_PROMPT_VERSIONS: dict[str, str] = {
+    "explain": "v1",
+    "interpret": "v1",
+    "shortlist-reasons": "v1",
+    "retrospective": "v1",
+}
+
 
 @dataclass(frozen=True)
 class Prompt:
@@ -47,7 +56,7 @@ def prompt_identity(
 def load_prompt(
     name: str, version: str | None = None, *, prompt_root: Path | None = None
 ) -> Prompt:
-    """Load a named prompt version, defaulting to the newest available file."""
+    """Load a named version, defaulting to its evaluated promotion or newest available file."""
     if not _NAME.fullmatch(name):
         raise ValueError(f"unknown prompt name {name!r}")
     prompt_dir = (prompt_root or Path(str(files("fpl_agent").joinpath("prompt_files")))) / name
@@ -57,7 +66,9 @@ def load_prompt(
         (path for path in prompt_dir.glob("*.toml") if _VERSION.fullmatch(path.stem)),
         key=lambda path: int(_VERSION.fullmatch(path.stem).group(1)),  # type: ignore[union-attr]
     )
-    selected_version = _normalize_version(name, version) if version else None
+    selected_version = (
+        _normalize_version(name, version) if version else DEFAULT_PROMPT_VERSIONS.get(name)
+    )
     selected = next((p for p in candidates if p.stem == selected_version), None)
     if selected_version and selected is None:
         raise ValueError(f"unknown version {version!r} for prompt {name!r}")

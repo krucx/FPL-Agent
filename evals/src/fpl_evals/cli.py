@@ -142,6 +142,16 @@ def main(
                 continue
             results.append(result)
             print(f"GW{gameweek}: {result.get('judge_status')} ({result.get('llm_calls')} calls)")
+            expected_prompts = {"explain", "interpret", "shortlist-reasons", "retrospective"}
+            if (
+                result.get("judge_status") != "scored"
+                or set(result.get("judge_results", {})) != expected_prompts
+            ):
+                print(
+                    f"Stopping after GW{gameweek}: incomplete prompt judge batch; "
+                    f"scored {len(set(result.get('judge_results', {})) & expected_prompts)}/4 prompts."
+                )
+                break
             if status not in (0, 1):
                 print(f"GW{gameweek}: replay exited {status}", file=sys.stderr)
         args.output.parent.mkdir(parents=True, exist_ok=True)

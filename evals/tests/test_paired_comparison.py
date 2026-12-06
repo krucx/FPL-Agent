@@ -116,6 +116,20 @@ def test_a_variant_patch_is_active_only_while_its_plan_is_made():
     assert entered == ["in", "out", "in", "out"]
 
 
+def test_minutes_and_strength_variants_run_alone_and_together_at_both_weights():
+    from fpl_evals.season import VARIANTS
+
+    assert VARIANTS["minutes-from-starts"].minutes_from_starts is True
+    assert VARIANTS["minutes-from-starts"].team_strength is False
+    assert VARIANTS["team-strength"].minutes_from_starts is False
+    assert VARIANTS["team-strength"].team_strength is True
+    assert VARIANTS["team-strength"].strength_blend_weight == 0.5
+    assert VARIANTS["team-strength-full"].strength_blend_weight == 1.0
+    assert VARIANTS["minutes-and-team-strength"].minutes_from_starts is True
+    assert VARIANTS["minutes-and-team-strength"].team_strength is True
+    assert VARIANTS["minutes-and-team-strength-full"].strength_blend_weight == 1.0
+
+
 def test_compare_command_prints_the_paired_summary_and_saves_both_seasons(
     monkeypatch, tmp_path, capsys
 ):
@@ -179,6 +193,14 @@ def test_variant_settings_reach_the_replay_store_and_older_variants_keep_the_mar
     from fpl_evals.season import VARIANTS
 
     for name in ("baseline", "blind", "prior"):
+        assert VARIANTS[name].settings == {HIT_EVIDENCE_SETTING: False}
+    for name in (
+        "minutes-from-starts",
+        "team-strength",
+        "team-strength-full",
+        "minutes-and-team-strength",
+        "minutes-and-team-strength-full",
+    ):
         assert VARIANTS[name].settings == {HIT_EVIDENCE_SETTING: False}
     assert HIT_EVIDENCE_SETTING not in VARIANTS["prior-hits"].settings
     assert VARIANTS["prior-hits"].prior is True

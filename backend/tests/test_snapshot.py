@@ -21,6 +21,31 @@ def test_build_records_raw_responses_timestamps_and_gw(make_client, now):
     assert snap.responses["/bootstrap-static/"].body == load("bootstrap-static.json")
 
 
+def test_optional_minutes_history_is_part_of_the_snapshot(routes, transport, now):
+    from fpl_agent.fpl_client import FplClient
+
+    bootstrap = routes["/api/bootstrap-static/"]
+    bootstrap["events"].append(
+        {"id": 11, "finished": True, "data_checked": True, "deadline_time": "2026-11-20T10:00:00Z"}
+    )
+    for gameweek in (11, 12):
+        routes[f"/api/event/{gameweek}/live/"] = {
+            "elements": [{"id": 1, "stats": {"starts": 1, "minutes": 90}}]
+        }
+    client = FplClient(transport=transport, min_interval_s=0, wall_clock=lambda: now)
+
+    snap = build_snapshot(client, include_recent_minutes=True)
+
+    assert snap.responses["/event/11/live/"].body["elements"][0]["stats"] == {
+        "starts": 1,
+        "minutes": 90,
+    }
+    assert snap.responses["/event/12/live/"].body["elements"][0]["stats"] == {
+        "starts": 1,
+        "minutes": 90,
+    }
+
+
 def test_fresh_snapshot_validates(make_client, now):
     assert validate(make(make_client), now=now) == []
 

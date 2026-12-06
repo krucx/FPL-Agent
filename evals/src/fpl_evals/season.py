@@ -47,6 +47,9 @@ class ReplayVariant:
     description: str
     availability: str = "estimated"
     prior: bool = False  # add the early-season prior (previous-season history) to the Snapshot
+    minutes_from_starts: bool = False
+    team_strength: bool = False
+    strength_blend_weight: float = 0.5
     patch: Callable[[], AbstractContextManager[Any]] = field(default=nullcontext)
     # AgentStore settings for this variant's replay; a setting left out keeps the product default.
     settings: dict[str, Any] = field(default_factory=dict)
@@ -89,6 +92,40 @@ VARIANTS: dict[str, ReplayVariant] = {
             "The prior variant plus the extra Hit margin for few matches played (#135): a Hit "
             "must clear its cost and margin plus a margin that fades as Gameweeks are played.",
             prior=True,
+        ),
+        ReplayVariant(
+            "minutes-from-starts",
+            "Start and substitute appearance rates with recency-weighted minutes.",
+            minutes_from_starts=True,
+            settings=_NO_EVIDENCE_MARGIN,
+        ),
+        ReplayVariant(
+            "team-strength",
+            "Fixture difficulty blended with Snapshot club attack and defence strength (w=0.5).",
+            team_strength=True,
+            settings=_NO_EVIDENCE_MARGIN,
+        ),
+        ReplayVariant(
+            "team-strength-full",
+            "Snapshot club attack and defence strength without fixture difficulty (w=1.0).",
+            team_strength=True,
+            strength_blend_weight=1.0,
+            settings=_NO_EVIDENCE_MARGIN,
+        ),
+        ReplayVariant(
+            "minutes-and-team-strength",
+            "Minutes from starts and fixture strength blended at w=0.5.",
+            minutes_from_starts=True,
+            team_strength=True,
+            settings=_NO_EVIDENCE_MARGIN,
+        ),
+        ReplayVariant(
+            "minutes-and-team-strength-full",
+            "Minutes from starts and fixture strength with w=1.0.",
+            minutes_from_starts=True,
+            team_strength=True,
+            strength_blend_weight=1.0,
+            settings=_NO_EVIDENCE_MARGIN,
         ),
     )
 }
@@ -136,9 +173,7 @@ def replay_gameweek(
     if not prior_picks.get("picks"):
         raise ValueError("the preceding squad is unavailable")
     with variant.patch():
-        plan = _deterministic_plan(
-            history, preferences, variant.availability, variant.prior, variant.settings
-        )
+        plan = _deterministic_plan(history, preferences, variant)
     actual_plan = _picks_plan(
         history.raw.get("picks_for_gameweek") or {},
         history.raw.get("transfers_for_gameweek", []),
@@ -195,6 +230,9 @@ def summarise(
         "replay": {
             "availability": variant.availability,
             "prior": variant.prior,
+            "minutes_from_starts": variant.minutes_from_starts,
+            "team_strength": variant.team_strength,
+            "strength_blend_weight": variant.strength_blend_weight,
             "settings": variant.settings,
             "candidate_pool": (
                 "every player with an earlier match; the optimiser keeps its top "
@@ -294,19 +332,20 @@ def _skip(gameweek: int, error: Exception) -> dict[str, Any]:
 
 
 def _deterministic_plan(
-    history: HistoryReplay,
-    preferences: Preferences,
-    availability: str,
-    prior: bool = False,
-    settings: dict[str, Any] | None = None,
+    history: HistoryReplay, preferences: Preferences, variant: ReplayVariant
 ) -> dict[str, Any]:
-    snapshot = _snapshot_from_history(history, availability=availability, prior=prior)
+    snapshot = _snapshot_from_history(
+        history, availability=variant.availability, prior=variant.prior
+    )
     team = _team_from_history(history)
     with tempfile.TemporaryDirectory(prefix="fpl-eval-deterministic-") as temporary:
         store = AgentStore(Path(temporary) / "agent.db")
         store.save_preferences(preferences)
-        for key, value in (settings or {}).items():
+        for key, value in variant.settings.items():
             store.set_setting(key, value)
+        store.set_setting("projection_minutes_from_starts", variant.minutes_from_starts)
+        store.set_setting("projection_team_strength", variant.team_strength)
+        store.set_setting("projection_strength_blend_weight", variant.strength_blend_weight)
 
         def forbidden_router() -> Any:
             raise AssertionError("the deterministic workflow attempted to construct an LLM router")

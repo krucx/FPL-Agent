@@ -11,6 +11,7 @@ from typing import Any
 from fpl_agent.fpl_client import FplResponse
 from fpl_agent.llm.router import Router
 from fpl_agent.plan import OwnedPlayer, Team
+from fpl_agent.plan.projections import recent_minutes_profile
 from fpl_agent.prior import build_priors
 from fpl_agent.prior_source import select_prior_targets
 from fpl_agent.snapshot import Snapshot
@@ -180,6 +181,9 @@ def _snapshot_from_history(
             original.get("cost_change_start", 0)
         )
         player.update(_season_to_date(rows))
+        minutes_profile = recent_minutes_profile(rows)
+        if minutes_profile is not None:
+            player["recent_minutes_profile"] = minutes_profile
         if rows:
             last = rows[-1]
             fixture = fixtures_by_id.get(int(last.get("fixture", 0)))

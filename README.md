@@ -15,20 +15,21 @@ Needs `uv` (Python 3.11+) and Node 20+.
 | `make install` | install backend, evals and frontend dependencies |
 | `make check` | lint and test everything (backend, evals, frontend, infra) |
 | `make lint` / `make test` | one half of `check` |
-| `make snapshot` | fetch the next Gameweek's FPL data, check it is current, store a Snapshot, print the next Deadline and when it was taken |
+| `make snapshot` | fetch and check the next Gameweek's FPL data, then print the next Deadline and when it was taken |
 | `make health` | scan: API reachable, next Deadline, chips open; recorded as an OpenTelemetry trace |
 
 Public Snapshot and health requests are read-only. Signed-in private team reads and approved
 applies use the isolated applier; apply is dry-run by default and no write occurs without owner
-approval (or the enabled no-Hit/no-Chip auto-apply setting). Snapshots and traces go to `data/`
-(git-ignored); `fpl-agent snapshot --retain N` keeps five Gameweeks by default. A stale or
-inconsistent Snapshot is refused with the reasons and nothing is stored.
+approval (or the enabled no-Hit/no-Chip auto-apply setting). Run Snapshots and traces go to `data/`
+(git-ignored); Snapshots are retained with their Runs for grounding and checkpoint resume. App
+loads fetch current FPL data before building the review Plan and player views. A stale or
+inconsistent Snapshot is refused with the reasons.
 
 Layout: `backend/` (Python), `frontend/` (React, Vite, TypeScript), `evals/`, `infra/`, `docs/`.
 
 ## Review page (localhost)
 
-`make snapshot`, either sign in with `make fpl-login` or put your team in `data/team.json` (`bank`,
+To start, either sign in with `make fpl-login` or put your team in `data/team.json` (`bank`,
 `free_transfers`, optional `captain` and `vice_captain`, `players: [{id, selling_price}]` x15), then run `cd backend && uv run fpl-agent
 --data-dir ../data serve` and, for development, `cd frontend && npm run dev` (proxies `/api`).
 `npm run build` lets `serve` host the page itself. It binds to 127.0.0.1 only. Approve checks the
@@ -42,6 +43,14 @@ the refresh token and stores only the rotated token in the private credential fi
 directory and a 0600 file. It also deletes the retired Keychain item once. The native app and the
 Docker containers share that one file and its lock file (ADR 0007). The signed-in account supplies the team id
 from `/api/me/`; `FPL_TEAM_ID` is only an optional override.
+
+The optional post-Gameweek odds shadow signal uses [The Odds API](https://the-odds-api.com/).
+Create a free account and API key, then run `make odds-key` to save it securely at
+`~/.config/fpl-agent/odds-api-key` (0600). The key is never stored in this repository or `.env`.
+Docker reads that file from the shared `FPL_CREDENTIAL_DIR`; restart the app after adding the key.
+Without the file, Runs continue normally and log that odds are disabled. The shadow report
+compares implied clean-sheet probability with finished fixture results and the projection's
+clean-sheet points term.
 
 Apply is dry-run by default. To enable an approved apply locally, create the ignored
 `data/apply-settings.json` with `{"dry_run": false}`. Transfers remain on the manual checklist

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,7 @@ from fpl_agent.workflow import (
     RecommendationWorkflow,
     Run,
 )
+from fpl_agent.workflow.preferences import to_plan_rules
 from plan_helpers import TAKEN, team
 
 
@@ -41,10 +43,22 @@ def make_workflow(tmp_path: Path, script: list[object], **kw: Any) -> Recommenda
 def test_runs_from_fetch_to_an_explained_plan(tmp_path: Path) -> None:
     store = AgentStore(tmp_path / "agent.db")
     store.save_preferences(Preferences(strategy="play it safe"))
+    snap = league_snapshot()
+    owned_id = team().players[0].player_id
+    owned = next(player for player in snap.bootstrap["elements"] if player["id"] == owned_id)
+    owned.update(
+        {
+            "ep_next": "2.5",
+            "corners_and_indirect_freekicks_order": 2,
+            "direct_freekicks_order": 1,
+            "penalties_order": 1,
+        }
+    )
     wf = make_workflow(
         tmp_path,
         [reply({**NO_OPINION, "risk_aversion": 1.0}), reply(GOOD_EXPLANATION)],
         store=store,
+        snap=snap,
     )
 
     run = wf.run()
@@ -60,6 +74,21 @@ def test_runs_from_fetch_to_an_explained_plan(tmp_path: Path) -> None:
     assert store.get_run(run.run_id) == run
     # the run's Snapshot is kept for audit
     assert SnapshotStore(tmp_path).gameweeks() == [14]
+    shadow_rows = [
+        json.loads(line) for line in (tmp_path / "shadow-signals.jsonl").read_text().splitlines()
+    ]
+    assert len(shadow_rows) == 15 + len(run.shortlist) - sum(
+        int(row["player_id"] in {p.player_id for p in team().players}) for row in run.shortlist
+    )
+    assert {row["player_id"] for row in shadow_rows} >= {p.player_id for p in team().players}
+    owned_row = next(row for row in shadow_rows if row["player_id"] == owned_id)
+    assert owned_row["signals"] == {
+        "ep_next": 2.5,
+        "corners_and_indirect_freekicks_order": 2,
+        "direct_freekicks_order": 1,
+        "penalties_order": 1,
+        "odds": {},
+    }
 
 
 def test_successful_run_fetches_recorded_http_responses_and_finishes_without_fallback(
@@ -509,3 +538,90 @@ def test_a_run_still_waiting_after_the_retry_window_says_so_without_the_deadline
     assert run.failure is not None
     assert "FPL has not opened Gameweek 15 yet" in run.failure["message"]
     assert "Deadline" not in run.failure["message"]
+
+
+def test_failed_odds_fetch_does_not_fail_run(tmp_path: Path) -> None:
+    class FailingOdds:
+        def fetch(self, _fixtures):
+            raise RuntimeError("provider unavailable")
+
+    run = make_workflow(
+        tmp_path,
+        [reply(GOOD_EXPLANATION)],
+        odds_source=FailingOdds(),
+    ).run()
+
+    assert run.status == "done"
+    assert any("Betting odds unavailable" in notice for notice in run.notices)
+
+
+# ---- early-season prior (#132) ----------------------------------------------------------------
+
+
+def _priors_source(seen: list[Any], *, fail: bool = False) -> Any:
+    from fpl_agent.prior import PlayerPrior
+
+    def fetch(snap: Snapshot, squad_ids: set[int], progress: Any) -> dict[int, PlayerPrior]:
+        seen.append((snap.gameweek, set(squad_ids)))
+        progress(0, 2)
+        if fail:
+            raise RuntimeError("FPL down")
+        progress(2, 2)
+        return {next(iter(squad_ids)): PlayerPrior(3.0, 0.9)}
+
+    return fetch
+
+
+def test_priors_are_fetched_for_the_squad_and_kept_on_the_stored_snapshot(tmp_path: Path) -> None:
+    seen: list[Any] = []
+    wf = make_workflow(
+        tmp_path, [reply(NO_OPINION), reply(GOOD_EXPLANATION)], fetch_priors=_priors_source(seen)
+    )
+    run = wf.run()
+    assert run.status == "done"
+    assert seen[0][1] == {p.player_id for p in team().players}
+    saved = SnapshotStore(tmp_path).latest()
+    assert saved is not None and len(saved.priors) == 1
+
+
+def test_priors_off_means_no_fetch_and_the_old_projection(tmp_path: Path) -> None:
+    seen: list[Any] = []
+    store = AgentStore(tmp_path / "agent.db")
+    store.set_setting("early_season_prior", False)
+    wf = make_workflow(
+        tmp_path,
+        [reply(NO_OPINION), reply(GOOD_EXPLANATION)],
+        store=store,
+        fetch_priors=_priors_source(seen),
+    )
+    assert wf.run().status == "done"
+    assert seen == []
+    saved = SnapshotStore(tmp_path).latest()
+    assert saved is not None and saved.priors == {}
+
+
+def test_a_failed_prior_fetch_never_fails_the_run(tmp_path: Path) -> None:
+    seen: list[Any] = []
+    wf = make_workflow(
+        tmp_path,
+        [reply(NO_OPINION), reply(GOOD_EXPLANATION)],
+        fetch_priors=_priors_source(seen, fail=True),
+    )
+    assert wf.run().status == "done"
+    saved = SnapshotStore(tmp_path).latest()
+    assert saved is not None and saved.priors == {}
+
+
+def test_the_evidence_margin_is_in_the_run_rules_and_the_setting_turns_it_off(
+    tmp_path: Path,
+) -> None:
+    on = make_workflow(tmp_path / "on", [reply(NO_OPINION), reply(GOOD_EXPLANATION)])
+    result = on.run()
+    assert result.status == "done"
+    assert to_plan_rules(on.store.latest_run().rules).hit_evidence_margin > 0
+
+    store = AgentStore(tmp_path / "agent.db")
+    store.set_setting("hit_evidence_margin", False)
+    off = make_workflow(tmp_path / "off", [reply(NO_OPINION), reply(GOOD_EXPLANATION)], store=store)
+    assert off.run().status == "done"
+    assert to_plan_rules(off.store.latest_run().rules).hit_evidence_margin == 0.0

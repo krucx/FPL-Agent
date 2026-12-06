@@ -5,12 +5,13 @@ from __future__ import annotations
 import json
 import os
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from fpl_agent.fpl_client import FplClient, FplResponse
+from fpl_agent.prior import PlayerPrior
 from fpl_agent.rules import SeasonRules, gameweek_window
 
 PATHS = ("/bootstrap-static/", "/fixtures/")
@@ -51,6 +52,12 @@ class Snapshot:
     gameweek: int
     taken_at: datetime
     responses: dict[str, FplResponse]
+    # Early-season priors (FPL previous-season history) for the squad and candidates; empty when
+    # none were fetched, in which case projections use this season's figures alone.
+    priors: dict[int, PlayerPrior] = field(default_factory=dict)
+
+    def with_priors(self, priors: dict[int, PlayerPrior]) -> Snapshot:
+        return replace(self, priors=dict(priors))
 
     @property
     def bootstrap(self) -> dict[str, Any]:
@@ -65,7 +72,7 @@ class Snapshot:
         return SeasonRules.from_bootstrap(self.bootstrap)
 
 
-def build_snapshot(client: FplClient) -> Snapshot:
+def build_snapshot(client: FplClient, *, include_recent_minutes: bool = False) -> Snapshot:
     """Fetch the responses; raises StaleSnapshotError if they are malformed or have no next GW."""
     responses = {p: client.get(p) for p in PATHS}
     try:
@@ -74,6 +81,17 @@ def build_snapshot(client: FplClient) -> Snapshot:
         raise StaleSnapshotError([f"bootstrap-static is malformed: missing {e}"]) from e
     if rules.next_gameweek is None:
         raise StaleSnapshotError(["no next Gameweek in the FPL data"])
+    if include_recent_minutes:
+        prior_gameweeks = sorted(
+            int(event["id"])
+            for event in responses["/bootstrap-static/"].body["events"]
+            if event.get("finished")
+            and event.get("data_checked", True)
+            and int(event["id"]) < rules.next_gameweek
+        )[-5:]
+        for gameweek in prior_gameweeks:
+            path = f"/event/{gameweek}/live/"
+            responses[path] = client.get(path)
     taken = max(r.fetched_at for r in responses.values())
     return Snapshot(rules.next_gameweek, taken, responses)
 
@@ -128,6 +146,8 @@ class SnapshotStore:
                 for p, r in snap.responses.items()
             },
         }
+        if snap.priors:
+            doc["priors"] = {str(pid): prior.to_doc() for pid, prior in snap.priors.items()}
         tmp = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
         tmp.write_text(json.dumps(doc))
         os.replace(tmp, path)
@@ -163,4 +183,5 @@ class SnapshotStore:
                 p: FplResponse(p, datetime.fromisoformat(r["fetched_at"]), r["body"])
                 for p, r in doc["responses"].items()
             },
+            {int(pid): PlayerPrior.from_doc(d) for pid, d in doc.get("priors", {}).items()},
         )

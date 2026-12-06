@@ -36,12 +36,12 @@ from fpl_agent.plan import (
 from fpl_agent.review.checklist import build_checklist
 from fpl_agent.review.view import Squad, current_team_view, fixture_grid, plan_view, swap_candidates
 from fpl_agent.rules import gameweek_window, is_final
-from fpl_agent.snapshot import GameweekNotOpenError, Snapshot, SnapshotStore, not_open_message
+from fpl_agent.snapshot import GameweekNotOpenError, Snapshot, not_open_message
 from fpl_agent.workflow.store import AgentStore
 
 
 class NoSnapshotError(Exception):
-    """No stored Snapshot, or no team file, to review."""
+    """Current FPL data or the owner's team data is unavailable for review."""
 
 
 class UnknownPlanError(KeyError):
@@ -54,21 +54,6 @@ class EditError(ValueError):
 
 class ChipError(ValueError):
     """The chip confirmation does not match what the Plan recommends."""
-
-
-class SnapshotExpiredError(Exception):
-    """The stored Snapshot is from before a Deadline that has passed; a fresh one is needed.
-
-    Not a failure: the owner's team is locked for `in_play`, and a Run fetches the Snapshot for
-    `target`, the Gameweek FPL opens next."""
-
-    def __init__(self, in_play: int | None, target: int | None) -> None:
-        self.in_play, self.target = in_play, target
-        locked = f"Gameweek {in_play}" if in_play else "The Gameweek"
-        nxt = f"Gameweek {target}" if target else "the next Gameweek"
-        self.locked = f"{locked} is in play and locked"
-        self.message = f"{self.locked}. Getting FPL data for {nxt}."
-        super().__init__(self.message)
 
 
 class StalePlanError(Exception):
@@ -153,6 +138,17 @@ class ReviewService:
         self._state_run_id: str | None = None
         self._load_state()
 
+    def _project(self, snap: Snapshot, horizon: int, risk_aversion: float) -> dict[int, Projection]:
+        store = AgentStore(self._dir / "agent.db")
+        return project(
+            snap,
+            horizon,
+            risk_aversion,
+            minutes_from_starts=bool(store.get_setting("projection_minutes_from_starts", True)),
+            team_strength=bool(store.get_setting("projection_team_strength", False)),
+            strength_blend_weight=float(store.get_setting("projection_strength_blend_weight", 0.5)),
+        )
+
     # ---- open -----------------------------------------------------------------------------
 
     def review(self) -> dict[str, Any]:
@@ -167,18 +163,23 @@ class ReviewService:
             # The Plan's Gameweek is locked now; it is replaced by one for the next Gameweek.
             self.invalidate()
         self._state_run_id = current_run_id
+        current_snapshot: Snapshot | None = None
         if self._cached_review is not None:
-            cached = deepcopy(self._cached_review)
-            cached["dry_run"] = self._dry_run
-            cached["transfers_write_verified"] = self._transfers_write_verified
-            return cached
-        snap = self._latest()
+            current_snapshot = self._latest()
+            current_record = self._records.get(self._cached_review["plan"]["id"])
+            if current_record is not None and current_record.snap == current_snapshot:
+                cached = deepcopy(self._cached_review)
+                cached["dry_run"] = self._dry_run
+                cached["transfers_write_verified"] = self._transfers_write_verified
+                return cached
+            self.invalidate()
+        snap = current_snapshot or self._latest()
         team, cap, vice, used_chips = self._team_data()
         rules = self._rules()
-        sq = Squad(snap, project(snap, rules.horizon, rules.risk_aversion))
+        sq = Squad(snap, self._project(snap, rules.horizon, rules.risk_aversion))
         chips = self._chip_advice(snap, team, used_chips, sq.proj)
         chip = chips.recommended.name if chips.recommended else None
-        plan = make_plan(snap, team, rules, chip=chip)
+        plan = make_plan(snap, team, rules, projections=sq.proj, chip=chip)
         lock_sources, ban_sources = self._constraint_sources(snap, rules)
         record = _Record(
             plan,
@@ -268,12 +269,14 @@ class ReviewService:
         )
         if not reasons:
             return {"valid": True, "reasons": []}
-        old_squad = Squad(rec.snap, project(rec.snap, rec.rules.horizon, rec.rules.risk_aversion))
+        old_squad = Squad(
+            rec.snap, self._project(rec.snap, rec.rules.horizon, rec.rules.risk_aversion)
+        )
         old_view = self._plan_view(old_squad, rec, store=False)
-        squad = Squad(latest, project(latest, rec.rules.horizon, rec.rules.risk_aversion))
+        squad = Squad(latest, self._project(latest, rec.rules.horizon, rec.rules.risk_aversion))
         chips = self._chip_advice(latest, team, used_chips, squad.proj)
         chip = chips.recommended.name if chips.recommended else None
-        plan = make_plan(latest, team, rec.rules, chip=chip)
+        plan = make_plan(latest, team, rec.rules, projections=squad.proj, chip=chip)
         if rec.captain_override is not None:
             plan = self._with_captain(squad, plan, rec.captain_override, strict=False, chip=chip)
         if rec.vice_override is not None:
@@ -409,12 +412,18 @@ class ReviewService:
             )
             rules = replace(rules, locks=rules.locks - {out_id})
             try:
-                plan = make_plan(rec.snap, rec.team, rules, chip=rec.chip)
+                plan = make_plan(
+                    rec.snap,
+                    rec.team,
+                    rules,
+                    projections=self._project(rec.snap, rules.horizon, rules.risk_aversion),
+                    chip=rec.chip,
+                )
             except LocksClashError as e:
                 raise EditError("that swap clashes with: " + "; ".join(e.clashing)) from e
             except ValueError as e:
                 raise EditError(str(e)) from e
-        sq = Squad(rec.snap, project(rec.snap, rules.horizon, rules.risk_aversion))
+        sq = Squad(rec.snap, self._project(rec.snap, rules.horizon, rules.risk_aversion))
         if captain is not None:
             override = captain
         if override is not None:
@@ -477,7 +486,7 @@ class ReviewService:
             if rec.manual_edits and replacing_squad and not confirm_discard:
                 raise EditError("confirm replacing your manual edits before choosing this Chip")
 
-            projection = project(rec.snap, rec.rules.horizon, rec.rules.risk_aversion)
+            projection = self._project(rec.snap, rec.rules.horizon, rec.rules.risk_aversion)
             squad = Squad(rec.snap, projection)
             manual_edits = rec.manual_edits and not replacing_squad
             if (
@@ -577,7 +586,9 @@ class ReviewService:
             if len(kinds) != 1 or len(edit) != 1:
                 raise EditError("make exactly one edit at a time")
             kind = kinds[0]
-            sq = Squad(rec.snap, project(rec.snap, rec.rules.horizon, rec.rules.risk_aversion))
+            sq = Squad(
+                rec.snap, self._project(rec.snap, rec.rules.horizon, rec.rules.risk_aversion)
+            )
             if kind == "lineup":
                 move = edit[kind]
                 out_id, in_id = move.get("out"), move.get("in")
@@ -691,7 +702,11 @@ class ReviewService:
         if problems:
             raise EditError("the edited Plan failed grounding validation: " + "; ".join(problems))
         return self._plan_view(
-            Squad(rec.snap, project(rec.snap, rec.rules.horizon, rec.rules.risk_aversion)), new
+            Squad(
+                rec.snap,
+                self._project(rec.snap, rec.rules.horizon, rec.rules.risk_aversion),
+            ),
+            new,
         )
 
     @staticmethod
@@ -780,7 +795,7 @@ class ReviewService:
                 raise EditError("transfers must preserve the squad's position limits")
             outs.remove(matching)
             player_in, player_out = players[incoming], players[matching]
-            projections = project(rec.snap, rec.rules.horizon, rec.rules.risk_aversion)
+            projections = self._project(rec.snap, rec.rules.horizon, rec.rules.risk_aversion)
             points_diff = (
                 projections[incoming].by_gameweek[rec.plan.gameweek]
                 - projections[matching].by_gameweek[rec.plan.gameweek]
@@ -883,15 +898,12 @@ class ReviewService:
                     "Deadline."
                 ]
             ) from e
-        except SnapshotExpiredError as e:
-            reason = f"{e.locked}. Run the recommendation to plan the next one."
-            raise StalePlanError([reason]) from e
         blocked = _approval(latest)["reason"]
         if blocked:
             reasons.append(blocked)
         if reasons:
             raise StalePlanError(reasons)
-        sq = Squad(rec.snap, project(rec.snap, rec.rules.horizon, rec.rules.risk_aversion))
+        sq = Squad(rec.snap, self._project(rec.snap, rec.rules.horizon, rec.rules.risk_aversion))
         view = self._plan_view(sq, rec, store=False)
         view["chip"] = rec.chip if play_chip else None
         if (plan_id, view["chip"]) not in self._approved:
@@ -940,16 +952,8 @@ class ReviewService:
 
     def _latest(self) -> Snapshot:
         if self._fetch_snapshot is not None:
-            snap = self._fetch_snapshot()
-            SnapshotStore(self._dir).save(snap)
-            return snap
-        stored_snap = SnapshotStore(self._dir).latest()
-        if stored_snap is None:
-            raise NoSnapshotError("no stored Snapshot; run `fpl-agent snapshot` first")
-        window = gameweek_window(stored_snap.bootstrap, now=self._now())
-        if window.opening:
-            raise SnapshotExpiredError(window.in_play, window.target)
-        return stored_snap
+            return self._fetch_snapshot()
+        raise NoSnapshotError("current FPL data is unavailable; refresh the app after reconnecting")
 
     def _team_data(self) -> tuple[Team, int | None, int | None, list[UsedChip] | None]:
         if self._fetch_account is not None:

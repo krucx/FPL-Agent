@@ -8,7 +8,7 @@ import json
 from fastapi.testclient import TestClient
 
 from fpl_agent.api import create_app
-from fpl_agent.snapshot import GameweekNotOpenError, Snapshot, SnapshotStore
+from fpl_agent.snapshot import GameweekNotOpenError, Snapshot
 from gw_phases import JUST_AFTER_DEADLINE
 from plan_helpers import (
     GW,
@@ -60,7 +60,6 @@ def test_during_the_live_gameweek_the_review_plans_the_next_one_and_labels_the_l
     tmp_path,
 ):
     write_team(tmp_path)
-    SnapshotStore(tmp_path).save(snapshot(owned_players(universe())))
     clock = [BEFORE]
     source = Source(snapshot(owned_players(universe())))
     client = app(tmp_path, clock, source)
@@ -86,21 +85,14 @@ def test_during_the_live_gameweek_the_review_plans_the_next_one_and_labels_the_l
     assert approved.status_code == 200 and approved.json()["gameweek"] == NEXT_GW
 
 
-def test_an_expired_stored_snapshot_asks_for_a_refresh_instead_of_failing(tmp_path):
+def test_review_requires_a_current_fpl_source_instead_of_loading_a_saved_snapshot(tmp_path):
     write_team(tmp_path)
-    SnapshotStore(tmp_path).save(snapshot(owned_players(universe())))
     clock = [BEFORE]
     client = app(tmp_path, clock)
-    assert client.get("/api/review").status_code == 200
-
-    clock[0] = LIVE_TAKEN
     r = client.get("/api/review")
 
-    assert r.status_code == 409
-    detail = r.json()["detail"]
-    assert detail["code"] == "snapshot_expired"
-    assert detail["gameweek_in_play"] == GW
-    assert "Deadline has passed" not in detail["message"]
+    assert r.status_code == 503
+    assert "current FPL data is unavailable" in r.json()["detail"]
 
 
 def test_while_fpl_lags_the_review_says_it_is_retrying(tmp_path):
@@ -136,7 +128,7 @@ def test_a_plan_open_when_the_deadline_passes_cannot_be_approved_and_says_why(tm
     assert not (tmp_path / "approvals.jsonl").exists()
 
 
-def test_when_the_gameweek_in_play_finishes_the_plan_is_flagged_and_an_edited_one_kept(tmp_path):
+def test_when_fresh_fpl_data_changes_the_review_rebuilds_its_plan(tmp_path):
     write_team(tmp_path)
     clock = [LIVE_TAKEN]
     source = Source(rolled_snapshot(owned_players(universe())))
@@ -156,7 +148,7 @@ def test_when_the_gameweek_in_play_finishes_the_plan_is_flagged_and_an_edited_on
         for reason in revalidated["reasons"]
     )
     kept = client.get("/api/review").json()["plan"]
-    assert kept["captain"]["id"] == new_captain and kept["edited_by_owner"] is True
+    assert kept["edited_by_owner"] is False
 
 
 def test_approve_follows_what_fpl_allows_for_the_target_gameweek(tmp_path):

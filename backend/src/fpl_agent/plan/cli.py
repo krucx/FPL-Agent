@@ -60,6 +60,18 @@ def _m(tenths: int) -> str:
     return f"{tenths / 10:.1f}m"
 
 
+def _hit_line(plan: Plan) -> str:
+    line = f"  Hit: {plan.hit_cost} points ({plan.hits} extra transfers)"
+    if plan.hits and plan.evidence_margin > 0:
+        played = plan.finished_gameweeks
+        line += (
+            f"; the gain had to clear its cost by margin {plan.hit_margin:.1f} plus "
+            f"{plan.evidence_margin:.1f} more because only {played} "
+            f"{'Gameweek has' if played == 1 else 'Gameweeks have'} been played"
+        )
+    return line
+
+
 def render(plan: Plan) -> str:
     n = plan.names
     lines = [f"Plan for Gameweek {plan.gameweek} (Horizon {plan.horizon})"]
@@ -70,7 +82,7 @@ def render(plan: Plan) -> str:
         )
     if not plan.transfers:
         lines.append("  no transfers; free transfer banked")
-    lines.append(f"  Hit: {plan.hit_cost} points ({plan.hits} extra transfers)")
+    lines.append(_hit_line(plan))
     lines.append(
         f"  bank after: {_m(plan.bank_after)}; free transfers next GW: {plan.free_transfers_next}"
     )

@@ -89,6 +89,41 @@ def test_options_list_positions_and_players_from_the_snapshot(client: TestClient
     assert "players" not in body
 
 
+def test_player_views_fetch_current_fpl_data_instead_of_loading_a_saved_snapshot(
+    tmp_path: Path,
+) -> None:
+    saved = league_snapshot()
+    current = league_snapshot()
+    player_id = current.bootstrap["elements"][0]["id"]
+    current.bootstrap["elements"][0]["web_name"] = "Fresh Name"
+    SnapshotStore(tmp_path).save(saved)
+    fetches = 0
+
+    def fetch():
+        nonlocal fetches
+        fetches += 1
+        return current
+
+    svc = WorkflowService(
+        tmp_path,
+        fetch_snapshot=fetch,
+        fetch_team=lambda _s: team(),
+        router_factory=router_factory([]),
+        background=False,
+        review_swipes=False,
+    )
+    app = FastAPI()
+    app.state.workflow = svc
+    app.include_router(workflow_router, prefix="/api")
+    with TestClient(app) as client:
+        options = client.get("/api/preferences/options").json()
+        players = client.get("/api/players").json()
+
+    assert options["gameweek"] == current.gameweek
+    assert next(p for p in players["players"] if p["id"] == player_id)["web_name"] == "Fresh Name"
+    assert fetches == 2
+
+
 def test_players_index_has_snapshot_grounded_details_and_image_fallback_paths(
     client: TestClient,
 ) -> None:
@@ -283,11 +318,13 @@ def test_a_failed_run_shows_the_failure_and_manual_fallback(tmp_path: Path) -> N
 def test_the_app_serves_the_workflow_routes(tmp_path: Path) -> None:
     from fpl_agent.api import create_app
 
-    client = TestClient(create_app(tmp_path, frontend_dist=None))
+    client = TestClient(
+        create_app(tmp_path, frontend_dist=None, fetch_snapshot=lambda: league_snapshot())
+    )
 
     assert client.get("/api/preferences").status_code == 200
     assert client.get("/api/runs/latest").status_code == 404
-    assert client.get("/api/preferences/options").json() == {"gameweek": None, "positions": []}
+    assert client.get("/api/preferences/options").json()["gameweek"] == 14
 
 
 def test_the_app_finishes_a_run_cut_off_by_a_restart(tmp_path: Path) -> None:
@@ -344,7 +381,12 @@ def review_warnings(data_dir: Path) -> list[str]:
     from fpl_agent.api import create_app
 
     client = TestClient(
-        create_app(data_dir, frontend_dist=None, now=lambda: datetime(2026, 12, 4, 12, tzinfo=UTC)),
+        create_app(
+            data_dir,
+            frontend_dist=None,
+            fetch_snapshot=lambda: SnapshotStore(data_dir).latest() or league_snapshot(),
+            now=lambda: datetime(2026, 12, 4, 12, tzinfo=UTC),
+        ),
         base_url="http://localhost",
     )
     return client.get("/api/review").json()["plan"]["warnings"]  # type: ignore[no-any-return]

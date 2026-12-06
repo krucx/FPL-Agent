@@ -10,6 +10,7 @@ adds a notice). No FPL write happens here.
 from __future__ import annotations
 
 import json
+import logging
 import operator
 import os
 import sqlite3
@@ -33,11 +34,22 @@ from fpl_agent.chips import advise as advise_chips
 from fpl_agent.fpl_client import FplApiError, FplClient
 from fpl_agent.llm.backends import redact
 from fpl_agent.llm.router import Router
+from fpl_agent.odds_api import MissingOddsApiKey
 from fpl_agent.plan import LocksClashError, OwnedPlayer, Plan, Projection, Team, Transfer
 from fpl_agent.plan.optimiser import make_plan
-from fpl_agent.plan.projections import project
+from fpl_agent.plan.projections import (
+    AWAY_FACTOR,
+    CLEAN_SHEET_POINTS,
+    DIFFICULTY_STEP,
+    HOME_FACTOR,
+    W_MODEL,
+    project,
+)
+from fpl_agent.prior import PRIOR_DEFAULT_ON, PRIOR_SETTING, PlayerPrior, build_priors
+from fpl_agent.prior_source import PriorSource, select_prior_targets
 from fpl_agent.progress import RUN_STAGE_BY_NODE, completed_percent, run_progress
 from fpl_agent.rules import gameweek_window
+from fpl_agent.shadow import DisabledOddsSource, OddsSource, ShadowLog, make_run_records
 from fpl_agent.shortlist import Reaction, apply_reactions, build_shortlist, reason_cards
 from fpl_agent.snapshot import (
     GameweekNotOpenError,
@@ -53,7 +65,12 @@ from fpl_agent.telemetry import trace_url
 from fpl_agent.workflow.explain import deterministic_explanation, explain_plan
 from fpl_agent.workflow.interpret import LastGood, interpret_preferences
 from fpl_agent.workflow.lessons import apply_lessons
-from fpl_agent.workflow.preferences import to_plan_rules
+from fpl_agent.workflow.preferences import (
+    HIT_EVIDENCE_DEFAULT_ON,
+    HIT_EVIDENCE_SETTING,
+    to_plan_rules,
+    with_hit_evidence,
+)
 from fpl_agent.workflow.store import AgentStore, Run
 
 FPL_TRANSFERS_URL = "https://fantasy.premierleague.com/transfers"
@@ -108,6 +125,22 @@ class State(TypedDict, total=False):
 
 SnapshotSource = Callable[[], Snapshot]
 TeamSource = Callable[[Snapshot], Team]
+# (snapshot, squad ids, progress(done, total)) -> priors for the squad and candidates
+PriorsFetcher = Callable[[Snapshot, set[int], Callable[[int, int], None]], dict[int, PlayerPrior]]
+
+
+def live_priors(cache_dir: Path, client: FplClient | None = None) -> PriorsFetcher:
+    """Previous-season history for the squad and top candidates, cached for good in `cache_dir`."""
+
+    def fetch(
+        snap: Snapshot, squad_ids: set[int], progress: Callable[[int, int], None]
+    ) -> dict[int, PlayerPrior]:
+        source = PriorSource(client or FplClient(), cache_dir)
+        history = source.history_past(select_prior_targets(snap, squad_ids), progress=progress)
+        finished = sum(1 for e in snap.bootstrap["events"] if e.get("finished"))
+        return build_priors(snap.bootstrap["elements"], history, finished=finished)
+
+    return fetch
 
 
 def live_snapshot(
@@ -115,6 +148,7 @@ def live_snapshot(
     *,
     tracer: Tracer | None = None,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
+    include_recent_minutes: Callable[[], bool] = lambda: False,
 ) -> SnapshotSource:
     """Fetch the next-GW Snapshot from the FPL API and refuse a stale or inconsistent one.
 
@@ -125,7 +159,7 @@ def live_snapshot(
         api = client or FplClient()
         if tracer is not None:
             api.set_tracer(tracer)
-        snap = build_snapshot(api)
+        snap = build_snapshot(api, include_recent_minutes=include_recent_minutes())
         check_open(snap, now=now())
         problems = validate(snap, now=now())
         if problems:
@@ -145,6 +179,8 @@ class RecommendationWorkflow:
         fetch_team: TeamSource,
         router_factory: Callable[[], Router],
         fetch_used_chips: Callable[[], list[UsedChip] | None] | None = None,
+        fetch_priors: PriorsFetcher | None = None,
+        odds_source: OddsSource | None = None,
         fetch_attempts: int = 3,
         retry_delay_s: float = 10.0,
         open_wait_attempts: int = 120,  # an hour: FPL took 33 minutes after the GW14 Deadline
@@ -162,6 +198,8 @@ class RecommendationWorkflow:
     ) -> None:
         self.store, self.snapshots = store, snapshots
         self._fetch_snapshot, self._fetch_team = fetch_snapshot, fetch_team
+        self._fetch_priors = fetch_priors
+        self._odds_source = odds_source or DisabledOddsSource()
         self._fetch_used_chips = fetch_used_chips or (
             lambda: load_used_chips(self.store.path.parent / "team.json")
         )
@@ -588,9 +626,31 @@ class RecommendationWorkflow:
                     ) from e
                 self._sleep(self._delay)
         team = self._fetch_team(snap)
+        snap = self._with_priors(s, snap, team)
         path = self.snapshots.save(snap)
         self._snaps[str(path)] = snap
         return {"snapshot_path": str(path), "gameweek": snap.gameweek, "team": _team_doc(team)}
+
+    def _with_priors(self, s: State, snap: Snapshot, team: Team) -> Snapshot:
+        """Add the early-season prior; any failure leaves the Snapshot as it was."""
+        if self._fetch_priors is None or not self.store.get_setting(
+            PRIOR_SETTING, PRIOR_DEFAULT_ON
+        ):
+            return snap
+
+        def progress(done: int, total: int) -> None:
+            self._show_waiting(
+                s,
+                f"First run this season: getting last season's history for {total} players "
+                f"({done} of {total}). Later runs reuse it.",
+            )
+
+        try:
+            squad = {o.player_id for o in team.players}
+            return snap.with_priors(self._fetch_priors(snap, squad, progress))
+        except Exception:  # noqa: BLE001 - the prior is an improvement, never a reason to fail
+            logging.getLogger(__name__).warning("early-season prior unavailable", exc_info=True)
+            return snap
 
     def _interpret(self, s: State) -> State:
         if "rules_override" in s:
@@ -616,8 +676,9 @@ class RecommendationWorkflow:
             self.store.save_last_good(last)
         calls = _calls(router) - before
         latency, rejections = _router_metrics(router, record_before)
+        evidence_on = self.store.get_setting(HIT_EVIDENCE_SETTING, HIT_EVIDENCE_DEFAULT_ON)
         return {
-            "rules": result.rules,
+            "rules": with_hit_evidence(result.rules, bool(evidence_on)),
             "notices": result.notices,
             "llm_calls": calls,
             "llm_latency_s": latency,
@@ -626,7 +687,18 @@ class RecommendationWorkflow:
 
     def _project(self, s: State) -> State:
         rules = to_plan_rules(s["rules"])
-        proj = project(self._snap(s), rules.horizon, rules.risk_aversion)
+        proj = project(
+            self._snap(s),
+            rules.horizon,
+            rules.risk_aversion,
+            minutes_from_starts=bool(
+                self.store.get_setting("projection_minutes_from_starts", True)
+            ),
+            team_strength=bool(self.store.get_setting("projection_team_strength", False)),
+            strength_blend_weight=float(
+                self.store.get_setting("projection_strength_blend_weight", 0.5)
+            ),
+        )
         return {"projections": _proj_doc(proj)}
 
     def _lessons(self, s: State) -> State:
@@ -687,16 +759,90 @@ class RecommendationWorkflow:
                 router,
                 prompt_version=self._prompt_version_for("shortlist-reasons"),
             )
-        return {
-            "shortlist": cards,
-            "waiting_for_swipes": True,
-            "paused_at": self._now().isoformat(),
-            "notices": [
+        run_notices = (
+            [
                 "Shortlist reasons use deterministic facts because the LLM could not be used "
                 f"({notice})."
             ]
             if notice
-            else [],
+            else []
+        )
+        try:
+            team = _team_from(s["team"])
+            projections = _proj_from(s["projections"])
+            horizon = to_plan_rules(s["rules"]).horizon
+            fixtures = [
+                {
+                    **fixture,
+                    "team_h_name": next(
+                        (
+                            str(t["name"])
+                            for t in snap.bootstrap["teams"]
+                            if t["id"] == fixture["team_h"]
+                        ),
+                        "",
+                    ),
+                    "team_a_name": next(
+                        (
+                            str(t["name"])
+                            for t in snap.bootstrap["teams"]
+                            if t["id"] == fixture["team_a"]
+                        ),
+                        "",
+                    ),
+                }
+                for fixture in snap.fixtures
+                if fixture.get("event") == snap.gameweek
+            ]
+            odds_usage: dict[str, int | None] = {}
+            clean_sheet_terms = _clean_sheet_terms(
+                snap, projections, fixtures, to_plan_rules(s["rules"]).risk_aversion
+            )
+            try:
+                fetched = self._odds_source.fetch(fixtures)
+                fixture_odds = getattr(fetched, "fixture_odds", fetched)
+                if getattr(fetched, "credits_used", None) is not None:
+                    odds_usage = {
+                        "credits_used": getattr(fetched, "credits_used", None),
+                        "credits_remaining": getattr(fetched, "credits_remaining", None),
+                    }
+            except MissingOddsApiKey:
+                fixture_odds = {}
+                run_notices.append(
+                    "Betting odds disabled: add the The Odds API key to "
+                    "~/.config/fpl-agent/odds-api-key to enable the shadow signal."
+                )
+            except Exception as error:
+                fixture_odds = {}
+                run_notices.append(
+                    f"Betting odds unavailable; the Run continued ({type(error).__name__})."
+                )
+            ShadowLog(self.store.path.parent).append(
+                make_run_records(
+                    run_id=s["run_id"],
+                    gameweek=snap.gameweek,
+                    started_at=s["started_at"],
+                    horizon=horizon,
+                    team_ids={player.player_id for player in team.players},
+                    candidate_ids={int(str(card["player_id"])) for card in cards},
+                    elements=snap.bootstrap["elements"],
+                    projections={
+                        player_id: projection.by_gameweek
+                        for player_id, projection in projections.items()
+                    },
+                    fixtures=fixtures,
+                    fixture_odds=fixture_odds,
+                    odds_usage=odds_usage,
+                    clean_sheet_projection_terms=clean_sheet_terms,
+                )
+            )
+        except OSError as error:
+            run_notices.append(f"shadow signal log could not be written ({type(error).__name__})")
+        return {
+            "shortlist": cards,
+            "waiting_for_swipes": True,
+            "paused_at": self._now().isoformat(),
+            "notices": run_notices,
             "llm_calls": _calls(router) - before,
         }
 
@@ -894,3 +1040,40 @@ def _proj_from(doc: dict[str, Any]) -> dict[int, Projection]:
         )
         for pid, p in doc.items()
     }
+
+
+def _clean_sheet_terms(
+    snap: Snapshot,
+    projections: dict[int, Projection],
+    fixtures: list[dict[str, Any]],
+    risk_aversion: float,
+) -> dict[int, float]:
+    """Extract the clean-sheet contribution from the same terms used by project()."""
+    finished = sum(bool(event.get("finished")) for event in snap.bootstrap["events"])
+    players = {int(player["id"]): player for player in snap.bootstrap["elements"]}
+    terms: dict[int, float] = {}
+    for player_id, projection in projections.items():
+        player = players[player_id]
+        minutes = float(player.get("minutes") or 0)
+        games90 = max(minutes / 90, 1.0)
+        share = min(1.0, minutes / (90 * finished)) if finished else 1.0
+        clean_sheet_rate = float(player.get("clean_sheets") or 0) / games90
+        position_points = CLEAN_SHEET_POINTS[int(player["element_type"])]
+        availability = projection.chance ** (1.0 + risk_aversion)
+        fixture_factor = 0.0
+        for fixture in fixtures:
+            if fixture.get("event") != snap.gameweek:
+                continue
+            if int(player["team"]) == int(fixture["team_h"]):
+                fixture_factor += (
+                    1 + DIFFICULTY_STEP * (3 - fixture["team_h_difficulty"])
+                ) * HOME_FACTOR
+            elif int(player["team"]) == int(fixture["team_a"]):
+                fixture_factor += (
+                    1 + DIFFICULTY_STEP * (3 - fixture["team_a_difficulty"])
+                ) * AWAY_FACTOR
+        terms[player_id] = round(
+            W_MODEL * clean_sheet_rate * position_points * share * availability * fixture_factor,
+            6,
+        )
+    return terms

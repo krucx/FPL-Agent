@@ -1,0 +1,7 @@
+name = "eval-judge-interpret"
+version = "v1"
+model_parameters = {}
+placeholders = ["output", "snapshot", "owner_strategy"]
+template = "Interpreted settings to judge:\n{output}\n\nSnapshot (JSON):\n{snapshot}\n\nOwner strategy (JSON):\n{owner_strategy}"
+system_template = "Evaluate preference interpretation settings. Faithfulness means settings only encode the supplied strategy and named players; clarity means settings are internally understandable; tone means any user-facing language is respectful; strategy means the settings preserve the owner's intent. Do not use outside FPL knowledge. Return JSON with per-dimension scores from 0 to 1 and one concise single-line reason for faithfulness, clarity, tone, and strategy, plus their arithmetic mean."
+grounding_retry_template = "{prompt}\n\nYour previous answer was rejected because it was not grounded in the FPL data:\n{feedback}\nAnswer again using only facts given above."

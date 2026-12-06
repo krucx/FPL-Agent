@@ -15,13 +15,38 @@ def test_settings_are_readable_and_persisted_to_existing_stores(tmp_path):
     assert initial.json()["call_cap"] == 12
     assert initial.json()["retry_cap"] == 3
     assert initial.json()["auto_apply_unapproved"] is False
+    assert initial.json()["projection_minutes_from_starts"] is True
+    assert initial.json()["projection_team_strength"] is False
+    assert initial.json()["projection_strength_blend_weight"] == 0.5
 
-    changed = {**initial.json(), "reminder_minutes": 60, "call_cap": 8, "retry_cap": 2}
+    changed = {
+        **initial.json(),
+        "reminder_minutes": 60,
+        "call_cap": 8,
+        "retry_cap": 2,
+        "projection_minutes_from_starts": True,
+        "projection_team_strength": True,
+        "projection_strength_blend_weight": 0.8,
+    }
     response = client.put("/api/settings", json=changed)
     assert response.status_code == 200
     assert json.loads((tmp_path / "llm.json").read_text())["call_cap"] == 8
     assert json.loads((tmp_path / "scheduler.json").read_text())["reminder_minutes"] == 60
     assert client.get("/api/settings").json()["call_cap"] == 8
+    assert client.get("/api/settings").json()["projection_minutes_from_starts"] is True
+    assert client.get("/api/settings").json()["projection_team_strength"] is True
+    assert client.get("/api/settings").json()["projection_strength_blend_weight"] == 0.8
+
+
+def test_projection_settings_reject_invalid_strength_blend(tmp_path):
+    client = TestClient(create_app(tmp_path), base_url="http://localhost")
+    initial = client.get("/api/settings").json()
+    assert (
+        client.put(
+            "/api/settings", json={**initial, "projection_strength_blend_weight": 1.1}
+        ).status_code
+        == 422
+    )
 
 
 def test_settings_reject_unsafe_changes_and_protect_verification_fact(tmp_path):

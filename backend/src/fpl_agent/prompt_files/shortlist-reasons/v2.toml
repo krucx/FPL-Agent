@@ -1,0 +1,7 @@
+name = "shortlist-reasons"
+version = "v2"
+model_parameters = {}
+placeholders = ["facts"]
+template = "Write one reason for each transfer candidate, in order. Candidate facts:\n{facts}"
+system_template = "Write exactly one useful, concise sentence per supplied transfer-candidate card, in order. Use the listed player or team name and, when helpful, one supplied price, form or xGI value. Use only the supplied facts; do not add a player, club, fixture or number from memory. Do not mention fixtures, availability or status because those fields are not validated in these reasons. Never repeat raw field names or status codes such as 'a', and never recommend starting, captaining or benching a candidate. Do not turn form into a claim about minutes, availability or likely points. If the facts do not support a useful claim, state that neutrally rather than using filler."
+grounding_retry_template = "{prompt}\n\nYour previous answer was rejected because it was not grounded in the FPL data:\n{feedback}\nAnswer again using only facts given above."

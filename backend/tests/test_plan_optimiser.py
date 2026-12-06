@@ -355,3 +355,57 @@ def test_cli_prints_the_plan_from_the_stored_snapshot(tmp_path, capsys):
 def test_unknown_player_in_locks_is_refused():
     with pytest.raises(ValueError, match="not in the Snapshot"):
         plan(rules=PlanRules(locks=frozenset({5})))
+
+
+# ---- evidence margin: a Hit must clear more when the projection rests on few matches ---------
+
+
+def finished_snapshot(players, finished):
+    snap = snapshot(players)
+    for e in snap.bootstrap["events"]:
+        e["finished"] = e["id"] <= finished
+    return snap
+
+
+def evidence_plan(extra, *, finished, rules):
+    players = league(*extra)
+    return make_plan(finished_snapshot(players, finished), team(), rules)
+
+
+# two upgrades: the second clears a Hit's 4 + 3 but not the 5 more asked after one Gameweek
+HIT_PAIR = [player(900, 6, MID, ppg=6.5), player(901, 7, DEF, ppg=6.5)]
+
+
+def test_early_hit_must_clear_the_evidence_margin():
+    rules = PlanRules(hit_evidence_margin=6.0)
+    early = evidence_plan(HIT_PAIR, finished=1, rules=rules)
+    assert early.hits == 0 and len(early.transfers) == 1
+    assert early.evidence_margin == pytest.approx(6.0 * 5 / 6)
+
+
+def test_the_same_hit_clears_once_matches_have_been_played():
+    rules = PlanRules(hit_evidence_margin=6.0)
+    late = evidence_plan(HIT_PAIR, finished=30, rules=rules)
+    assert late.hits == 1 and late.hit_cost == 4
+    assert late.evidence_margin == pytest.approx(6.0 * 5 / 35)
+
+
+def test_without_an_evidence_margin_the_early_hit_is_taken():
+    plain = evidence_plan(HIT_PAIR, finished=1, rules=PlanRules())
+    assert plain.hits == 1 and plain.evidence_margin == 0.0
+
+
+def test_a_hit_that_clears_the_raised_margin_says_so_in_its_reason():
+    from fpl_agent.plan.cli import render
+
+    big = [player(900, 6, MID, ppg=9.0), player(901, 7, DEF, ppg=9.0)]
+    p = evidence_plan(big, finished=1, rules=PlanRules(hit_evidence_margin=6.0))
+    assert p.hits == 1
+    line = next(x for x in render(p).splitlines() if x.strip().startswith("Hit:"))
+    assert "margin 3.0" in line and "5.0 more" in line and "1 Gameweek" in line
+
+
+def test_explicit_max_hits_still_wins_over_the_evidence_margin():
+    big = [player(900, 6, MID, ppg=9.0), player(901, 7, DEF, ppg=9.0)]
+    rules = PlanRules(hit_evidence_margin=6.0, max_hits=0)
+    assert evidence_plan(big, finished=1, rules=rules).hits == 0

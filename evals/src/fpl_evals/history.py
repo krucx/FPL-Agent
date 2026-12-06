@@ -26,11 +26,11 @@ class FplHistorySource:
         client: FplClient,
         *,
         cache_dir: Path | None = None,
-        candidate_limit_per_position: int = 5,
+        candidate_limit_per_position: int | None = None,
         cache_ttl_s: float = CACHE_TTL_S,
         clock: Any = time.time,
     ) -> None:
-        if candidate_limit_per_position < 1:
+        if candidate_limit_per_position is not None and candidate_limit_per_position < 1:
             raise ValueError("candidate_limit_per_position must be positive")
         self.client = client
         self.cache_dir = Path(cache_dir) if cache_dir else None
@@ -47,6 +47,8 @@ class FplHistorySource:
     ) -> HistoryReplay:
         if gameweek < 1:
             raise ValueError("Gameweek must be positive")
+        if team_id is not None and gameweek == 1:
+            raise ValueError("Gameweek 1 has no prior squad in current-season FPL history")
         bootstrap = self._get("/bootstrap-static/")
         event = next((e for e in bootstrap["events"] if e.get("id") == gameweek), None)
         if event is None:
@@ -62,19 +64,20 @@ class FplHistorySource:
         minutes = {int(item["id"]): int(item["stats"].get("minutes", 0)) for item in live_elements}
         positions = {int(p["id"]): int(p["element_type"]) for p in bootstrap["elements"]}
         prior_picks = None
+        target_picks = None
         season_history: list[dict[str, Any]] = []
         target_transfers: list[dict[str, Any]] = []
         transfers_before: list[dict[str, Any]] = []
         owner_points = None
         squad_ids: set[int] = set()
         if team_id is not None:
-            if gameweek == 1:
-                raise ValueError("Gameweek 1 has no prior squad in current-season FPL history")
             season_history = self._get(f"/entry/{team_id}/history/").get("current", [])
             transfers = self._get(f"/entry/{team_id}/transfers/")
             transfers_before = [t for t in transfers if int(t.get("event", 0)) < gameweek]
             target_transfers = [t for t in transfers if int(t.get("event", 0)) == gameweek]
             prior_picks = self._get(f"/entry/{team_id}/event/{gameweek - 1}/picks/")
+            # The owner's actual picks are scored against the Plan; never fed to the Snapshot.
+            target_picks = self._get(f"/entry/{team_id}/event/{gameweek}/picks/")
             squad_ids = {int(p["element"]) for p in prior_picks.get("picks", [])}
             row = next((e for e in season_history if int(e.get("event", 0)) == gameweek), None)
             if row and row.get("points") is not None:
@@ -83,8 +86,11 @@ class FplHistorySource:
         # Fetch pre-GW histories before building the candidate pool. Using target-GW scores to
         # decide which players the optimiser can see leaks the outcome into the recommendation.
         prior_history: dict[int, list[dict[str, Any]]] = {}
+        history_past: dict[int, list[dict[str, Any]]] = {}
         for player_id in sorted(positions):
             body = self._get(f"/element-summary/{player_id}/")
+            # Previous seasons: FPL's `history_past`, used only as the early-season prior.
+            history_past[player_id] = body.get("history_past", [])
             # `history` is the current season; ignore target and later rounds.
             prior_history[player_id] = [
                 row for row in body.get("history", []) if int(row["round"]) < gameweek
@@ -110,12 +116,14 @@ class FplHistorySource:
                 "fixtures": fixtures,
                 "event_live": live,
                 "player_history": player_history,
+                "history_past": {pid: history_past.get(pid, []) for pid in player_ids},
                 "position_by_player": positions,
                 "candidate_ids": candidate_ids,
                 "entry_history_current": season_history,
                 "transfers_for_gameweek": target_transfers,
                 "transfers_before_gameweek": transfers_before,
                 "picks_before_gameweek": prior_picks,
+                "picks_for_gameweek": target_picks,
             },
             owner_override_points=owner_points,
         )
@@ -149,8 +157,13 @@ HistoryReplaySource = FplHistorySource
 def _top_candidates_from_history(
     player_history: dict[int, list[dict[str, Any]]],
     positions: dict[int, int],
-    limit_per_position: int,
+    limit_per_position: int | None,
 ) -> list[int]:
+    """Players with earlier matches, optionally only the best recent scorers per position.
+
+    With no limit the replay sees every player, as a live Run does; the optimiser then keeps its
+    own candidate pool per position from the projections.
+    """
     grouped: dict[int, list[tuple[int, int]]] = {}
     for player_id, rows in player_history.items():
         position = positions.get(int(player_id))
@@ -174,7 +187,7 @@ def load_gameweek_history(
     *,
     entry_id: int | None = None,
     cache_dir: Path | None = None,
-    candidate_limit_per_position: int = 5,
+    candidate_limit_per_position: int | None = None,
     extra_candidate_ids: Iterable[int] = (),
 ) -> HistoryReplay:
     """Compatibility function around the reusable FPL history source."""

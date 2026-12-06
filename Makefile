@@ -1,5 +1,5 @@
 # One command runs everything: `make check`
-.PHONY: check test lint install backend frontend evals infra fpl-login up down
+.PHONY: check test lint install backend frontend evals infra fpl-login odds-key up down
 
 check: lint test docs-check
 
@@ -33,6 +33,9 @@ health:
 
 fpl-login:
 	cd backend && uv run fpl-login
+
+odds-key:
+	python3 backend/scripts/store_odds_key.py
 
 up:
 	docker compose -f compose.yaml up --build -d --remove-orphans

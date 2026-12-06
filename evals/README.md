@@ -17,7 +17,7 @@ never used by CI.
 | Alpha vs keep team | Agent points minus a no-transfer plan using the owner's prior squad. | CI and local |
 | Alpha vs template | Agent points minus a template-following plan supplied in the bundle/replay. | CI and local |
 | Effects | Report captain, hit, chip, and transfer point contributions separately. Alpha reports each GW, mean and population standard deviation (spread). | CI and local |
-| Prompt rubric | Judge scores faithfulness to Snapshot, clarity, tone, and owner strategy for the selected prompt name/version. | Local only |
+| Prompt rubric | Four prompt-specific judges score faithfulness to Snapshot, clarity, tone, and owner strategy, each with a one-line reason and validated mean. | Local only |
 
 Alpha is retrospective realised points, not causal proof that the agent improved the owner's
 season. Availability in historical replays is approximate (whether a player appeared), and the
@@ -55,7 +55,9 @@ FPL_TEAM_ID=6309720 uv run fpl-eval replay --gameweek 12 \
   --prompt-version explain-v1 --model sonnet --call-cap 40
 ```
 
-Add `--judge` only for a local rubric call. The judge is optional and excluded from CI. Use
+Add `--judge` only for local rubric calls. The judge is optional and excluded from CI. It scores
+available outputs from `explain`, `interpret`, `shortlist-reasons`, and `retrospective` with
+separate versioned rubrics; result JSON records both model selections. Use
 `--judge-model` to select a separate model; if omitted, a separately configured `eval_judge`
 router node is used when present, otherwise it follows the generator model:
 
@@ -78,23 +80,80 @@ name clear. Compare per-GW points deltas and effects before interpreting an over
 positive mean with a wide spread can hide inconsistent performance. Use `--data-dir` before or
 after `replay` to select the agent data directory.
 
-### Round 3 run and early report
+### Season replay and paired comparison (no LLM calls)
 
-The full-season deterministic fallback replay (no LLM calls) is reproducible from a copied data
-folder with:
+The deterministic replay plans every finished Gameweek of the current season with the
+production graph's no-LLM fallback and scores it on the realised points. Use a copy of the
+owner's data folder (it reads `agent.db` for Preferences and caches FPL responses in
+`eval-cache`):
 
 ```sh
-cd evals && uv run python ../docs/evals/run_deterministic_history.py \
-  --team-id 6309720 --data-dir /path/to/copied/data \
-  --output ../docs/evals/deterministic-gw1-13.json
+cd evals && uv run fpl-eval --data-dir /path/to/copied/data season --variant baseline \
+  --team-id 6309720 --output ../docs/evals/round-4-baseline.json
 ```
 
-This replay loads each player's historical summary so the candidate pool is based on the previous
-three player-history records, not the target Gameweek's points. It also reconstructs historical
-selling prices and club IDs from season-start costs, transfer records, player histories and
-fixtures. Target-GW minutes are used only to mask unrealised points during scoring. GW1 has no
-prior squad in current-season history and is listed as skipped. A historical template baseline is
-not available unless a template plan is supplied.
+To test a projection or rule change, register it as a named variant in
+`src/fpl_evals/season.py` (`VARIANTS`; its `patch` switches the change on while each Plan is
+made) and compare it with the baseline on the same Gameweeks:
+
+```sh
+cd evals && uv run fpl-eval --data-dir /path/to/copied/data compare baseline my-variant \
+  --team-id 6309720 [--gameweeks 2-14] [--output result.json]
+```
+
+It prints each Gameweek's agent points for both variants and their difference (second minus
+first), then the mean difference and its standard error over all paired Gameweeks, the early
+season (GW2-8) and the later season (GW9 on). A change is kept only when it helps or is
+neutral. `blind` is the round-3 replay assumption (everyone fully available), kept for reference.
+
+Round 4 projection variants include `minutes-from-starts`, `team-strength` (blend weight 0.5),
+`team-strength-full` (weight 1.0), and both combined at each weight. The live Settings page has
+independent switches for minutes and team strength; minutes defaults on and team strength off.
+The club-strength blend weight is configurable from 0 to 1 and defaults to 0.5. A live
+Snapshot also captures FPL's whole-league live stats for up to the five most recent finished
+Gameweeks, so the Run uses the same start/substitute calculation without per-player requests.
+
+`round-four-combined` enables the early-season prior, minutes from starts, team strength at the
+default blend weight 0.5, and the evidence-based Hit margin together. It is an evaluation variant;
+the paired report determines whether this combination is supported by the replay.
+
+The minutes variant builds a start/substitute profile from the five most recent earlier match
+rows. Rows receive linear recency weights from 1 (oldest) to 5 (newest); the profile estimates
+start and substitute appearance rates, minutes conditional on each case, and the share of each
+case reaching 60 minutes. Expected minutes use those two cases separately, and appearance and
+clean-sheet points use the corresponding 60-minute probabilities. When fewer than two earlier
+Gameweeks are present for a player, the projection uses the existing season minutes share.
+
+The strength variant computes venue-matched attack and defence ratios against the Snapshot mean
+ratings, blends those with the existing difficulty multiplier at weight `w`, and clamps the
+strength ratio to the range of difficulty multipliers in the Snapshot's fixtures. The attacking
+and clean-sheet components use separate ratios. Missing ratings use a neutral factor of 1.0.
+Historical replay uses current FPL fixture difficulty and club-strength ratings because those
+values are not point-in-time; results that use team strength must state this limitation.
+
+What the replay sees is rebuilt as FPL showed it before the Deadline:
+
+- Player figures (minutes, points, form, points per game, xG and xA per 90, starts, price, club)
+  come from earlier Gameweeks' match rows only. Gameweeks and fixtures from the replayed one on
+  keep their schedule only, and league-table fields are dropped.
+- Availability is estimated from earlier matches: a player who played the last match is
+  available; otherwise they are doubtful, with a chance of playing equal to the share of the last
+  three matches they played, in FPL's 25% steps. FPL's injury news is not replayable.
+- The candidate pool is every player with an earlier match. The optimiser then keeps its top 25
+  per position, the same pool as a live Run.
+- Target-Gameweek points, minutes and the owner's picks are used only to score the Plan.
+- Known gaps: fixture difficulty ratings, club `strength` ratings and rescheduled fixtures are
+  today's values, and a price change after a player's last match is missed. A variant that reads
+  club strength (W4) must say so when reporting.
+
+GW1 has no prior squad in current-season history and is listed as skipped with that reason. A
+historical template baseline is not available. Hit weeks and hit points are counted from the
+Gameweek rows in the result JSON.
+
+Replay variants (`fpl-eval compare <base> <other>`): `baseline`, `blind`, `prior` (#132), `hits`
+(baseline plus the evidence margin for Hits, #135) and `prior-hits` (prior plus the evidence
+margin, the product default). A variant may set AgentStore settings; `baseline`, `blind` and
+`prior` switch the evidence margin off so their numbers stay the round-4 reference.
 
 Ticket #89 paid replays use the selected CLI model name `sonnet` (one session per Gameweek):
 
@@ -117,10 +176,22 @@ credentials and secrets.
 
 The current inventory includes `interpret` (preference interpretation), `explain` (Plan
 explanation), `shortlist-reasons` (Shortlist cards), `retrospective` (Retrospective narrative), and
-`eval-judge` (local eval rubric). Each prompt is versioned independently; the production workflow
+`eval-judge-explain`, `eval-judge-interpret`, `eval-judge-shortlist-reasons`, and
+`eval-judge-retrospective` (local rubrics). Each prompt is versioned independently; the production workflow
 defaults to the latest production version, and `RecommendationWorkflow` accepts a `prompt_versions`
-mapping keyed by prompt name. The eval runner resolves `eval-judge/v1` through the same
-`load_prompt` and `prompt_identity` APIs, and records it as `eval-judge-v1` in the router call.
+mapping keyed by prompt name. The eval runner resolves each prompt rubric through the same
+`load_prompt` and `prompt_identity` APIs, and records its selected rubric version in router calls.
+
+For a local batch, copy the app data directory to a scratch folder first, then run:
+
+```sh
+uv run fpl-eval judge-history --from-gameweek 2 --to-gameweek 14 \
+  --model sonnet --data-dir /path/to/copied/data \
+  --output docs/evals/round-4-judge-gw2-14.json
+```
+
+This writes JSON results and a sibling Markdown score and reason table. The judge reports missing
+outputs per Gameweek instead of inventing scores.
 
 ```python
 from fpl_agent.llm.prompts import load_prompt, prompt_identity

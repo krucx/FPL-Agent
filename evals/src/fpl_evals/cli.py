@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import json
 import os
 import sys
@@ -18,7 +20,9 @@ from fpl_agent.workflow.store import AgentStore
 
 from fpl_evals.deterministic import evaluate_bundle
 from fpl_evals.history import HistoryReplaySource
+from fpl_evals.judge_report import render_judge_report
 from fpl_evals.runner import DEFAULT_CALL_CAP, run_evaluation
+from fpl_evals.season import VARIANTS, compare, format_comparison, replay_from_fpl, variant
 from fpl_evals.workflow import WorkflowReplayEngine
 
 
@@ -48,7 +52,42 @@ def main(
         help="your estimated cost per LLM call in account currency (used for before/after estimate)",
     )
     replay.add_argument("--data-dir", type=Path, default=argparse.SUPPRESS)
+    names = sorted(VARIANTS)
+    season = commands.add_parser(
+        "season", help="replay finished Gameweeks with one variant, no LLM calls"
+    )
+    season.add_argument("--variant", choices=names, default="baseline")
+    compare_cmd = commands.add_parser(
+        "compare", help="replay two variants on the same Gameweeks and compare their points"
+    )
+    compare_cmd.add_argument("base", choices=names)
+    compare_cmd.add_argument("other", choices=names)
+    for command in (season, compare_cmd):
+        command.add_argument("--team-id", type=int, help="defaults to FPL_TEAM_ID or sign-in")
+        command.add_argument(
+            "--gameweeks", help="for example 2-14 (default: every finished Gameweek)"
+        )
+        command.add_argument("--output", type=Path, help="write the JSON result here")
+        command.add_argument("--data-dir", type=Path, default=argparse.SUPPRESS)
+    batch = commands.add_parser(
+        "judge-history", help="judge prompt outputs across a Gameweek range"
+    )
+    batch.add_argument("--from-gameweek", type=int, default=2)
+    batch.add_argument("--to-gameweek", type=int, default=14)
+    batch.add_argument("--prompt-version", default="explain-v1")
+    batch.add_argument("--model", required=True)
+    batch.add_argument("--judge-model")
+    batch.add_argument("--call-cap", type=int, default=DEFAULT_CALL_CAP)
+    batch.add_argument("--data-dir", type=Path, required=True)
+    batch.add_argument(
+        "--output",
+        type=Path,
+        required=True,
+        help="JSON result path; also writes sibling Markdown report",
+    )
     args = parser.parse_args(argv)
+    if args.command in ("season", "compare"):
+        return _season_command(args, client)
     if args.command == "ci":
         try:
             result = evaluate_bundle(json.loads(args.input.read_text()))
@@ -67,8 +106,63 @@ def main(
             args.output.write_text(json.dumps(result, indent=2) + "\n")
             args.output.with_suffix(".txt").write_text(summary + "\n")
         return 0 if metrics["source_error_count"] == 0 and metrics["schema_valid_rate"] == 1 else 1
+    if args.command == "judge-history":
+        if args.from_gameweek < 1 or args.to_gameweek < args.from_gameweek:
+            parser.error("invalid Gameweek range")
+        results = []
+        for gameweek in range(args.from_gameweek, args.to_gameweek + 1):
+            invocation = [
+                "replay",
+                "--gameweek",
+                str(gameweek),
+                "--prompt-version",
+                args.prompt_version,
+                "--model",
+                args.model,
+                "--call-cap",
+                str(args.call_cap),
+                "--judge",
+                "--data-dir",
+                str(args.data_dir),
+            ]
+            if args.judge_model:
+                invocation.extend(("--judge-model", args.judge_model))
+            captured = io.StringIO()
+            with contextlib.redirect_stdout(captured):
+                status = main(invocation, client=client, router_factory=router_factory)
+            output = captured.getvalue()
+            start = output.find("{\n")
+            if start < 0:
+                print(f"GW{gameweek}: replay produced no JSON result", file=sys.stderr)
+                continue
+            try:
+                result, _end = json.JSONDecoder().raw_decode(output[start:])
+            except json.JSONDecodeError as error:
+                print(f"GW{gameweek}: could not read replay result: {error}", file=sys.stderr)
+                continue
+            results.append(result)
+            print(f"GW{gameweek}: {result.get('judge_status')} ({result.get('llm_calls')} calls)")
+            expected_prompts = {"explain", "interpret", "shortlist-reasons", "retrospective"}
+            if (
+                result.get("judge_status") != "scored"
+                or set(result.get("judge_results", {})) != expected_prompts
+            ):
+                print(
+                    f"Stopping after GW{gameweek}: incomplete prompt judge batch; "
+                    f"scored {len(set(result.get('judge_results', {})) & expected_prompts)}/4 prompts."
+                )
+                break
+            if status not in (0, 1):
+                print(f"GW{gameweek}: replay exited {status}", file=sys.stderr)
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(json.dumps(results, indent=2) + "\n")
+        report_path = args.output.with_suffix(".md")
+        report_path.write_text(render_judge_report(results))
+        print(f"Results: {args.output}")
+        print(f"Report: {report_path}")
+        return 0
     if args.command != "replay":
-        parser.error("expected replay")
+        parser.error("expected replay or judge-history")
     if args.estimated_cost_per_call is not None and args.estimated_cost_per_call < 0:
         parser.error("--estimated-cost-per-call must be non-negative")
     args.model = normalize_model(args.model)
@@ -97,12 +191,27 @@ def main(
         history = HistoryReplaySource(
             api,
             cache_dir=args.data_dir / "eval-cache",
-            candidate_limit_per_position=4,
         ).load(
             args.gameweek,
             team_id=team_id,
             extra_candidate_ids=preference_player_ids,
         )
+        retrospective_path = args.data_dir / "retrospectives.json"
+        if retrospective_path.is_file():
+            stored_retrospectives = json.loads(retrospective_path.read_text())
+            if isinstance(stored_retrospectives, list):
+                retro = next(
+                    (
+                        item
+                        for item in stored_retrospectives
+                        if int(item.get("gameweek", 0)) == args.gameweek
+                    ),
+                    None,
+                )
+                if retro and retro.get("narrative"):
+                    history.raw["retrospective_output"] = json.dumps(
+                        retro["narrative"], sort_keys=True
+                    )
         engine = WorkflowReplayEngine(preferences=saved_preferences, tracer=tracer)
         selected_router_factory = router_factory or _router_factory(args.data_dir, tracer=tracer)
         result = run_evaluation(
@@ -132,6 +241,44 @@ def main(
                 f"{result.llm_calls * args.estimated_cost_per_call:.4f} account-currency units"
             )
     return 0 if result.passed else 1
+
+
+def _season_command(args: argparse.Namespace, client: FplClient | None) -> int:
+    names = [args.variant] if args.command == "season" else [args.base, args.other]
+    try:
+        team_id = args.team_id or resolve_team_id()
+        gameweeks = _gameweek_range(args.gameweeks) if args.gameweeks else None
+    except (ApplyError, ValueError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+    api = client or FplClient()
+    results = replay_from_fpl(
+        api,
+        data_dir=args.data_dir,
+        team_id=team_id,
+        variants=[variant(name) for name in dict.fromkeys(names)],
+        gameweeks=gameweeks,
+    )
+    if args.command == "season":
+        output: dict[str, Any] = results[args.variant]
+        summary = {k: v for k, v in output.items() if k not in {"gameweeks", "skipped"}}
+        print(json.dumps(summary, indent=2))
+        print(f"Replayed {len(output['gameweeks'])} Gameweeks; skipped {output['skipped']}")
+    else:
+        comparison = compare(results[args.base], results[args.other])
+        output = {"comparison": comparison, "seasons": results}
+        print(format_comparison(comparison))
+    if args.output:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(json.dumps(output, indent=2) + "\n")
+    return 0
+
+
+def _gameweek_range(text: str) -> list[int]:
+    first, _, last = text.partition("-")
+    if not first.isdigit() or (last and not last.isdigit()):
+        raise ValueError("--gameweeks must look like 5 or 2-14")
+    return list(range(int(first), int(last or first) + 1))
 
 
 def resolve_team_id() -> int:

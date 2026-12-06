@@ -43,6 +43,14 @@ directory and a 0600 file. It also deletes the retired Keychain item once. The n
 Docker containers share that one file and its lock file (ADR 0007). The signed-in account supplies the team id
 from `/api/me/`; `FPL_TEAM_ID` is only an optional override.
 
+The optional post-Gameweek odds shadow signal uses [The Odds API](https://the-odds-api.com/).
+Create a free account and API key, then run `make odds-key` to save it securely at
+`~/.config/fpl-agent/odds-api-key` (0600). The key is never stored in this repository or `.env`.
+Docker reads that file from the shared `FPL_CREDENTIAL_DIR`; restart the app after adding the key.
+Without the file, Runs continue normally and log that odds are disabled. The shadow report
+compares implied clean-sheet probability with finished fixture results and the projection's
+clean-sheet points term.
+
 Apply is dry-run by default. To enable an approved apply locally, create the ignored
 `data/apply-settings.json` with `{"dry_run": false}`. Transfers remain on the manual checklist
 while `transfers_write_verified` is false (the default). Keep it false until an owner-approved

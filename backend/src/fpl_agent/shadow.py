@@ -28,7 +28,7 @@ ODDS_FIELDS = frozenset(
 
 # Explicit seam: odds stay disabled until the owner approves a provider in the PR.
 class OddsSource(Protocol):
-    def fetch(self, fixtures: Sequence[dict[str, Any]]) -> Mapping[int, Mapping[str, float]]: ...
+    def fetch(self, fixtures: Sequence[dict[str, Any]]) -> Any: ...
 
 
 class DisabledOddsSource:
@@ -50,6 +50,8 @@ def make_run_records(
     projections: Mapping[int, Mapping[int, float]],
     fixtures: Sequence[dict[str, Any]] = (),
     fixture_odds: Mapping[int, Mapping[str, float]] | None = None,
+    odds_usage: Mapping[str, int | None] | None = None,
+    clean_sheet_projection_terms: Mapping[int, float] | None = None,
 ) -> list[dict[str, Any]]:
     """Create one row per owned or shortlisted player, retaining the full Run Horizon."""
     by_id = {int(player["id"]): player for player in elements}
@@ -66,6 +68,9 @@ def make_run_records(
                 "started_at": started_at,
                 "player_id": player_id,
                 "projection": _finite(projection.get(gameweek)),
+                "clean_sheet_projection_term": _finite(
+                    (clean_sheet_projection_terms or {}).get(player_id)
+                ),
                 "projection_by_gameweek": {
                     str(gw): _finite(projection.get(gw))
                     for gw in range(gameweek, gameweek + horizon)
@@ -90,6 +95,7 @@ def make_run_records(
                         and _safe_odds(fixture_odds[fixture_id])
                     },
                 },
+                "odds_usage": dict(odds_usage or {}),
             }
         )
     return rows
@@ -129,8 +135,13 @@ class ShadowLog:
 
 
 def build_report(
-    records: Iterable[dict[str, Any]], *, gameweek: int, actual_points: Mapping[int, int]
+    records: Iterable[dict[str, Any]],
+    *,
+    gameweek: int,
+    actual_points: Mapping[int, int],
+    fixtures: Sequence[Mapping[str, Any]] = (),
 ) -> dict[str, Any]:
+    records = list(records)
     rows = [
         row
         for row in records
@@ -179,11 +190,44 @@ def build_report(
                 "on duty means FPL order 1; all other values, including missing, are off duty"
             ),
         }
+    fixture_scores = {int(f["id"]): f for f in fixtures if f.get("id") is not None}
+    odds_checks: dict[tuple[str, int, str], tuple[float, bool]] = {}
+    for row in rows:
+        for fixture_key, market in row.get("signals", {}).get("odds", {}).items():
+            fixture_id = int(fixture_key)
+            actual = fixture_scores.get(fixture_id)
+            if actual is None or not actual.get("finished"):
+                continue
+            for side, score_key, field in (
+                ("home", "team_h_score", "home_clean_sheet"),
+                ("away", "team_a_score", "away_clean_sheet"),
+            ):
+                probability = _number(market.get(field))
+                if probability is not None:
+                    odds_checks[(str(row.get("run_id")), fixture_id, side)] = (
+                        probability,
+                        int(actual[score_key]) == 0,
+                    )
+    odds_rows = list(odds_checks.values())
+    odds_report = {
+        "teams": len(odds_rows),
+        "mean_implied_clean_sheet_probability": _mean(prob for prob, _ in odds_rows),
+        "actual_clean_sheets": sum(actual for _, actual in odds_rows),
+        "actual_clean_sheet_rate": _mean(float(actual) for _, actual in odds_rows),
+        "brier_score": _mean((prob - float(actual)) ** 2 for prob, actual in odds_rows),
+        "projection_clean_sheet_term_points": _mean(
+            float(row["clean_sheet_projection_term"])
+            for row in rows
+            if row.get("clean_sheet_projection_term") is not None
+        ),
+    }
     return {
         "gameweek": gameweek,
         "players": len(rows),
         "points_forecasts": forecasts,
         "set_pieces": set_pieces,
+        "odds_clean_sheets": odds_report,
+        "odds_usage": next((r.get("odds_usage") for r in rows if r.get("odds_usage")), {}),
     }
 
 
@@ -227,7 +271,18 @@ def render_report(report: dict[str, Any]) -> str:
     lines.extend(
         [
             "",
-            "Odds are omitted until the owner confirms a provider. These are descriptive "
+            "## Odds clean-sheet signal\n\n"
+            f"Fixtures with odds: {report['odds_clean_sheets']['teams']}; "
+            f"mean implied probability: "
+            f"{_fmt(report['odds_clean_sheets']['mean_implied_clean_sheet_probability'])}; "
+            f"actual clean sheets: {report['odds_clean_sheets']['actual_clean_sheets']} "
+            f"({_fmt(report['odds_clean_sheets']['actual_clean_sheet_rate'])}); Brier score: "
+            f"{_fmt(report['odds_clean_sheets']['brier_score'])}. Projection clean-sheet term "
+            f"(mean points): "
+            f"{_fmt(report['odds_clean_sheets']['projection_clean_sheet_term_points'])}.\n\n"
+            f"Odds API credits used: {report['odds_usage'].get('credits_used', 'unknown')}; "
+            f"remaining: {report['odds_usage'].get('credits_remaining', 'unknown')}. "
+            "These are descriptive "
             "shadow measurements, not causal estimates.",
             "",
         ]

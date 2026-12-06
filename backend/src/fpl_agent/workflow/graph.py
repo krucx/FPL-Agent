@@ -34,9 +34,17 @@ from fpl_agent.chips import advise as advise_chips
 from fpl_agent.fpl_client import FplApiError, FplClient
 from fpl_agent.llm.backends import redact
 from fpl_agent.llm.router import Router
+from fpl_agent.odds_api import MissingOddsApiKey
 from fpl_agent.plan import LocksClashError, OwnedPlayer, Plan, Projection, Team, Transfer
 from fpl_agent.plan.optimiser import make_plan
-from fpl_agent.plan.projections import project
+from fpl_agent.plan.projections import (
+    AWAY_FACTOR,
+    CLEAN_SHEET_POINTS,
+    DIFFICULTY_STEP,
+    HOME_FACTOR,
+    W_MODEL,
+    project,
+)
 from fpl_agent.prior import PRIOR_DEFAULT_ON, PRIOR_SETTING, PlayerPrior, build_priors
 from fpl_agent.prior_source import PriorSource, select_prior_targets
 from fpl_agent.progress import RUN_STAGE_BY_NODE, completed_percent, run_progress
@@ -746,12 +754,46 @@ class RecommendationWorkflow:
             projections = _proj_from(s["projections"])
             horizon = to_plan_rules(s["rules"]).horizon
             fixtures = [
-                fixture
+                {
+                    **fixture,
+                    "team_h_name": next(
+                        (
+                            str(t["name"])
+                            for t in snap.bootstrap["teams"]
+                            if t["id"] == fixture["team_h"]
+                        ),
+                        "",
+                    ),
+                    "team_a_name": next(
+                        (
+                            str(t["name"])
+                            for t in snap.bootstrap["teams"]
+                            if t["id"] == fixture["team_a"]
+                        ),
+                        "",
+                    ),
+                }
                 for fixture in snap.fixtures
-                if fixture.get("event") in range(snap.gameweek, snap.gameweek + horizon)
+                if fixture.get("event") == snap.gameweek
             ]
+            odds_usage: dict[str, int | None] = {}
+            clean_sheet_terms = _clean_sheet_terms(
+                snap, projections, fixtures, to_plan_rules(s["rules"]).risk_aversion
+            )
             try:
-                fixture_odds = self._odds_source.fetch(fixtures)
+                fetched = self._odds_source.fetch(fixtures)
+                fixture_odds = getattr(fetched, "fixture_odds", fetched)
+                if getattr(fetched, "credits_used", None) is not None:
+                    odds_usage = {
+                        "credits_used": getattr(fetched, "credits_used", None),
+                        "credits_remaining": getattr(fetched, "credits_remaining", None),
+                    }
+            except MissingOddsApiKey:
+                fixture_odds = {}
+                run_notices.append(
+                    "Betting odds disabled: add the The Odds API key to "
+                    "~/.config/fpl-agent/odds-api-key to enable the shadow signal."
+                )
             except Exception as error:
                 fixture_odds = {}
                 run_notices.append(
@@ -772,6 +814,8 @@ class RecommendationWorkflow:
                     },
                     fixtures=fixtures,
                     fixture_odds=fixture_odds,
+                    odds_usage=odds_usage,
+                    clean_sheet_projection_terms=clean_sheet_terms,
                 )
             )
         except OSError as error:
@@ -978,3 +1022,40 @@ def _proj_from(doc: dict[str, Any]) -> dict[int, Projection]:
         )
         for pid, p in doc.items()
     }
+
+
+def _clean_sheet_terms(
+    snap: Snapshot,
+    projections: dict[int, Projection],
+    fixtures: list[dict[str, Any]],
+    risk_aversion: float,
+) -> dict[int, float]:
+    """Extract the clean-sheet contribution from the same terms used by project()."""
+    finished = sum(bool(event.get("finished")) for event in snap.bootstrap["events"])
+    players = {int(player["id"]): player for player in snap.bootstrap["elements"]}
+    terms: dict[int, float] = {}
+    for player_id, projection in projections.items():
+        player = players[player_id]
+        minutes = float(player.get("minutes") or 0)
+        games90 = max(minutes / 90, 1.0)
+        share = min(1.0, minutes / (90 * finished)) if finished else 1.0
+        clean_sheet_rate = float(player.get("clean_sheets") or 0) / games90
+        position_points = CLEAN_SHEET_POINTS[int(player["element_type"])]
+        availability = projection.chance ** (1.0 + risk_aversion)
+        fixture_factor = 0.0
+        for fixture in fixtures:
+            if fixture.get("event") != snap.gameweek:
+                continue
+            if int(player["team"]) == int(fixture["team_h"]):
+                fixture_factor += (
+                    1 + DIFFICULTY_STEP * (3 - fixture["team_h_difficulty"])
+                ) * HOME_FACTOR
+            elif int(player["team"]) == int(fixture["team_a"]):
+                fixture_factor += (
+                    1 + DIFFICULTY_STEP * (3 - fixture["team_a_difficulty"])
+                ) * AWAY_FACTOR
+        terms[player_id] = round(
+            W_MODEL * clean_sheet_rate * position_points * share * availability * fixture_factor,
+            6,
+        )
+    return terms

@@ -21,6 +21,6 @@ Paired replay, GW2-13, no LLM calls, same Snapshots, `fpl-eval compare baseline 
 - Early (GW2-8, N=7): mean **+2.00**, standard error 4.90.
 - Later (GW9 on, N=5): mean **-2.40**, standard error 2.98.
 
-**Verdict: neutral.** Every interval contains zero; the all-weeks mean is driven by one week (GW2, +28; without it the mean is about -1.0). The prior does not help measurably, and does not hurt. By the A4 rule (helps or is neutral) it stays on, behind the `early_season_prior` setting. Later weeks lean negative, so W6 and the round-4 report should watch it; GW14 is not final and is not included.
+**Verdict: neutral.** Every interval contains zero; the all-weeks mean is driven by one week (GW2, +28; without it the mean is about -2.4). The prior does not help measurably, and does not hurt. By the A4 rule (helps or is neutral) it stays on, behind the `early_season_prior` setting. Later weeks lean negative, so W6 and the round-4 report should watch it; GW14 is not final and is not included.
 
 Caveats: the replay gives priors to the same players a live Run fetches (squad plus the top 25 per position on the raw projection), using last season's `history_past` as FPL reports it today. Prior strength (5 matches) was not tuned on these Gameweeks.

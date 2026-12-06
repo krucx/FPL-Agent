@@ -92,7 +92,12 @@
           "llm_calls": 0
         }
       ],
-      "skipped": []
+      "skipped": [
+        {
+          "gameweek": 14,
+          "reason": "ValueError: Gameweek history is not final yet"
+        }
+      ]
     },
     "round-four-combined": {
       "variant": "round-four-combined",
@@ -156,7 +161,12 @@
           "llm_calls": 0
         }
       ],
-      "skipped": []
+      "skipped": [
+        {
+          "gameweek": 14,
+          "reason": "ValueError: Gameweek history is not final yet"
+        }
+      ]
     }
   }
 }

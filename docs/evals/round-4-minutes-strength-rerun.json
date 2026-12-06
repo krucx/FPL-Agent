@@ -1,0 +1,790 @@
+{
+  "comparison": {
+    "base": "baseline",
+    "variant": "minutes-and-team-strength",
+    "gameweeks": [
+      {
+        "gameweek": 2,
+        "base_points": 54,
+        "variant_points": 54,
+        "difference": 0
+      },
+      {
+        "gameweek": 3,
+        "base_points": 55,
+        "variant_points": 55,
+        "difference": 0
+      },
+      {
+        "gameweek": 4,
+        "base_points": 52,
+        "variant_points": 72,
+        "difference": 20
+      },
+      {
+        "gameweek": 5,
+        "base_points": 56,
+        "variant_points": 56,
+        "difference": 0
+      },
+      {
+        "gameweek": 6,
+        "base_points": 46,
+        "variant_points": 46,
+        "difference": 0
+      },
+      {
+        "gameweek": 7,
+        "base_points": 66,
+        "variant_points": 66,
+        "difference": 0
+      },
+      {
+        "gameweek": 8,
+        "base_points": 36,
+        "variant_points": 40,
+        "difference": 4
+      },
+      {
+        "gameweek": 9,
+        "base_points": 59,
+        "variant_points": 59,
+        "difference": 0
+      },
+      {
+        "gameweek": 10,
+        "base_points": 73,
+        "variant_points": 73,
+        "difference": 0
+      },
+      {
+        "gameweek": 11,
+        "base_points": 31,
+        "variant_points": 31,
+        "difference": 0
+      },
+      {
+        "gameweek": 12,
+        "base_points": 37,
+        "variant_points": 37,
+        "difference": 0
+      },
+      {
+        "gameweek": 13,
+        "base_points": 47,
+        "variant_points": 45,
+        "difference": -2
+      }
+    ],
+    "overall": {
+      "gameweeks": 12,
+      "mean_difference": 1.8333333333333333,
+      "standard_error": 1.6959547830831536
+    },
+    "early": {
+      "gameweeks": 7,
+      "mean_difference": 3.4285714285714284,
+      "standard_error": 2.8187902070378557
+    },
+    "later": {
+      "gameweeks": 5,
+      "mean_difference": -0.4,
+      "standard_error": 0.39999999999999997
+    },
+    "unpaired_gameweeks": []
+  },
+  "seasons": {
+    "baseline": {
+      "variant": "baseline",
+      "description": "Current projections and Hit policy; availability estimated from earlier Gameweeks.",
+      "replay": {
+        "availability": "estimated",
+        "prior": false,
+        "minutes_from_starts": false,
+        "team_strength": false,
+        "strength_blend_weight": 0.5,
+        "settings": {
+          "hit_evidence_margin": false
+        },
+        "candidate_pool": "every player with an earlier match; the optimiser keeps its top 25 per position, as in a live Run"
+      },
+      "llm_calls": 0,
+      "agent_points_total": 612,
+      "agent_points_vs_owner_actual": {
+        "gameweeks": 12,
+        "mean": -6.416666666666667,
+        "spread": 13.907182396956697,
+        "standard_error": 4.19317326379462
+      },
+      "agent_points_vs_owner_plan": {
+        "gameweeks": 12,
+        "mean": -7.166666666666667,
+        "spread": 14.83146055593387,
+        "standard_error": 4.471853614271687
+      },
+      "agent_points_vs_keep_team": {
+        "gameweeks": 12,
+        "mean": -5.583333333333333,
+        "spread": 16.630585945446686,
+        "standard_error": 5.014310329527689
+      },
+      "hit_weeks": 5,
+      "hit_points": -20,
+      "source_error_count": 0,
+      "gameweeks": [
+        {
+          "gameweek": 2,
+          "mode": "deterministic fallback; no LLM calls",
+          "agent_points": 54,
+          "owner_plan_points": 70,
+          "owner_actual_points": 70,
+          "alpha_vs_owner_actual": -16,
+          "alpha_vs_owner_plan": -16,
+          "keep_team_points": 88,
+          "alpha_vs_keep_team": -34,
+          "template_points": null,
+          "alpha_vs_template": null,
+          "template_status": "unavailable: no historical template plan source in the eval suite",
+          "effects": {
+            "captain": 0,
+            "hits": -4,
+            "chip": 0,
+            "transfers": -7
+          },
+          "hits": 1,
+          "source_claim_count": 15,
+          "source_errors": [],
+          "plan_schema_valid": true,
+          "llm_calls": 0
+        },
+        {
+          "gameweek": 3,
+          "mode": "deterministic fallback; no LLM calls",
+          "agent_points": 55,
+          "owner_plan_points": 84,
+          "owner_actual_points": 75,
+          "alpha_vs_owner_actual": -20,
+          "alpha_vs_owner_plan": -29,
+          "keep_team_points": 55,
+          "alpha_vs_keep_team": 0,
+          "template_points": null,
+          "alpha_vs_template": null,
+          "template_status": "unavailable: no historical template plan source in the eval suite",
+          "effects": {
+            "captain": 3,
+            "hits": -4,
+            "chip": 0,
+            "transfers": 4
+          },
+          "hits": 1,
+          "source_claim_count": 15,
+          "source_errors": [],
+          "plan_schema_valid": true,
+          "llm_calls": 0
+        },
+        {
+          "gameweek": 4,
+          "mode": "deterministic fallback; no LLM calls",
+          "agent_points": 52,
+          "owner_plan_points": 65,
+          "owner_actual_points": 65,
+          "alpha_vs_owner_actual": -13,
+          "alpha_vs_owner_plan": -13,
+          "keep_team_points": 83,
+          "alpha_vs_keep_team": -31,
+          "template_points": null,
+          "alpha_vs_template": null,
+          "template_status": "unavailable: no historical template plan source in the eval suite",
+          "effects": {
+            "captain": 1,
+            "hits": -4,
+            "chip": 0,
+            "transfers": -2
+          },
+          "hits": 1,
+          "source_claim_count": 15,
+          "source_errors": [],
+          "plan_schema_valid": true,
+          "llm_calls": 0
+        },
+        {
+          "gameweek": 5,
+          "mode": "deterministic fallback; no LLM calls",
+          "agent_points": 56,
+          "owner_plan_points": 55,
+          "owner_actual_points": 55,
+          "alpha_vs_owner_actual": 1,
+          "alpha_vs_owner_plan": 1,
+          "keep_team_points": 55,
+          "alpha_vs_keep_team": 1,
+          "template_points": null,
+          "alpha_vs_template": null,
+          "template_status": "unavailable: no historical template plan source in the eval suite",
+          "effects": {
+            "captain": 5,
+            "hits": -4,
+            "chip": 0,
+            "transfers": 20
+          },
+          "hits": 1,
+          "source_claim_count": 15,
+          "source_errors": [],
+          "plan_schema_valid": true,
+          "llm_calls": 0
+        },
+        {
+          "gameweek": 6,
+          "mode": "deterministic fallback; no LLM calls",
+          "agent_points": 46,
+          "owner_plan_points": 69,
+          "owner_actual_points": 69,
+          "alpha_vs_owner_actual": -23,
+          "alpha_vs_owner_plan": -23,
+          "keep_team_points": 54,
+          "alpha_vs_keep_team": -8,
+          "template_points": null,
+          "alpha_vs_template": null,
+          "template_status": "unavailable: no historical template plan source in the eval suite",
+          "effects": {
+            "captain": 6,
+            "hits": -4,
+            "chip": 0,
+            "transfers": 5
+          },
+          "hits": 1,
+          "source_claim_count": 15,
+          "source_errors": [],
+          "plan_schema_valid": true,
+          "llm_calls": 0
+        },
+        {
+          "gameweek": 7,
+          "mode": "deterministic fallback; no LLM calls",
+          "agent_points": 66,
+          "owner_plan_points": 71,
+          "owner_actual_points": 71,
+          "alpha_vs_owner_actual": -5,
+          "alpha_vs_owner_plan": -5,
+          "keep_team_points": 80,
+          "alpha_vs_keep_team": -14,
+          "template_points": null,
+          "alpha_vs_template": null,
+          "template_status": "unavailable: no historical template plan source in the eval suite",
+          "effects": {
+            "captain": 5,
+            "hits": 0,
+            "chip": 0,
+            "transfers": 3
+          },
+          "hits": 0,
+          "source_claim_count": 15,
+          "source_errors": [],
+          "plan_schema_valid": true,
+          "llm_calls": 0
+        },
+        {
+          "gameweek": 8,
+          "mode": "deterministic fallback; no LLM calls",
+          "agent_points": 36,
+          "owner_plan_points": 52,
+          "owner_actual_points": 52,
+          "alpha_vs_owner_actual": -16,
+          "alpha_vs_owner_plan": -16,
+          "keep_team_points": 38,
+          "alpha_vs_keep_team": -2,
+          "template_points": null,
+          "alpha_vs_template": null,
+          "template_status": "unavailable: no historical template plan source in the eval suite",
+          "effects": {
+            "captain": 8,
+            "hits": 0,
+            "chip": 0,
+            "transfers": 0
+          },
+          "hits": 0,
+          "source_claim_count": 15,
+          "source_errors": [],
+          "plan_schema_valid": true,
+          "llm_calls": 0
+        },
+        {
+          "gameweek": 9,
+          "mode": "deterministic fallback; no LLM calls",
+          "agent_points": 59,
+          "owner_plan_points": 44,
+          "owner_actual_points": 44,
+          "alpha_vs_owner_actual": 15,
+          "alpha_vs_owner_plan": 15,
+          "keep_team_points": 44,
+          "alpha_vs_keep_team": 15,
+          "template_points": null,
+          "alpha_vs_template": null,
+          "template_status": "unavailable: no historical template plan source in the eval suite",
+          "effects": {
+            "captain": 2,
+            "hits": 0,
+            "chip": 0,
+            "transfers": 16
+          },
+          "hits": 0,
+          "source_claim_count": 15,
+          "source_errors": [],
+          "plan_schema_valid": true,
+          "llm_calls": 0
+        },
+        {
+          "gameweek": 10,
+          "mode": "deterministic fallback; no LLM calls",
+          "agent_points": 73,
+          "owner_plan_points": 49,
+          "owner_actual_points": 49,
+          "alpha_vs_owner_actual": 24,
+          "alpha_vs_owner_plan": 24,
+          "keep_team_points": 49,
+          "alpha_vs_keep_team": 24,
+          "template_points": null,
+          "alpha_vs_template": null,
+          "template_status": "unavailable: no historical template plan source in the eval suite",
+          "effects": {
+            "captain": 8,
+            "hits": 0,
+            "chip": 0,
+            "transfers": 13
+          },
+          "hits": 0,
+          "source_claim_count": 15,
+          "source_errors": [],
+          "plan_schema_valid": true,
+          "llm_calls": 0
+        },
+        {
+          "gameweek": 11,
+          "mode": "deterministic fallback; no LLM calls",
+          "agent_points": 31,
+          "owner_plan_points": 35,
+          "owner_actual_points": 35,
+          "alpha_vs_owner_actual": -4,
+          "alpha_vs_owner_plan": -4,
+          "keep_team_points": 32,
+          "alpha_vs_keep_team": -1,
+          "template_points": null,
+          "alpha_vs_template": null,
+          "template_status": "unavailable: no historical template plan source in the eval suite",
+          "effects": {
+            "captain": 2,
+            "hits": 0,
+            "chip": 0,
+            "transfers": -5
+          },
+          "hits": 0,
+          "source_claim_count": 15,
+          "source_errors": [],
+          "plan_schema_valid": true,
+          "llm_calls": 0
+        },
+        {
+          "gameweek": 12,
+          "mode": "deterministic fallback; no LLM calls",
+          "agent_points": 37,
+          "owner_plan_points": 56,
+          "owner_actual_points": 56,
+          "alpha_vs_owner_actual": -19,
+          "alpha_vs_owner_plan": -19,
+          "keep_team_points": 59,
+          "alpha_vs_keep_team": -22,
+          "template_points": null,
+          "alpha_vs_template": null,
+          "template_status": "unavailable: no historical template plan source in the eval suite",
+          "effects": {
+            "captain": 2,
+            "hits": 0,
+            "chip": 0,
+            "transfers": -7
+          },
+          "hits": 0,
+          "source_claim_count": 15,
+          "source_errors": [],
+          "plan_schema_valid": true,
+          "llm_calls": 0
+        },
+        {
+          "gameweek": 13,
+          "mode": "deterministic fallback; no LLM calls",
+          "agent_points": 47,
+          "owner_plan_points": 48,
+          "owner_actual_points": 48,
+          "alpha_vs_owner_actual": -1,
+          "alpha_vs_owner_plan": -1,
+          "keep_team_points": 42,
+          "alpha_vs_keep_team": 5,
+          "template_points": null,
+          "alpha_vs_template": null,
+          "template_status": "unavailable: no historical template plan source in the eval suite",
+          "effects": {
+            "captain": 10,
+            "hits": 0,
+            "chip": 0,
+            "transfers": -2
+          },
+          "hits": 0,
+          "source_claim_count": 15,
+          "source_errors": [],
+          "plan_schema_valid": true,
+          "llm_calls": 0
+        }
+      ],
+      "skipped": [
+        {
+          "gameweek": 14,
+          "reason": "ValueError: Gameweek history is not final yet"
+        }
+      ]
+    },
+    "minutes-and-team-strength": {
+      "variant": "minutes-and-team-strength",
+      "description": "Minutes from starts and fixture strength blended at w=0.5.",
+      "replay": {
+        "availability": "estimated",
+        "prior": false,
+        "minutes_from_starts": true,
+        "team_strength": true,
+        "strength_blend_weight": 0.5,
+        "settings": {
+          "hit_evidence_margin": false
+        },
+        "candidate_pool": "every player with an earlier match; the optimiser keeps its top 25 per position, as in a live Run"
+      },
+      "llm_calls": 0,
+      "agent_points_total": 634,
+      "agent_points_vs_owner_actual": {
+        "gameweeks": 12,
+        "mean": -4.583333333333333,
+        "spread": 13.96100720658156,
+        "standard_error": 4.209402054516254
+      },
+      "agent_points_vs_owner_plan": {
+        "gameweeks": 12,
+        "mean": -5.333333333333333,
+        "spread": 14.974051630144135,
+        "standard_error": 4.514846440781612
+      },
+      "agent_points_vs_keep_team": {
+        "gameweeks": 12,
+        "mean": -3.75,
+        "spread": 14.91154474448126,
+        "standard_error": 4.49599990564003
+      },
+      "hit_weeks": 5,
+      "hit_points": -20,
+      "source_error_count": 0,
+      "gameweeks": [
+        {
+          "gameweek": 2,
+          "mode": "deterministic fallback; no LLM calls",
+          "agent_points": 54,
+          "owner_plan_points": 70,
+          "owner_actual_points": 70,
+          "alpha_vs_owner_actual": -16,
+          "alpha_vs_owner_plan": -16,
+          "keep_team_points": 88,
+          "alpha_vs_keep_team": -34,
+          "template_points": null,
+          "alpha_vs_template": null,
+          "template_status": "unavailable: no historical template plan source in the eval suite",
+          "effects": {
+            "captain": 0,
+            "hits": -4,
+            "chip": 0,
+            "transfers": -7
+          },
+          "hits": 1,
+          "source_claim_count": 15,
+          "source_errors": [],
+          "plan_schema_valid": true,
+          "llm_calls": 0
+        },
+        {
+          "gameweek": 3,
+          "mode": "deterministic fallback; no LLM calls",
+          "agent_points": 55,
+          "owner_plan_points": 84,
+          "owner_actual_points": 75,
+          "alpha_vs_owner_actual": -20,
+          "alpha_vs_owner_plan": -29,
+          "keep_team_points": 55,
+          "alpha_vs_keep_team": 0,
+          "template_points": null,
+          "alpha_vs_template": null,
+          "template_status": "unavailable: no historical template plan source in the eval suite",
+          "effects": {
+            "captain": 3,
+            "hits": -4,
+            "chip": 0,
+            "transfers": 4
+          },
+          "hits": 1,
+          "source_claim_count": 15,
+          "source_errors": [],
+          "plan_schema_valid": true,
+          "llm_calls": 0
+        },
+        {
+          "gameweek": 4,
+          "mode": "deterministic fallback; no LLM calls",
+          "agent_points": 72,
+          "owner_plan_points": 65,
+          "owner_actual_points": 65,
+          "alpha_vs_owner_actual": 7,
+          "alpha_vs_owner_plan": 7,
+          "keep_team_points": 83,
+          "alpha_vs_keep_team": -11,
+          "template_points": null,
+          "alpha_vs_template": null,
+          "template_status": "unavailable: no historical template plan source in the eval suite",
+          "effects": {
+            "captain": 15,
+            "hits": -4,
+            "chip": 0,
+            "transfers": 8
+          },
+          "hits": 1,
+          "source_claim_count": 15,
+          "source_errors": [],
+          "plan_schema_valid": true,
+          "llm_calls": 0
+        },
+        {
+          "gameweek": 5,
+          "mode": "deterministic fallback; no LLM calls",
+          "agent_points": 56,
+          "owner_plan_points": 55,
+          "owner_actual_points": 55,
+          "alpha_vs_owner_actual": 1,
+          "alpha_vs_owner_plan": 1,
+          "keep_team_points": 55,
+          "alpha_vs_keep_team": 1,
+          "template_points": null,
+          "alpha_vs_template": null,
+          "template_status": "unavailable: no historical template plan source in the eval suite",
+          "effects": {
+            "captain": 5,
+            "hits": -4,
+            "chip": 0,
+            "transfers": 20
+          },
+          "hits": 1,
+          "source_claim_count": 15,
+          "source_errors": [],
+          "plan_schema_valid": true,
+          "llm_calls": 0
+        },
+        {
+          "gameweek": 6,
+          "mode": "deterministic fallback; no LLM calls",
+          "agent_points": 46,
+          "owner_plan_points": 69,
+          "owner_actual_points": 69,
+          "alpha_vs_owner_actual": -23,
+          "alpha_vs_owner_plan": -23,
+          "keep_team_points": 54,
+          "alpha_vs_keep_team": -8,
+          "template_points": null,
+          "alpha_vs_template": null,
+          "template_status": "unavailable: no historical template plan source in the eval suite",
+          "effects": {
+            "captain": 6,
+            "hits": -4,
+            "chip": 0,
+            "transfers": 5
+          },
+          "hits": 1,
+          "source_claim_count": 15,
+          "source_errors": [],
+          "plan_schema_valid": true,
+          "llm_calls": 0
+        },
+        {
+          "gameweek": 7,
+          "mode": "deterministic fallback; no LLM calls",
+          "agent_points": 66,
+          "owner_plan_points": 71,
+          "owner_actual_points": 71,
+          "alpha_vs_owner_actual": -5,
+          "alpha_vs_owner_plan": -5,
+          "keep_team_points": 80,
+          "alpha_vs_keep_team": -14,
+          "template_points": null,
+          "alpha_vs_template": null,
+          "template_status": "unavailable: no historical template plan source in the eval suite",
+          "effects": {
+            "captain": 5,
+            "hits": 0,
+            "chip": 0,
+            "transfers": 3
+          },
+          "hits": 0,
+          "source_claim_count": 15,
+          "source_errors": [],
+          "plan_schema_valid": true,
+          "llm_calls": 0
+        },
+        {
+          "gameweek": 8,
+          "mode": "deterministic fallback; no LLM calls",
+          "agent_points": 40,
+          "owner_plan_points": 52,
+          "owner_actual_points": 52,
+          "alpha_vs_owner_actual": -12,
+          "alpha_vs_owner_plan": -12,
+          "keep_team_points": 38,
+          "alpha_vs_keep_team": 2,
+          "template_points": null,
+          "alpha_vs_template": null,
+          "template_status": "unavailable: no historical template plan source in the eval suite",
+          "effects": {
+            "captain": 1,
+            "hits": 0,
+            "chip": 0,
+            "transfers": 0
+          },
+          "hits": 0,
+          "source_claim_count": 15,
+          "source_errors": [],
+          "plan_schema_valid": true,
+          "llm_calls": 0
+        },
+        {
+          "gameweek": 9,
+          "mode": "deterministic fallback; no LLM calls",
+          "agent_points": 59,
+          "owner_plan_points": 44,
+          "owner_actual_points": 44,
+          "alpha_vs_owner_actual": 15,
+          "alpha_vs_owner_plan": 15,
+          "keep_team_points": 44,
+          "alpha_vs_keep_team": 15,
+          "template_points": null,
+          "alpha_vs_template": null,
+          "template_status": "unavailable: no historical template plan source in the eval suite",
+          "effects": {
+            "captain": 2,
+            "hits": 0,
+            "chip": 0,
+            "transfers": 16
+          },
+          "hits": 0,
+          "source_claim_count": 15,
+          "source_errors": [],
+          "plan_schema_valid": true,
+          "llm_calls": 0
+        },
+        {
+          "gameweek": 10,
+          "mode": "deterministic fallback; no LLM calls",
+          "agent_points": 73,
+          "owner_plan_points": 49,
+          "owner_actual_points": 49,
+          "alpha_vs_owner_actual": 24,
+          "alpha_vs_owner_plan": 24,
+          "keep_team_points": 49,
+          "alpha_vs_keep_team": 24,
+          "template_points": null,
+          "alpha_vs_template": null,
+          "template_status": "unavailable: no historical template plan source in the eval suite",
+          "effects": {
+            "captain": 8,
+            "hits": 0,
+            "chip": 0,
+            "transfers": 14
+          },
+          "hits": 0,
+          "source_claim_count": 15,
+          "source_errors": [],
+          "plan_schema_valid": true,
+          "llm_calls": 0
+        },
+        {
+          "gameweek": 11,
+          "mode": "deterministic fallback; no LLM calls",
+          "agent_points": 31,
+          "owner_plan_points": 35,
+          "owner_actual_points": 35,
+          "alpha_vs_owner_actual": -4,
+          "alpha_vs_owner_plan": -4,
+          "keep_team_points": 32,
+          "alpha_vs_keep_team": -1,
+          "template_points": null,
+          "alpha_vs_template": null,
+          "template_status": "unavailable: no historical template plan source in the eval suite",
+          "effects": {
+            "captain": 2,
+            "hits": 0,
+            "chip": 0,
+            "transfers": -5
+          },
+          "hits": 0,
+          "source_claim_count": 15,
+          "source_errors": [],
+          "plan_schema_valid": true,
+          "llm_calls": 0
+        },
+        {
+          "gameweek": 12,
+          "mode": "deterministic fallback; no LLM calls",
+          "agent_points": 37,
+          "owner_plan_points": 56,
+          "owner_actual_points": 56,
+          "alpha_vs_owner_actual": -19,
+          "alpha_vs_owner_plan": -19,
+          "keep_team_points": 59,
+          "alpha_vs_keep_team": -22,
+          "template_points": null,
+          "alpha_vs_template": null,
+          "template_status": "unavailable: no historical template plan source in the eval suite",
+          "effects": {
+            "captain": 2,
+            "hits": 0,
+            "chip": 0,
+            "transfers": -7
+          },
+          "hits": 0,
+          "source_claim_count": 15,
+          "source_errors": [],
+          "plan_schema_valid": true,
+          "llm_calls": 0
+        },
+        {
+          "gameweek": 13,
+          "mode": "deterministic fallback; no LLM calls",
+          "agent_points": 45,
+          "owner_plan_points": 48,
+          "owner_actual_points": 48,
+          "alpha_vs_owner_actual": -3,
+          "alpha_vs_owner_plan": -3,
+          "keep_team_points": 42,
+          "alpha_vs_keep_team": 3,
+          "template_points": null,
+          "alpha_vs_template": null,
+          "template_status": "unavailable: no historical template plan source in the eval suite",
+          "effects": {
+            "captain": 10,
+            "hits": 0,
+            "chip": 0,
+            "transfers": -2
+          },
+          "hits": 0,
+          "source_claim_count": 15,
+          "source_errors": [],
+          "plan_schema_valid": true,
+          "llm_calls": 0
+        }
+      ],
+      "skipped": [
+        {
+          "gameweek": 14,
+          "reason": "ValueError: Gameweek history is not final yet"
+        }
+      ]
+    }
+  }
+}

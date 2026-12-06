@@ -92,7 +92,12 @@
           "llm_calls": 0
         }
       ],
-      "skipped": []
+      "skipped": [
+        {
+          "gameweek": 14,
+          "reason": "ValueError: Gameweek history is not final yet"
+        }
+      ]
     },
     "minutes-and-team-strength": {
       "variant": "minutes-and-team-strength",
@@ -158,7 +163,12 @@
           "llm_calls": 0
         }
       ],
-      "skipped": []
+      "skipped": [
+        {
+          "gameweek": 14,
+          "reason": "ValueError: Gameweek history is not final yet"
+        }
+      ]
     }
   }
 }

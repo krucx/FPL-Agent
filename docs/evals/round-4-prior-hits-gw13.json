@@ -92,7 +92,12 @@
           "llm_calls": 0
         }
       ],
-      "skipped": []
+      "skipped": [
+        {
+          "gameweek": 14,
+          "reason": "ValueError: Gameweek history is not final yet"
+        }
+      ]
     },
     "prior-hits": {
       "variant": "prior-hits",
@@ -156,7 +161,12 @@
           "llm_calls": 0
         }
       ],
-      "skipped": []
+      "skipped": [
+        {
+          "gameweek": 14,
+          "reason": "ValueError: Gameweek history is not final yet"
+        }
+      ]
     }
   }
 }

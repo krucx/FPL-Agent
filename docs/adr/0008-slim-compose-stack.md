@@ -1,5 +1,7 @@
 # ADR 0008: Slim Compose stack of four containers
 
+> The four default services remain the approved design. [ADR 0009](0009-single-active-gameweek-workflow.md) supersedes the native runtime and host helper, and [ADR 0010](0010-phoenix-local-evaluation-profile.md) supersedes local JSON evaluation storage with an opt-in Phoenix profile.
+
 - **Status:** accepted
 - **Date:** 2026-12-05
 - **Context:** the Compose stack had twelve containers: backend, an nginx frontend, an OpenTelemetry

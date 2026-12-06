@@ -1,5 +1,7 @@
 # FPL-Agent — Requirements Specification (Draft v0.1)
 
+> This is the original baseline specification. The approved [Gameweek workflow consolidation](gameweek-workflow-v0.1.md) takes precedence for the planned navigation, stage order, runtime, Approval and Apply, Retrospectives, progress, evaluation storage, and scoring changes.
+
 - **Status:** Draft for Product Owner grilling session
 - **Date:** 2026-12-04
 - **Owner:** Kritarth (sole user)

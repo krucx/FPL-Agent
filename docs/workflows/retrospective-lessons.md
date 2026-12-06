@@ -1,5 +1,7 @@
 # Retrospective and Lessons
 
+> This page describes the existing Retrospective. The [approved Gameweek Workflow](gameweek-workflow.md#5-retrospective-and-learning) describes final-results review, Lessons, and the no-transfer comparison.
+
 ## 1. Information sources
 
 The Retrospective fetches FPL's `/bootstrap-static/`, `/entry/{entry}/event/{gw}/picks/`, `/event/{gw}/live/`, and `/fixtures/` data. It combines the finished Gameweek's saved [Plan](../GLOSSARY.md#plan), projections and Run history with actual picks and results, stored Swipes, and existing [Lessons](../GLOSSARY.md#lesson). The owner can open `GET /api/retrospectives` and start one with `POST /api/retrospectives/{gameweek}`.

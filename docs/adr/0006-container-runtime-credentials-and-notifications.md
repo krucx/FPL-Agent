@@ -1,5 +1,7 @@
 # ADR 0006: Container runtime credentials and notifications
 
+> The original decision is preserved below. [ADR 0009](0009-single-active-gameweek-workflow.md) supersedes the runtime and notification decisions for the planned consolidated workflow.
+
 - **Status:** accepted; the credential decisions are superseded by ADR 0007 and the telemetry decision by ADR 0008
 - **Date:** 2026-12-05
 - **Context:** the full application runs in Docker Compose, whose containers cannot access the

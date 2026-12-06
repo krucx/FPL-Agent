@@ -1,5 +1,7 @@
 # Plan edit and Approval
 
+> This page describes the existing review endpoints. [Issue #153](https://github.com/krucx/FPL-Agent/issues/153) tracks the [approved separate Approval and Apply flow](gameweek-workflow.md#4-plan-approval-and-apply).
+
 ## 1. Information sources
 
 Review combines the latest stored [Snapshot](../GLOSSARY.md#snapshot), the owner's team and captain choices from `my-team` (or `data/team.json` fallback), planning Preferences, and the latest Run's [Plan](../GLOSSARY.md#plan). `GET /api/review` serves the review. Before Approval, the app checks that planned players' statuses and relevant target prices still match current FPL data. Plan edits are sent to `POST /api/plans/{plan_id}/edit`.

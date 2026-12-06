@@ -1,5 +1,7 @@
 # Workflow walkthroughs
 
+> For the approved design, see the [Gameweek Workflow walkthrough](gameweek-workflow.md) and [consolidation requirements](../requirement-spec/gameweek-workflow-v0.1.md). The walkthroughs below document the existing app while the implementation issues are open.
+
 These pages follow one Gameweek through the app. Start with [Recommendation](recommendation.md), then use [Swipe review](swipe-review.md), [Plan edit and Approval](plan-edit-approval.md), [Chips](chips.md), [scheduled re-check](scheduled-recheck.md), [Past a Deadline](past-deadline.md), [Apply](apply.md), and [Retrospective and Lessons](retrospective-lessons.md). The order reflects the usual path; retrospective runs after a Gameweek finishes.
 
 ## Find the examples

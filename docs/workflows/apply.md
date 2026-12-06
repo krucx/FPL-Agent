@@ -1,5 +1,7 @@
 # Apply
 
+> This page describes the existing Apply flow. [Issue #153](https://github.com/krucx/FPL-Agent/issues/153) tracks the [approved separate Approval and Apply flow](gameweek-workflow.md#4-plan-approval-and-apply).
+
 ## 1. Information sources
 
 Apply consumes the owner's [Plan](../GLOSSARY.md#plan) at Approval time, the separate chip confirmation if selected, signed-in team identity, and current FPL account data. `POST /api/plans/{plan_id}/approve` records Approval and invokes the configured applier. Compose credentials are supplied through the external secret file described in [ADR 0006](../adr/0006-container-runtime-credentials-and-notifications.md).

@@ -3,6 +3,7 @@
 - **Date:** 2026-12-04
 - **Applies to:** spec section 6.2 (Recommendation UI) and [decisions-v0.2.md](decisions-v0.2.md). Where this file differs from them, this file wins for the UI.
 - Terms are in [../GLOSSARY.md](../GLOSSARY.md); the hard-to-reverse choice is [ADR 0005](../adr/0005-ui-built-on-tailwind-and-shadcn.md).
+- **Navigation update:** the [Gameweek workflow consolidation](gameweek-workflow-v0.1.md) supersedes this document's three-area navigation decision; the other UI decisions continue unless that consolidation explicitly changes them.
 - **Why:** the first UI is functional but primitive: no player photos or club identity, no dark mode or consistent theme, plain forms, a swipe flow that cannot go back, and pages split into too many places.
 
 ## Confirmed decisions

@@ -1,0 +1,7 @@
+# ADR 0009: One active Gameweek workflow and durable resume state
+
+- **Status:** accepted, pending implementation
+- **Date:** 2026-12-07
+- **Context:** Planning, Swipes, history, and Retrospective are split across the app, while the scheduler and checkpoint store can resume work independently of the UI. The owner wants one navigable Gameweek workflow and no machine-level work when Docker Compose is stopped.
+- **Decision:** Allow only one active Gameweek workflow. Keep one durable global checkpoint as the retry/resume source of truth, update it at meaningful boundaries rather than every graph node, and retain it through success or failure until the next Run replaces it. Keep Run summaries/history separately. Compose is the only supported runtime: when it is up, work and schedules may run; when it is down, no worker, LaunchAgent, or host process may wake the app. The owner controls starting and stopping Compose. Notifications are in-app only. An interrupted Apply must read back FPL state before retrying or correcting it.
+- **Consequences:** Work cannot run in parallel across Gameweeks. A new Run replaces the previous checkpoint but not its Run history. Closing the UI does not stop a Compose workflow; stopping Compose does. A missed scheduled Run asks before starting after Compose returns. Native launchd modes and the host notification helper are retired; notifications are available in the app only.

@@ -1,0 +1,7 @@
+name = "retrospective"
+version = "v2"
+model_parameters = {}
+placeholders = ["comparison_json"]
+template = "Historical comparison data:\n{comparison_json}"
+system_template = "Write a concise Retrospective using only the supplied comparison data. Return up to 3 short, specific items in each of went_well, went_wrong and improve. Include a supported item whenever the data allows one; anchor each item to a comparison field or result, and make improve a practical action tied to what went wrong. Do not calculate totals, introduce outside FPL facts, or guess at causes. Leave a list empty only when the supplied data cannot support any item."
+grounding_retry_template = "{prompt}\n\nYour previous answer was rejected because it was not grounded in the FPL data:\n{feedback}\nAnswer again using only facts given above."

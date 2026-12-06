@@ -26,6 +26,34 @@ def test_default_prompt_version_renders_the_existing_explanation_verbatim() -> N
     )
 
 
+def test_a_prompt_can_remain_on_v1_when_a_newer_version_exists(monkeypatch) -> None:
+    import fpl_agent.llm.prompts as prompts
+
+    monkeypatch.setitem(prompts.DEFAULT_PROMPT_VERSIONS, "explain", "v1")
+
+    assert prompt_identity("explain") == ("explain", "v1")
+
+
+@pytest.mark.parametrize(
+    "name,values",
+    [
+        ("explain", {"facts": "Facts"}),
+        ("interpret", {"strategy_text": "safe", "positions": "[]", "named_players": "[]"}),
+        ("shortlist-reasons", {"facts": "[]"}),
+        ("retrospective", {"comparison_json": "{}"}),
+    ],
+)
+def test_each_prompt_keeps_v1_and_exposes_v2(name: str, values: dict[str, str]) -> None:
+    v1 = load_prompt(name, "v1")
+    v2 = load_prompt(name, "v2")
+
+    assert v1.version == "v1"
+    assert v1.render(values)
+    assert v2.version == "v2"
+    assert v2.render(values)
+    assert load_prompt(name).version == "v1"
+
+
 def test_other_default_prompts_render_the_existing_inline_text_verbatim() -> None:
     interpret_user, interpret_system = load_prompt("interpret").render(
         {"strategy_text": "Prefer safe picks", "positions": "[]", "named_players": "[]"}
@@ -90,7 +118,7 @@ def test_two_versions_are_selectable_and_comparable_without_code_changes(tmp_pat
     assert load_prompt("explain", "v2", prompt_root=tmp_path).render({"facts": "X"})[0] == (
         "Summary facts:\nX"
     )
-    assert prompt_identity("explain", prompt_root=tmp_path) == ("explain", "v2")
+    assert prompt_identity("explain", prompt_root=tmp_path) == ("explain", "v1")
 
 
 def test_malformed_placeholders_and_obvious_secrets_are_rejected(tmp_path) -> None:

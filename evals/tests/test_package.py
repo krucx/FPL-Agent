@@ -665,3 +665,115 @@ def test_eval_cli_normalizes_documented_claude_model_alias():
 
     assert normalize_model("claude-sonnet") == "sonnet"
     assert normalize_model("sonnet") == "sonnet"
+
+
+def test_paired_prompt_report_uses_fake_judge_scores_and_grounding_counts():
+    import json
+
+    from fpl_agent.llm.backends import BackendResult
+    from fpl_agent.llm.router import NodeConfig, ProviderChoice, Router, RouterConfig
+
+    from fpl_evals.prompt_comparison import render_prompt_comparison
+    from fpl_evals.runner import HistoryReplay, ReplayObservation, run_evaluation
+
+    class FakeJudge:
+        def complete(self, prompt, *, system, schema, model):
+            score = 0.9 if "explanation-explain-v2" in prompt else 0.7
+            return BackendResult(
+                json.dumps(
+                    {
+                        "dimensions": {
+                            name: {"score": score, "reason": "Fake paired score."}
+                            for name in ("faithfulness", "clarity", "tone", "strategy")
+                        },
+                        "mean": score,
+                    }
+                )
+            )
+
+    def router_factory(*, model, call_cap):
+        return Router(
+            {"fake": FakeJudge()},
+            RouterConfig({"eval_judge": NodeConfig((ProviderChoice("fake", model),))}, call_cap),
+        )
+
+    results = []
+    for version in ("explain-v1", "explain-v2"):
+        output = f"explanation-{version}"
+        evaluated = run_evaluation(
+            HistoryReplay(2026, 2026, 2, {}, {}),
+            prompt_version=version,
+            model="fake-model",
+            replay=lambda *_args, output=output, version=version, **_kwargs: ReplayObservation(
+                plan={},
+                schema_valid=True,
+                ungrounded_claims=int(version.endswith("v2")),
+                preference_adherence=1,
+                prompt_outputs={"explain": output},
+            ),
+            router_factory=router_factory,
+            judge=True,
+        )
+        results.append(evaluated.to_dict())
+
+    report = render_prompt_comparison(results)
+
+    assert "| explain | 1 | v1 | 0.700 | 0.700 | 0.700 | 0.700 | 0.700 | 0 |" in report
+    assert "| explain | 1 | v2 | 0.900 | 0.900 | 0.900 | 0.900 | 0.900 | 1 |" in report, report
+    partial = render_prompt_comparison(results[:1])
+    assert "| explain | 1 | v1 | 0.700 |" in partial
+    assert "| explain | 0 | v2 | unavailable |" in partial
+
+
+def test_judge_history_stops_after_an_incomplete_gameweek(tmp_path, monkeypatch, capsys):
+    import json
+
+    from fpl_evals import cli
+
+    actual_main = cli.main
+    requested = []
+
+    def fake_replay(argv, *, client=None, router_factory=None):
+        gameweek = int(argv[argv.index("--gameweek") + 1])
+        requested.append(gameweek)
+        prompts = {"explain", "interpret", "shortlist-reasons", "retrospective"}
+        if gameweek == 3:
+            prompts.remove("retrospective")
+        print(
+            json.dumps(
+                {
+                    "gameweek": gameweek,
+                    "judge_status": "scored" if len(prompts) == 4 else "unavailable",
+                    "judge_results": {prompt: {} for prompt in prompts},
+                    "llm_calls": 5,
+                },
+                indent=2,
+            )
+        )
+        return 0
+
+    monkeypatch.setattr(cli, "main", fake_replay)
+    output = tmp_path / "results.json"
+
+    assert (
+        actual_main(
+            [
+                "judge-history",
+                "--from-gameweek",
+                "2",
+                "--to-gameweek",
+                "5",
+                "--model",
+                "sonnet",
+                "--data-dir",
+                str(tmp_path / "data"),
+                "--output",
+                str(output),
+            ]
+        )
+        == 0
+    )
+
+    assert requested == [2, 3]
+    assert [row["gameweek"] for row in json.loads(output.read_text())] == [2, 3]
+    assert "Stopping after GW3" in capsys.readouterr().out

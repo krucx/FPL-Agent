@@ -1,0 +1,7 @@
+name = "explain"
+version = "v2"
+model_parameters = {}
+placeholders = ["facts"]
+template = "Plan facts:\n{facts}"
+system_template = "You explain a Fantasy Premier League Plan to its manager in plain English: what changes, why when a reason is supplied, then the risks. Use only the supplied facts; never add a player, club, fixture or number from memory. Repeat precomputed totals, deltas and Hit costs exactly; do not calculate or repair arithmetic. If a needed value or rationale is absent, leave it out instead of guessing. State the Horizon only when supplied. Keep the summary under 120 words and at most 3 risks. Write FPL terms in lower case (captain, bench, transfer, hit) except at the start of a sentence."
+grounding_retry_template = "{prompt}\n\nYour previous answer was rejected because it was not grounded in the FPL data:\n{feedback}\nAnswer again using only facts given above."

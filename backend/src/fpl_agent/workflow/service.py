@@ -46,7 +46,15 @@ from fpl_agent.workflow.graph import (
     new_run_id,
 )
 from fpl_agent.workflow.interpret import NODE as INTERPRET_NODE
-from fpl_agent.workflow.preferences import PRESETS, Preferences, merge_rules, to_plan_rules
+from fpl_agent.workflow.preferences import (
+    HIT_EVIDENCE_DEFAULT_ON,
+    HIT_EVIDENCE_SETTING,
+    PRESETS,
+    Preferences,
+    merge_rules,
+    to_plan_rules,
+    with_hit_evidence,
+)
 from fpl_agent.workflow.store import AgentStore, Run
 
 DEFAULT_CHAIN = [{"provider": "claude"}, {"provider": "codex"}]
@@ -262,7 +270,9 @@ class WorkflowService:
             return to_plan_rules(run.rules)
         if gw is None:
             return PlanRules()
-        return to_plan_rules(merge_rules(self.store.load_preferences(), {}, gw))
+        merged = merge_rules(self.store.load_preferences(), {}, gw)
+        on = bool(self.store.get_setting(HIT_EVIDENCE_SETTING, HIT_EVIDENCE_DEFAULT_ON))
+        return to_plan_rules(with_hit_evidence(merged, on))
 
     def fallbacks_used(self) -> list[str]:
         """What the review's Plan had to fall back on, for the Approve screen's warnings: the

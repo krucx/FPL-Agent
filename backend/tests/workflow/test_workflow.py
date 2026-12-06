@@ -22,6 +22,7 @@ from fpl_agent.workflow import (
     RecommendationWorkflow,
     Run,
 )
+from fpl_agent.workflow.preferences import to_plan_rules
 from plan_helpers import TAKEN, team
 
 
@@ -609,3 +610,18 @@ def test_a_failed_prior_fetch_never_fails_the_run(tmp_path: Path) -> None:
     assert wf.run().status == "done"
     saved = SnapshotStore(tmp_path).latest()
     assert saved is not None and saved.priors == {}
+
+
+def test_the_evidence_margin_is_in_the_run_rules_and_the_setting_turns_it_off(
+    tmp_path: Path,
+) -> None:
+    on = make_workflow(tmp_path / "on", [reply(NO_OPINION), reply(GOOD_EXPLANATION)])
+    result = on.run()
+    assert result.status == "done"
+    assert to_plan_rules(on.store.latest_run().rules).hit_evidence_margin > 0
+
+    store = AgentStore(tmp_path / "agent.db")
+    store.set_setting("hit_evidence_margin", False)
+    off = make_workflow(tmp_path / "off", [reply(NO_OPINION), reply(GOOD_EXPLANATION)], store=store)
+    assert off.run().status == "done"
+    assert to_plan_rules(off.store.latest_run().rules).hit_evidence_margin == 0.0

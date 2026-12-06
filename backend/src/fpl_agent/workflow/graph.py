@@ -65,7 +65,12 @@ from fpl_agent.telemetry import trace_url
 from fpl_agent.workflow.explain import deterministic_explanation, explain_plan
 from fpl_agent.workflow.interpret import LastGood, interpret_preferences
 from fpl_agent.workflow.lessons import apply_lessons
-from fpl_agent.workflow.preferences import to_plan_rules
+from fpl_agent.workflow.preferences import (
+    HIT_EVIDENCE_DEFAULT_ON,
+    HIT_EVIDENCE_SETTING,
+    to_plan_rules,
+    with_hit_evidence,
+)
 from fpl_agent.workflow.store import AgentStore, Run
 
 FPL_TRANSFERS_URL = "https://fantasy.premierleague.com/transfers"
@@ -670,8 +675,9 @@ class RecommendationWorkflow:
             self.store.save_last_good(last)
         calls = _calls(router) - before
         latency, rejections = _router_metrics(router, record_before)
+        evidence_on = self.store.get_setting(HIT_EVIDENCE_SETTING, HIT_EVIDENCE_DEFAULT_ON)
         return {
-            "rules": result.rules,
+            "rules": with_hit_evidence(result.rules, bool(evidence_on)),
             "notices": result.notices,
             "llm_calls": calls,
             "llm_latency_s": latency,

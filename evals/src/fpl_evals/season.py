@@ -18,7 +18,7 @@ from typing import Any
 
 from fpl_agent.plan.optimiser import CANDIDATES_PER_POSITION
 from fpl_agent.workflow.graph import RecommendationWorkflow
-from fpl_agent.workflow.preferences import Preferences
+from fpl_agent.workflow.preferences import HIT_EVIDENCE_SETTING, Preferences
 from fpl_agent.workflow.store import AgentStore
 
 from fpl_evals.deterministic import check_sources, score_plan
@@ -48,11 +48,16 @@ class ReplayVariant:
     availability: str = "estimated"
     prior: bool = False  # add the early-season prior (previous-season history) to the Snapshot
     patch: Callable[[], AbstractContextManager[Any]] = field(default=nullcontext)
+    # AgentStore settings for this variant's replay; a setting left out keeps the product default.
+    settings: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.availability not in AVAILABILITY_MODES:
             raise ValueError(f"unknown availability mode: {self.availability}")
 
+
+# Variants that predate #135 replay without the extra Hit margin, so their numbers stay comparable.
+_NO_EVIDENCE_MARGIN = {HIT_EVIDENCE_SETTING: False}
 
 VARIANTS: dict[str, ReplayVariant] = {
     variant.name: variant
@@ -60,16 +65,29 @@ VARIANTS: dict[str, ReplayVariant] = {
         ReplayVariant(
             "baseline",
             "Current projections and Hit policy; availability estimated from earlier Gameweeks.",
+            settings=_NO_EVIDENCE_MARGIN,
         ),
         ReplayVariant(
             "blind",
             "Round-3 replay assumption: every player fully available.",
             availability="blind",
+            settings=_NO_EVIDENCE_MARGIN,
         ),
         ReplayVariant(
             "prior",
             "Baseline plus the early-season prior: form, points per game, expected stats and "
             "minutes share blended toward last season's rates (#132).",
+            prior=True,
+            settings=_NO_EVIDENCE_MARGIN,
+        ),
+        ReplayVariant(
+            "hits",
+            "Baseline (no prior) plus the extra Hit margin for few matches played (#135).",
+        ),
+        ReplayVariant(
+            "prior-hits",
+            "The prior variant plus the extra Hit margin for few matches played (#135): a Hit "
+            "must clear its cost and margin plus a margin that fades as Gameweeks are played.",
             prior=True,
         ),
     )
@@ -118,7 +136,9 @@ def replay_gameweek(
     if not prior_picks.get("picks"):
         raise ValueError("the preceding squad is unavailable")
     with variant.patch():
-        plan = _deterministic_plan(history, preferences, variant.availability, variant.prior)
+        plan = _deterministic_plan(
+            history, preferences, variant.availability, variant.prior, variant.settings
+        )
     actual_plan = _picks_plan(
         history.raw.get("picks_for_gameweek") or {},
         history.raw.get("transfers_for_gameweek", []),
@@ -175,6 +195,7 @@ def summarise(
         "replay": {
             "availability": variant.availability,
             "prior": variant.prior,
+            "settings": variant.settings,
             "candidate_pool": (
                 "every player with an earlier match; the optimiser keeps its top "
                 f"{CANDIDATES_PER_POSITION} per position, as in a live Run"
@@ -273,13 +294,19 @@ def _skip(gameweek: int, error: Exception) -> dict[str, Any]:
 
 
 def _deterministic_plan(
-    history: HistoryReplay, preferences: Preferences, availability: str, prior: bool = False
+    history: HistoryReplay,
+    preferences: Preferences,
+    availability: str,
+    prior: bool = False,
+    settings: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     snapshot = _snapshot_from_history(history, availability=availability, prior=prior)
     team = _team_from_history(history)
     with tempfile.TemporaryDirectory(prefix="fpl-eval-deterministic-") as temporary:
         store = AgentStore(Path(temporary) / "agent.db")
         store.save_preferences(preferences)
+        for key, value in (settings or {}).items():
+            store.set_setting(key, value)
 
         def forbidden_router() -> Any:
             raise AssertionError("the deterministic workflow attempted to construct an LLM router")

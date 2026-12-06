@@ -4,6 +4,10 @@ A transparent heuristic. Per match: a blend of recent form, season points per ga
 xG/xA/clean-sheet model, scaled by minutes, then by fixture difficulty and home/away for each
 fixture in the Gameweek (none = blank, two = double), then by availability from FPL's own
 status, chance of playing and news fields.
+
+Early in the season the blend leans on a prior: the player's previous-season rates from FPL's own
+history (or a position-and-price-band average for a new player), weighted by `prior_weight` of
+the matches played so far, so one to seven matches are not trusted on their own.
 """
 
 from __future__ import annotations
@@ -11,6 +15,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from fpl_agent.prior import PlayerPrior, prior_weight
 from fpl_agent.snapshot import Snapshot
 
 # Heuristic weights. Season scoring (goal and clean-sheet points) is the standard FPL table.
@@ -39,13 +44,15 @@ def horizon_gameweeks(snap: Snapshot, horizon: int) -> list[int]:
     return list(range(snap.gameweek, min(snap.gameweek + horizon, last + 1)))
 
 
-def project(snap: Snapshot, horizon: int = 5, risk_aversion: float = 0.0) -> dict[int, Projection]:
+def project(
+    snap: Snapshot, horizon: int = 5, risk_aversion: float = 0.0, *, use_prior: bool = True
+) -> dict[int, Projection]:
     gws = horizon_gameweeks(snap, horizon)
     fixtures = _fixtures_by_team(snap.fixtures, set(gws))
     finished = sum(1 for e in snap.bootstrap["events"] if e.get("finished"))
     out: dict[int, Projection] = {}
     for p in snap.bootstrap["elements"]:
-        per_match = _per_match(p, finished)
+        per_match = _per_match(p, finished, snap.priors.get(p["id"]) if use_prior else None)
         by_gw: dict[int, float] = {}
         for i, gw in enumerate(gws):
             avail = _availability(p, first=(i == 0)) ** (1.0 + risk_aversion)
@@ -77,19 +84,33 @@ def _num(p: dict[str, Any], key: str) -> float:
     return float(v) if v not in (None, "") else 0.0
 
 
-def _per_match(p: dict[str, Any], finished: int) -> float:
+def _per_match(p: dict[str, Any], finished: int, prior: PlayerPrior | None = None) -> float:
     pos = p["element_type"]
     minutes = _num(p, "minutes")
     share = min(1.0, minutes / (90.0 * finished)) if finished else 1.0
     games90 = max(minutes / 90.0, 1.0)
     clean_sheet_rate = _num(p, "clean_sheets") / games90
+    form, ppg = _num(p, "form"), _num(p, "points_per_game")
+    xg, xa = _num(p, "expected_goals_per_90"), _num(p, "expected_assists_per_90")
+    if prior is not None:
+        w = prior_weight(minutes / 90.0)
+        form, ppg = _blend(form, prior.points_per_90, w), _blend(ppg, prior.points_per_90, w)
+        share = _blend(share, prior.minutes_share, w)
+        if prior.xg_per_90 is not None:
+            xg = _blend(xg, prior.xg_per_90, w)
+        if prior.xa_per_90 is not None:
+            xa = _blend(xa, prior.xa_per_90, w)
     model = (
-        _num(p, "expected_goals_per_90") * GOAL_POINTS[pos]
-        + _num(p, "expected_assists_per_90") * ASSIST_POINTS
+        xg * GOAL_POINTS[pos]
+        + xa * ASSIST_POINTS
         + clean_sheet_rate * CLEAN_SHEET_POINTS[pos]
         + APPEARANCE_POINTS
     ) * share
-    return W_FORM * _num(p, "form") + W_PPG * _num(p, "points_per_game") + W_MODEL * model
+    return W_FORM * form + W_PPG * ppg + W_MODEL * model
+
+
+def _blend(season: float, prior: float, weight: float) -> float:
+    return (1.0 - weight) * season + weight * prior
 
 
 def _availability(p: dict[str, Any], *, first: bool) -> float:

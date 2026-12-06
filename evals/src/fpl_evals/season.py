@@ -38,13 +38,15 @@ EARLY_LAST_GAMEWEEK = 8
 class ReplayVariant:
     """A named way to produce the Plan in the replay.
 
-    ``availability`` selects how the replay Snapshot estimates who plays. ``patch`` is entered
+    ``availability`` selects how the replay Snapshot estimates who plays; ``prior`` adds the
+    early-season prior from previous-season history. ``patch`` is entered
     around each Plan, so a variant can switch a projection or rule change on for the replay only.
     """
 
     name: str
     description: str
     availability: str = "estimated"
+    prior: bool = False  # add the early-season prior (previous-season history) to the Snapshot
     patch: Callable[[], AbstractContextManager[Any]] = field(default=nullcontext)
 
     def __post_init__(self) -> None:
@@ -63,6 +65,12 @@ VARIANTS: dict[str, ReplayVariant] = {
             "blind",
             "Round-3 replay assumption: every player fully available.",
             availability="blind",
+        ),
+        ReplayVariant(
+            "prior",
+            "Baseline plus the early-season prior: form, points per game, expected stats and "
+            "minutes share blended toward last season's rates (#132).",
+            prior=True,
         ),
     )
 }
@@ -110,7 +118,7 @@ def replay_gameweek(
     if not prior_picks.get("picks"):
         raise ValueError("the preceding squad is unavailable")
     with variant.patch():
-        plan = _deterministic_plan(history, preferences, variant.availability)
+        plan = _deterministic_plan(history, preferences, variant.availability, variant.prior)
     actual_plan = _picks_plan(
         history.raw.get("picks_for_gameweek") or {},
         history.raw.get("transfers_for_gameweek", []),
@@ -166,6 +174,7 @@ def summarise(
         "description": variant.description,
         "replay": {
             "availability": variant.availability,
+            "prior": variant.prior,
             "candidate_pool": (
                 "every player with an earlier match; the optimiser keeps its top "
                 f"{CANDIDATES_PER_POSITION} per position, as in a live Run"
@@ -264,9 +273,9 @@ def _skip(gameweek: int, error: Exception) -> dict[str, Any]:
 
 
 def _deterministic_plan(
-    history: HistoryReplay, preferences: Preferences, availability: str
+    history: HistoryReplay, preferences: Preferences, availability: str, prior: bool = False
 ) -> dict[str, Any]:
-    snapshot = _snapshot_from_history(history, availability=availability)
+    snapshot = _snapshot_from_history(history, availability=availability, prior=prior)
     team = _team_from_history(history)
     with tempfile.TemporaryDirectory(prefix="fpl-eval-deterministic-") as temporary:
         store = AgentStore(Path(temporary) / "agent.db")

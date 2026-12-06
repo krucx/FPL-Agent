@@ -552,3 +552,60 @@ def test_failed_odds_fetch_does_not_fail_run(tmp_path: Path) -> None:
 
     assert run.status == "done"
     assert any("Betting odds unavailable" in notice for notice in run.notices)
+
+
+# ---- early-season prior (#132) ----------------------------------------------------------------
+
+
+def _priors_source(seen: list[Any], *, fail: bool = False) -> Any:
+    from fpl_agent.prior import PlayerPrior
+
+    def fetch(snap: Snapshot, squad_ids: set[int], progress: Any) -> dict[int, PlayerPrior]:
+        seen.append((snap.gameweek, set(squad_ids)))
+        progress(0, 2)
+        if fail:
+            raise RuntimeError("FPL down")
+        progress(2, 2)
+        return {next(iter(squad_ids)): PlayerPrior(3.0, 0.9)}
+
+    return fetch
+
+
+def test_priors_are_fetched_for_the_squad_and_kept_on_the_stored_snapshot(tmp_path: Path) -> None:
+    seen: list[Any] = []
+    wf = make_workflow(
+        tmp_path, [reply(NO_OPINION), reply(GOOD_EXPLANATION)], fetch_priors=_priors_source(seen)
+    )
+    run = wf.run()
+    assert run.status == "done"
+    assert seen[0][1] == {p.player_id for p in team().players}
+    saved = SnapshotStore(tmp_path).latest()
+    assert saved is not None and len(saved.priors) == 1
+
+
+def test_priors_off_means_no_fetch_and_the_old_projection(tmp_path: Path) -> None:
+    seen: list[Any] = []
+    store = AgentStore(tmp_path / "agent.db")
+    store.set_setting("early_season_prior", False)
+    wf = make_workflow(
+        tmp_path,
+        [reply(NO_OPINION), reply(GOOD_EXPLANATION)],
+        store=store,
+        fetch_priors=_priors_source(seen),
+    )
+    assert wf.run().status == "done"
+    assert seen == []
+    saved = SnapshotStore(tmp_path).latest()
+    assert saved is not None and saved.priors == {}
+
+
+def test_a_failed_prior_fetch_never_fails_the_run(tmp_path: Path) -> None:
+    seen: list[Any] = []
+    wf = make_workflow(
+        tmp_path,
+        [reply(NO_OPINION), reply(GOOD_EXPLANATION)],
+        fetch_priors=_priors_source(seen, fail=True),
+    )
+    assert wf.run().status == "done"
+    saved = SnapshotStore(tmp_path).latest()
+    assert saved is not None and saved.priors == {}

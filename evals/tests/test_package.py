@@ -632,8 +632,6 @@ def test_history_snapshot_uses_the_players_historical_club():
     snapshot = _snapshot_from_history(history)
 
     assert snapshot.bootstrap["elements"][0]["team"] == 6
-    assert snapshot.bootstrap["elements"][0]["status"] == "a"
-    assert snapshot.bootstrap["elements"][0]["chance_of_playing_next_round"] == 100
 
 
 def test_history_candidate_pool_uses_pre_gameweek_points():

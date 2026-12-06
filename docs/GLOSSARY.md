@@ -84,7 +84,7 @@ A Lock or Ban the owner sets in Preferences, optionally until a given Gameweek. 
 The owner's plain-language description of how they want the agent to approach a Plan. The agent interprets it into bounded planning rules; it is not itself a source of FPL facts.
 
 **Hit**:
-Points deducted for transfers beyond the free ones. The Plan always states its cost.
+Points deducted for transfers beyond the free ones. The Plan always states its cost. A Hit must clear its cost plus the Hit margin (the owner's, a preset's or the default) plus the **evidence margin**: extra points that fade as Gameweeks are played, because early projections rest on few matches or a prior. The Plan's Hit line states both. The owner's explicit margin stays a floor, `max_hits` is never changed, and a preset or strategy that sets its own margin (Aggressive Hits) replaces the evidence margin.
 _Avoid_: Penalty, cost
 
 **Chip**:

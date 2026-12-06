@@ -16,6 +16,7 @@ from scipy.sparse import lil_matrix
 
 from fpl_agent.plan.model import LocksClashError, Plan, PlanRules, Team, Transfer
 from fpl_agent.plan.projections import Projection, project
+from fpl_agent.prior import prior_weight
 from fpl_agent.snapshot import Snapshot
 
 CANDIDATES_PER_POSITION = 25  # beyond owned and Locked players; keeps a run to a few seconds
@@ -82,6 +83,9 @@ class _Context:
         self.season = snap.rules
         self.positions = {t["id"]: t for t in snap.bootstrap["element_types"]}
         self.max_free = 1 + self.season.max_extra_free_transfers
+        self.finished = sum(1 for e in snap.bootstrap["events"] if e.get("finished"))
+        # A Hit must clear more while few matches are played; the extra fades as they accumulate.
+        self.evidence_margin = rules.hit_evidence_margin * prior_weight(self.finished)
 
     # ---- model ----------------------------------------------------------------------------
 
@@ -154,7 +158,7 @@ class _Context:
         cost[H] += (
             0.0
             if self.chip in CHIPS_WITH_NO_HIT
-            else self.rules.hit_cost + self.rules.hit_margin - free_value
+            else self.rules.hit_cost + self.rules.hit_margin + self.evidence_margin - free_value
         )
 
         rows: list[tuple[dict[int, float], float, float]] = []
@@ -335,6 +339,9 @@ class _Context:
             net_gain=best.objective - keep.objective - hit_cost,
             warnings=tuple(warnings),
             names=names,
+            hit_margin=self.rules.hit_margin,
+            evidence_margin=self.evidence_margin,
+            finished_gameweeks=self.finished,
         )
 
 

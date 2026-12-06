@@ -125,6 +125,11 @@ GW1 has no prior squad in current-season history and is listed as skipped with t
 historical template baseline is not available. Hit weeks and hit points are counted from the
 Gameweek rows in the result JSON.
 
+Replay variants (`fpl-eval compare <base> <other>`): `baseline`, `blind`, `prior` (#132), `hits`
+(baseline plus the evidence margin for Hits, #135) and `prior-hits` (prior plus the evidence
+margin, the product default). A variant may set AgentStore settings; `baseline`, `blind` and
+`prior` switch the evidence margin off so their numbers stay the round-4 reference.
+
 Ticket #89 paid replays use the selected CLI model name `sonnet` (one session per Gameweek):
 
 ```sh

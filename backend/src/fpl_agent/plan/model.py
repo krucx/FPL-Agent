@@ -34,6 +34,10 @@ class PlanRules:
     hit_cost: int = 4
     hit_margin: float = 3.0  # a Hit must gain this much beyond its cost
     max_hits: int = 1  # per Gameweek
+    # Most extra points a Hit must clear when the projection rests on few matches (0 = off). The
+    # amount applied is this times `prior_weight(finished Gameweeks)`, so it fades as matches
+    # are played. Owner settings and presets that set the margin or max_hits replace it.
+    hit_evidence_margin: float = 0.0
     # Points a rolled (banked) free transfer is worth, so a marginal swap is not made for free.
     free_transfer_value: float = 1.0
     risk_aversion: float = 0.0  # 0 = expected points; higher discounts doubtful players more
@@ -70,6 +74,11 @@ class Plan:
     net_gain: float  # projected_points - keep_points - hit_cost
     warnings: tuple[str, ...]
     names: dict[int, str]  # id -> name for everyone mentioned
+    # The Hit rule behind this Plan, so the reason can be shown: the base margin, the extra margin
+    # for few matches played, and the finished Gameweeks that set it.
+    hit_margin: float = 0.0
+    evidence_margin: float = 0.0
+    finished_gameweeks: int = 0
 
 
 class LocksClashError(Exception):

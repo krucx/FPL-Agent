@@ -106,6 +106,17 @@ PRESETS: dict[str, Preset] = {
     )
 }
 
+# Extra Hit margin when the projection rests on few matches (#135): the most extra points a Hit
+# must clear before any Gameweek is played; it falls with `prior_weight(finished Gameweeks)`, so it
+# is 5/6 of this after one Gameweek and about half after five. It adds to the margin in force
+# (default or the owner's explicit one, which stays a floor); a preset or a strategy that sets its
+# own margin, such as Aggressive Hits, replaces it. `max_hits` is never touched. Chosen by the
+# paired replay (see docs/evals/round-4-hits.md).
+HIT_EVIDENCE_MARGIN = 6.0
+# The owner-visible switch (AgentStore setting) and its default, set by the paired replay (#135).
+HIT_EVIDENCE_SETTING = "hit_evidence_margin"
+HIT_EVIDENCE_DEFAULT_ON = True
+
 KNOBS = ("risk_aversion", "hit_margin", "max_hits", "free_transfer_value")
 
 
@@ -113,6 +124,7 @@ def base_rules(prefs: Preferences) -> Rules:
     d = PlanRules()
     rules: Rules = {k: getattr(d, k) for k in KNOBS}
     rules.update(
+        hit_evidence_margin=HIT_EVIDENCE_MARGIN,
         horizon=prefs.horizon,
         formation={},
         locks=[],
@@ -122,6 +134,8 @@ def base_rules(prefs: Preferences) -> Rules:
     )
     for key in prefs.presets:
         rules.update(PRESETS[key].rules)
+        if "hit_margin" in PRESETS[key].rules:
+            rules["hit_evidence_margin"] = 0.0  # the preset chose its own margin
     return rules
 
 
@@ -131,6 +145,8 @@ def merge_rules(prefs: Preferences, interpreted: Rules, gameweek: int) -> Rules:
     for k in KNOBS:
         if interpreted.get(k) is not None:
             rules[k] = interpreted[k]
+            if k == "hit_margin":
+                rules["hit_evidence_margin"] = 0.0  # the strategy chose its own margin
     formation: dict[str, list[int]] = {
         str(b["position"]): [b["min"], b["max"]] for b in interpreted.get("formation", [])
     }
@@ -138,6 +154,7 @@ def merge_rules(prefs: Preferences, interpreted: Rules, gameweek: int) -> Rules:
         formation[str(fb.position)] = [fb.min, fb.max]
     rules["formation"] = formation
     if prefs.hit_policy.margin is not None:
+        # The owner's margin is a floor: the extra may raise a Hit's bar above it, never below.
         rules["hit_margin"] = prefs.hit_policy.margin
     if prefs.hit_policy.max_hits is not None:
         rules["max_hits"] = prefs.hit_policy.max_hits
@@ -151,10 +168,19 @@ def merge_rules(prefs: Preferences, interpreted: Rules, gameweek: int) -> Rules:
     return rules
 
 
+def with_hit_evidence(rules: Rules, enabled: bool) -> Rules:
+    """The rules with the evidence margin switched off when the owner's setting says so."""
+    return rules if enabled else {**rules, "hit_evidence_margin": 0.0}
+
+
 def to_plan_rules(rules: Rules) -> PlanRules:
     known = {f.name for f in fields(PlanRules)}
     return PlanRules(
-        **{k: rules[k] for k in (*KNOBS, "horizon") if k in known},
+        **{
+            k: rules[k]
+            for k in (*KNOBS, "horizon", "hit_evidence_margin")
+            if k in known and k in rules
+        },
         locks=frozenset(rules["locks"]),
         bans=frozenset(rules["bans"]),
         formation={int(p): (lo, hi) for p, (lo, hi) in rules["formation"].items()},

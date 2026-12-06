@@ -28,7 +28,7 @@ One execution of the recommendation or retrospective process for a Gameweek.
 _Avoid_: Job, session
 
 **Snapshot**:
-The FPL data a Run used, stored as received with its timestamps and Gameweek number. It is the only source the agent may cite.
+The current FPL responses fetched for a Run, with their timestamps and Gameweek number. Each Run keeps its own Snapshot so paused work can resume and its claims remain auditable. App views fetch current FPL data instead of loading a shared latest Snapshot. It is the only source the agent may cite for that Run.
 _Avoid_: Cache, dump
 
 **Projection**:
@@ -106,7 +106,7 @@ The group within Settings that shapes the Plan: strategy and presets, Conviction
 _Avoid_: Rules (those are what Preferences become after interpretation)
 
 **Players index**:
-The searchable list of every player, built from the latest Snapshot and labelled with that Snapshot's Gameweek and time.
+The searchable list of every player, built from current FPL data when the app loads it and labelled with that fetch's Gameweek and time.
 _Avoid_: Player cache, player database
 
 ### Decisions and learning

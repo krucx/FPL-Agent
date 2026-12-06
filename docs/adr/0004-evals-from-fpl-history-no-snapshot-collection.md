@@ -1,6 +1,6 @@
 # Evals use FPL's own history; no snapshot collection for evals
 
-The FPL API only serves the current state, so point-in-time inputs of past Gameweeks can't be recreated. We chose not to build an eval dataset by collecting our own snapshots, and to replay evals from what FPL's history provides (per-gameweek stats, price, ownership, fixtures and final points); no earlier seasons. Availability and news as of the deadline can't be reconstructed, so replays approximate it from who actually played, and eval results are labelled that way. Each Run still keeps its own Snapshot, for grounding and audit (ADR 0001), and only the most recent Gameweeks are retained.
+The FPL API only serves the current state, so point-in-time inputs of past Gameweeks can't be recreated. We chose not to build an eval dataset by collecting our own snapshots, and to replay evals from what FPL's history provides (per-gameweek stats, price, ownership, fixtures and final points); no earlier seasons. Availability and news as of the deadline can't be reconstructed, so replays approximate it from who actually played, and eval results are labelled that way. Each Run keeps its own Snapshot for grounding, audit (ADR 0001), and resuming checkpointed work. App views fetch current FPL data directly; a shared latest Snapshot is not a source for UI data.
 
 ## Amendment: thin shadow signal log (round 4)
 

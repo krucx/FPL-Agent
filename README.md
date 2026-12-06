@@ -15,20 +15,21 @@ Needs `uv` (Python 3.11+) and Node 20+.
 | `make install` | install backend, evals and frontend dependencies |
 | `make check` | lint and test everything (backend, evals, frontend, infra) |
 | `make lint` / `make test` | one half of `check` |
-| `make snapshot` | fetch the next Gameweek's FPL data, check it is current, store a Snapshot, print the next Deadline and when it was taken |
+| `make snapshot` | fetch and check the next Gameweek's FPL data, then print the next Deadline and when it was taken |
 | `make health` | scan: API reachable, next Deadline, chips open; recorded as an OpenTelemetry trace |
 
 Public Snapshot and health requests are read-only. Signed-in private team reads and approved
 applies use the isolated applier; apply is dry-run by default and no write occurs without owner
-approval (or the enabled no-Hit/no-Chip auto-apply setting). Snapshots and traces go to `data/`
-(git-ignored); `fpl-agent snapshot --retain N` keeps five Gameweeks by default. A stale or
-inconsistent Snapshot is refused with the reasons and nothing is stored.
+approval (or the enabled no-Hit/no-Chip auto-apply setting). Run Snapshots and traces go to `data/`
+(git-ignored); Snapshots are retained with their Runs for grounding and checkpoint resume. App
+loads fetch current FPL data before building the review Plan and player views. A stale or
+inconsistent Snapshot is refused with the reasons.
 
 Layout: `backend/` (Python), `frontend/` (React, Vite, TypeScript), `evals/`, `infra/`, `docs/`.
 
 ## Review page (localhost)
 
-`make snapshot`, either sign in with `make fpl-login` or put your team in `data/team.json` (`bank`,
+To start, either sign in with `make fpl-login` or put your team in `data/team.json` (`bank`,
 `free_transfers`, optional `captain` and `vice_captain`, `players: [{id, selling_price}]` x15), then run `cd backend && uv run fpl-agent
 --data-dir ../data serve` and, for development, `cd frontend && npm run dev` (proxies `/api`).
 `npm run build` lets `serve` host the page itself. It binds to 127.0.0.1 only. Approve checks the

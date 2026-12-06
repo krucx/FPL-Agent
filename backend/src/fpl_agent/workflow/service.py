@@ -138,6 +138,7 @@ class WorkflowService:
         self._tracer = tracer or trace.get_tracer("fpl_agent.workflow")
         self.store = AgentStore(self.data_dir / "agent.db")
         self.snapshots = SnapshotStore(self.data_dir)
+        self._fetch_snapshot = fetch_snapshot or live_snapshot(tracer=self._tracer, now=now)
         self.router_factory = router_factory or default_router_factory(
             self.data_dir, tracer=self._tracer
         )
@@ -146,7 +147,7 @@ class WorkflowService:
         self.workflow = RecommendationWorkflow(
             store=self.store,
             snapshots=self.snapshots,
-            fetch_snapshot=fetch_snapshot or live_snapshot(tracer=self._tracer, now=now),
+            fetch_snapshot=self._fetch_snapshot,
             fetch_team=fetch_team or signed_team_source(self.data_dir / "team.json"),
             fetch_used_chips=fetch_used_chips,
             fetch_priors=fetch_priors,
@@ -171,24 +172,21 @@ class WorkflowService:
         }
 
     def save_preferences(self, prefs: Preferences) -> dict[str, Any]:
-        snap = self.snapshots.latest()
-        if snap is not None:
-            known = {p["id"] for p in snap.bootstrap["elements"]}
-            positions = {t["id"] for t in snap.bootstrap["element_types"]}
-            unknown = [b.player_id for b in prefs.conviction_bets if b.player_id not in known]
-            if unknown:
-                raise InvalidPreferences(f"players not in the latest FPL data: {unknown}")
-            bad = [f.position for f in prefs.formation if f.position not in positions]
-            if bad:
-                raise InvalidPreferences(f"unknown positions: {bad}")
+        snap = self.current_snapshot()
+        known = {p["id"] for p in snap.bootstrap["elements"]}
+        positions = {t["id"] for t in snap.bootstrap["element_types"]}
+        unknown = [b.player_id for b in prefs.conviction_bets if b.player_id not in known]
+        if unknown:
+            raise InvalidPreferences(f"players not in the latest FPL data: {unknown}")
+        bad = [f.position for f in prefs.formation if f.position not in positions]
+        if bad:
+            raise InvalidPreferences(f"unknown positions: {bad}")
         self.store.save_preferences(prefs)
         return self.preferences()
 
     def options(self) -> dict[str, Any]:
         """Position rules and Gameweek; player details live in the shared players index."""
-        snap = self.snapshots.latest()
-        if snap is None:
-            return {"gameweek": None, "positions": []}
+        snap = self.current_snapshot()
         boot = snap.bootstrap
         return {
             "gameweek": snap.gameweek,
@@ -206,9 +204,7 @@ class WorkflowService:
 
     def players_index(self) -> dict[str, Any]:
         """Player facts and image codes from one latest Snapshot."""
-        snap = self.snapshots.latest()
-        if snap is None:
-            return {"gameweek": None, "snapshot_time": None, "players": []}
+        snap = self.current_snapshot()
         boot = snap.bootstrap
         teams = {t["id"]: t for t in boot["teams"]}
         positions = {p["id"]: p["singular_name"] for p in boot["element_types"]}
@@ -260,16 +256,14 @@ class WorkflowService:
         }
 
     def current_rules(self) -> PlanRules:
-        """The solver rules for the latest Snapshot's Gameweek, for the review's Plan: those of
+        """The solver rules for current FPL data's Gameweek, for the review's Plan: those of
         the latest finished Run for that Gameweek, else the saved Preferences without the
         strategy text (presets and explicit settings only)."""
-        snap = self.snapshots.latest()
+        snap = self.current_snapshot()
         run = self.store.latest_run()
-        gw = snap.gameweek if snap else None
+        gw = snap.gameweek
         if run is not None and run.status == "done" and run.rules and run.gameweek == gw:
             return to_plan_rules(run.rules)
-        if gw is None:
-            return PlanRules()
         merged = merge_rules(self.store.load_preferences(), {}, gw)
         on = bool(self.store.get_setting(HIT_EVIDENCE_SETTING, HIT_EVIDENCE_DEFAULT_ON))
         return to_plan_rules(with_hit_evidence(merged, on))
@@ -277,9 +271,7 @@ class WorkflowService:
     def fallbacks_used(self) -> list[str]:
         """What the review's Plan had to fall back on, for the Approve screen's warnings: the
         latest Run's notices, or why its rules could not be used."""
-        snap = self.snapshots.latest()
-        if snap is None:
-            return []
+        snap = self.current_snapshot()
         run = self.store.latest_run()
         if run is None or run.gameweek not in (None, snap.gameweek):
             if self.store.load_preferences().strategy.strip():
@@ -298,6 +290,10 @@ class WorkflowService:
             if run.status == "done"
             else []
         )
+
+    def current_snapshot(self) -> Snapshot:
+        """Fetch validated FPL data for an app view; saved Run snapshots are audit/resume data."""
+        return self._fetch_snapshot()
 
     # ---- Runs ---------------------------------------------------------------------------
 

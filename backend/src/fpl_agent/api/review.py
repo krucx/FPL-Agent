@@ -14,7 +14,6 @@ from fpl_agent.review.service import (
     EditError,
     NoSnapshotError,
     ReviewService,
-    SnapshotExpiredError,
     StalePlanError,
     UnknownPlanError,
 )
@@ -43,16 +42,6 @@ class ApproveRequest(BaseModel):
 
 def _past_deadline(e: Exception) -> HTTPException:
     """Past a Deadline is not a failure: the client refreshes or retries."""
-    if isinstance(e, SnapshotExpiredError):
-        return HTTPException(
-            409,
-            {
-                "code": "snapshot_expired",
-                "gameweek_in_play": e.in_play,
-                "gameweek": e.target,
-                "message": e.message,
-            },
-        )
     assert isinstance(e, GameweekNotOpenError)
     return HTTPException(
         503,
@@ -73,7 +62,7 @@ def _svc(request: Request) -> ReviewService:
 def open_review(request: Request) -> dict[str, Any]:
     try:
         return _svc(request).review()
-    except (SnapshotExpiredError, GameweekNotOpenError) as e:
+    except GameweekNotOpenError as e:
         raise _past_deadline(e) from e
     except NoSnapshotError as e:
         raise HTTPException(503, str(e)) from e
@@ -87,7 +76,7 @@ def open_review(request: Request) -> dict[str, Any]:
 def revalidate_review(request: Request) -> dict[str, Any]:
     try:
         return _svc(request).revalidate()
-    except (SnapshotExpiredError, GameweekNotOpenError) as e:
+    except GameweekNotOpenError as e:
         raise _past_deadline(e) from e
     except NoSnapshotError as e:
         raise HTTPException(503, str(e)) from e
@@ -99,7 +88,7 @@ def revalidate_review(request: Request) -> dict[str, Any]:
 def check_plan(plan_id: str, request: Request) -> dict[str, Any]:
     try:
         return _svc(request).check_and_refresh(plan_id)
-    except (SnapshotExpiredError, GameweekNotOpenError) as e:
+    except GameweekNotOpenError as e:
         raise _past_deadline(e) from e
     except UnknownPlanError as e:
         raise HTTPException(404, "unknown plan") from e

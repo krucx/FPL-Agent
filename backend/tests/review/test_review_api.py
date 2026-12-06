@@ -24,6 +24,7 @@ TEST_NOW = datetime(2026, 12, 4, 12, tzinfo=UTC)
 
 def create_app(data_dir: Path, **kwargs):
     kwargs.setdefault("now", lambda: TEST_NOW)
+    kwargs.setdefault("fetch_snapshot", lambda: SnapshotStore(data_dir).latest())
     return app_factory(data_dir, **kwargs)
 
 
@@ -742,7 +743,7 @@ def test_manual_plan_edits_survive_backend_restart(tmp_path):
     assert undone.json()["captain"]["id"] == original["captain"]["id"]
 
 
-def test_revalidation_reports_new_snapshot_without_replacing_an_owner_edit(tmp_path):
+def test_app_load_rebuilds_the_review_from_new_current_fpl_data(tmp_path):
     write_data(tmp_path)
     client = TestClient(create_app(tmp_path), base_url="http://localhost")
     original = open_review(client)["plan"]
@@ -756,8 +757,9 @@ def test_revalidation_reports_new_snapshot_without_replacing_an_owner_edit(tmp_p
 
     assert result["stale"] is True
     assert any("Snapshot has changed" in reason for reason in result["reasons"])
-    assert open_review(client)["plan"]["id"] == edited["id"]
-    assert open_review(client)["plan"]["captain"]["id"] == incoming
+    refreshed = open_review(client)["plan"]
+    assert refreshed["id"] != edited["id"]
+    assert refreshed["edited_by_owner"] is False
 
 
 def test_a_new_run_replaces_the_persisted_review_plan(tmp_path):

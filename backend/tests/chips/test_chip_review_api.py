@@ -32,7 +32,12 @@ def make_client(tmp_path, *, doubles=None, chips_used=(), chips=None, account_re
         doc["chips_used"] = chips_used
     (tmp_path / "team.json").write_text(json.dumps(doc))
     return TestClient(
-        create_app(tmp_path, now=lambda: TEST_NOW, account_reader=account_reader),
+        create_app(
+            tmp_path,
+            now=lambda: TEST_NOW,
+            account_reader=account_reader,
+            fetch_snapshot=lambda: snap,
+        ),
         base_url="http://localhost",
     )
 

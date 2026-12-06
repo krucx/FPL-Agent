@@ -28,6 +28,7 @@ from fpl_agent.chips import UsedChip
 from fpl_agent.llm.backends import Backend, ClaudeCodeBackend, CodexBackend
 from fpl_agent.llm.config import config_from_dict
 from fpl_agent.llm.router import Router
+from fpl_agent.odds_api import OddsApiSource
 from fpl_agent.plan import PlanRules, Team
 from fpl_agent.plan.cli import load_team
 from fpl_agent.retro import RETRO_NODE
@@ -141,7 +142,7 @@ class WorkflowService:
             fetch_team=fetch_team or signed_team_source(self.data_dir / "team.json"),
             fetch_used_chips=fetch_used_chips,
             fetch_priors=fetch_priors,
-            odds_source=odds_source,
+            odds_source=odds_source or OddsApiSource(),
             router_factory=self.router_factory,
             tracer=self._tracer,
             review_swipes=review_swipes,
@@ -282,7 +283,11 @@ class WorkflowService:
                 f"the latest Run failed at the {run.failure['stage']} step "
                 f"({run.failure['message']}); this Plan uses your presets and settings only"
             ]
-        return list(run.notices) if run.status == "done" else []
+        return (
+            [notice for notice in run.notices if not notice.startswith("Betting odds")]
+            if run.status == "done"
+            else []
+        )
 
     # ---- Runs ---------------------------------------------------------------------------
 

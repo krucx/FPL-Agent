@@ -10,6 +10,7 @@ services:
     restart: unless-stopped
     environment:
       FPL_CREDENTIAL_FILE: /run/secrets/fpl/refresh-token
+      FPL_ODDS_API_KEY_FILE: /run/secrets/fpl/odds-api-key
       FPL_REVIEW_URL: http://localhost:8080/
       FPL_BIND_HOST: 0.0.0.0 # inside the container only; the port below is loopback-only on the host
       FPL_ALLOWED_HOSTS: backend # lets Prometheus scrape http://backend:8000/metrics

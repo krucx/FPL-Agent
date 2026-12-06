@@ -32,6 +32,11 @@ def run(args: argparse.Namespace, *, client: FplClient | None = None) -> int:
             print(f"error: Gameweek {args.gameweek} is not finished", file=sys.stderr)
             return 1
         live = client.get(f"/event/{args.gameweek}/live/").body
+        fixtures = [
+            fixture
+            for fixture in client.get("/fixtures/").body
+            if fixture.get("event") == args.gameweek
+        ]
     except (FplApiError, KeyError, TypeError) as error:
         print(
             f"error: could not fetch final Gameweek points ({type(error).__name__})",
@@ -46,6 +51,7 @@ def run(args: argparse.Namespace, *, client: FplClient | None = None) -> int:
         ShadowLog(args.data_dir).read(),
         gameweek=args.gameweek,
         actual_points=actual,
+        fixtures=fixtures,
     )
     output = args.output or REPO_ROOT / "docs" / "evals" / f"shadow-gw{args.gameweek:02d}.md"
     output.parent.mkdir(parents=True, exist_ok=True)

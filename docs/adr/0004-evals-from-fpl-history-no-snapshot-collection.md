@@ -9,3 +9,7 @@ We still do not collect Snapshots to reconstruct past eval inputs. Separately, e
 ## Amendment: previous-season history as a prior (round 4, decision D2)
 
 "No earlier seasons" still holds for replays. One exception: FPL's own `history_past` (previous-season points, minutes and expected stats per player) is fetched for the squad and top candidates, cached, and used only as the early-season prior in projections (see the glossary). It is stored with the Run's Snapshot, so a Run stays auditable. Old seasons are never replayed, and no new source is added.
+
+## Amendment: The Odds API shadow signal
+
+The approved provider is The Odds API, on its free plan. It is enabled only when `~/.config/fpl-agent/odds-api-key` exists; otherwise Runs log that odds are disabled. It captures normalized 1X2 and team-goals-under-0.5 probabilities for the Run Gameweek where available, plus response credit counts, without storing provider metadata or credentials. The post-Gameweek shadow report compares implied clean-sheet probabilities with actual finished fixtures and the projection's clean-sheet points term.

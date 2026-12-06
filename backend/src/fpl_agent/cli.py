@@ -14,6 +14,8 @@ from fpl_agent.health import scan
 from fpl_agent.image_cache import ImageCache
 from fpl_agent.plan.cli import add_parser as add_plan_parser
 from fpl_agent.plan.cli import run as run_plan
+from fpl_agent.shadow_cli import add_parser as add_shadow_parser
+from fpl_agent.shadow_cli import run as run_shadow_report
 from fpl_agent.snapshot import SnapshotStore, StaleSnapshotError, build_snapshot, validate
 from fpl_agent.telemetry import setup_tracing
 from fpl_agent.workflow.cli import add_parser as add_run_parser
@@ -41,6 +43,7 @@ def main(
     )
     add_plan_parser(sub)
     add_run_parser(sub)
+    add_shadow_parser(sub)
     add_serve_parser(sub)
     # allow --data-dir after the subcommand too
     for s in (snapshot_parser, sub.choices["health"]):
@@ -52,6 +55,8 @@ def main(
         return run_workflow(args)
     if args.cmd == "serve":
         return run_serve(args)
+    if args.cmd == "shadow-report":
+        return run_shadow_report(args, client=client or FplClient())
     if args.cmd in {"warm-images", "image-status"}:
         snap = SnapshotStore(args.data_dir).latest()
         if snap is None:

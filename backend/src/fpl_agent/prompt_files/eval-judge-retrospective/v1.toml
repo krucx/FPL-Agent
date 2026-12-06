@@ -1,0 +1,7 @@
+name = "eval-judge-retrospective"
+version = "v1"
+model_parameters = {}
+placeholders = ["output", "snapshot", "owner_strategy"]
+template = "Retrospective to judge:\n{output}\n\nSnapshot (JSON):\n{snapshot}\n\nOwner strategy (JSON):\n{owner_strategy}"
+system_template = "Evaluate the retrospective narrative. Faithfulness means claims match supplied historical comparison data; clarity means the review explains what happened; tone means it is constructive and respectful; strategy means the review evaluates the Plan against the owner's approach. Do not use outside FPL knowledge. Return JSON with per-dimension scores from 0 to 1 and one concise single-line reason for faithfulness, clarity, tone, and strategy, plus their arithmetic mean."
+grounding_retry_template = "{prompt}\n\nYour previous answer was rejected because it was not grounded in the FPL data:\n{feedback}\nAnswer again using only facts given above."

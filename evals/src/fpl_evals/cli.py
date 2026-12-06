@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
 import json
 import os
 import sys
@@ -18,6 +20,7 @@ from fpl_agent.workflow.store import AgentStore
 
 from fpl_evals.deterministic import evaluate_bundle
 from fpl_evals.history import HistoryReplaySource
+from fpl_evals.judge_report import render_judge_report
 from fpl_evals.runner import DEFAULT_CALL_CAP, run_evaluation
 from fpl_evals.season import VARIANTS, compare, format_comparison, replay_from_fpl, variant
 from fpl_evals.workflow import WorkflowReplayEngine
@@ -66,6 +69,22 @@ def main(
         )
         command.add_argument("--output", type=Path, help="write the JSON result here")
         command.add_argument("--data-dir", type=Path, default=argparse.SUPPRESS)
+    batch = commands.add_parser(
+        "judge-history", help="judge prompt outputs across a Gameweek range"
+    )
+    batch.add_argument("--from-gameweek", type=int, default=2)
+    batch.add_argument("--to-gameweek", type=int, default=14)
+    batch.add_argument("--prompt-version", default="explain-v1")
+    batch.add_argument("--model", required=True)
+    batch.add_argument("--judge-model")
+    batch.add_argument("--call-cap", type=int, default=DEFAULT_CALL_CAP)
+    batch.add_argument("--data-dir", type=Path, required=True)
+    batch.add_argument(
+        "--output",
+        type=Path,
+        required=True,
+        help="JSON result path; also writes sibling Markdown report",
+    )
     args = parser.parse_args(argv)
     if args.command in ("season", "compare"):
         return _season_command(args, client)
@@ -87,8 +106,53 @@ def main(
             args.output.write_text(json.dumps(result, indent=2) + "\n")
             args.output.with_suffix(".txt").write_text(summary + "\n")
         return 0 if metrics["source_error_count"] == 0 and metrics["schema_valid_rate"] == 1 else 1
+    if args.command == "judge-history":
+        if args.from_gameweek < 1 or args.to_gameweek < args.from_gameweek:
+            parser.error("invalid Gameweek range")
+        results = []
+        for gameweek in range(args.from_gameweek, args.to_gameweek + 1):
+            invocation = [
+                "replay",
+                "--gameweek",
+                str(gameweek),
+                "--prompt-version",
+                args.prompt_version,
+                "--model",
+                args.model,
+                "--call-cap",
+                str(args.call_cap),
+                "--judge",
+                "--data-dir",
+                str(args.data_dir),
+            ]
+            if args.judge_model:
+                invocation.extend(("--judge-model", args.judge_model))
+            captured = io.StringIO()
+            with contextlib.redirect_stdout(captured):
+                status = main(invocation, client=client, router_factory=router_factory)
+            output = captured.getvalue()
+            start = output.find("{\n")
+            if start < 0:
+                print(f"GW{gameweek}: replay produced no JSON result", file=sys.stderr)
+                continue
+            try:
+                result, _end = json.JSONDecoder().raw_decode(output[start:])
+            except json.JSONDecodeError as error:
+                print(f"GW{gameweek}: could not read replay result: {error}", file=sys.stderr)
+                continue
+            results.append(result)
+            print(f"GW{gameweek}: {result.get('judge_status')} ({result.get('llm_calls')} calls)")
+            if status not in (0, 1):
+                print(f"GW{gameweek}: replay exited {status}", file=sys.stderr)
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(json.dumps(results, indent=2) + "\n")
+        report_path = args.output.with_suffix(".md")
+        report_path.write_text(render_judge_report(results))
+        print(f"Results: {args.output}")
+        print(f"Report: {report_path}")
+        return 0
     if args.command != "replay":
-        parser.error("expected replay")
+        parser.error("expected replay or judge-history")
     if args.estimated_cost_per_call is not None and args.estimated_cost_per_call < 0:
         parser.error("--estimated-cost-per-call must be non-negative")
     args.model = normalize_model(args.model)
@@ -122,6 +186,22 @@ def main(
             team_id=team_id,
             extra_candidate_ids=preference_player_ids,
         )
+        retrospective_path = args.data_dir / "retrospectives.json"
+        if retrospective_path.is_file():
+            stored_retrospectives = json.loads(retrospective_path.read_text())
+            if isinstance(stored_retrospectives, list):
+                retro = next(
+                    (
+                        item
+                        for item in stored_retrospectives
+                        if int(item.get("gameweek", 0)) == args.gameweek
+                    ),
+                    None,
+                )
+                if retro and retro.get("narrative"):
+                    history.raw["retrospective_output"] = json.dumps(
+                        retro["narrative"], sort_keys=True
+                    )
         engine = WorkflowReplayEngine(preferences=saved_preferences, tracer=tracer)
         selected_router_factory = router_factory or _router_factory(args.data_dir, tracer=tracer)
         result = run_evaluation(

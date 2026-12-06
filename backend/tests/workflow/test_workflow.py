@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -41,10 +42,22 @@ def make_workflow(tmp_path: Path, script: list[object], **kw: Any) -> Recommenda
 def test_runs_from_fetch_to_an_explained_plan(tmp_path: Path) -> None:
     store = AgentStore(tmp_path / "agent.db")
     store.save_preferences(Preferences(strategy="play it safe"))
+    snap = league_snapshot()
+    owned_id = team().players[0].player_id
+    owned = next(player for player in snap.bootstrap["elements"] if player["id"] == owned_id)
+    owned.update(
+        {
+            "ep_next": "2.5",
+            "corners_and_indirect_freekicks_order": 2,
+            "direct_freekicks_order": 1,
+            "penalties_order": 1,
+        }
+    )
     wf = make_workflow(
         tmp_path,
         [reply({**NO_OPINION, "risk_aversion": 1.0}), reply(GOOD_EXPLANATION)],
         store=store,
+        snap=snap,
     )
 
     run = wf.run()
@@ -60,6 +73,21 @@ def test_runs_from_fetch_to_an_explained_plan(tmp_path: Path) -> None:
     assert store.get_run(run.run_id) == run
     # the run's Snapshot is kept for audit
     assert SnapshotStore(tmp_path).gameweeks() == [14]
+    shadow_rows = [
+        json.loads(line) for line in (tmp_path / "shadow-signals.jsonl").read_text().splitlines()
+    ]
+    assert len(shadow_rows) == 15 + len(run.shortlist) - sum(
+        int(row["player_id"] in {p.player_id for p in team().players}) for row in run.shortlist
+    )
+    assert {row["player_id"] for row in shadow_rows} >= {p.player_id for p in team().players}
+    owned_row = next(row for row in shadow_rows if row["player_id"] == owned_id)
+    assert owned_row["signals"] == {
+        "ep_next": 2.5,
+        "corners_and_indirect_freekicks_order": 2,
+        "direct_freekicks_order": 1,
+        "penalties_order": 1,
+        "odds": {},
+    }
 
 
 def test_successful_run_fetches_recorded_http_responses_and_finishes_without_fallback(
@@ -509,3 +537,18 @@ def test_a_run_still_waiting_after_the_retry_window_says_so_without_the_deadline
     assert run.failure is not None
     assert "FPL has not opened Gameweek 15 yet" in run.failure["message"]
     assert "Deadline" not in run.failure["message"]
+
+
+def test_failed_odds_fetch_does_not_fail_run(tmp_path: Path) -> None:
+    class FailingOdds:
+        def fetch(self, _fixtures):
+            raise RuntimeError("provider unavailable")
+
+    run = make_workflow(
+        tmp_path,
+        [reply(GOOD_EXPLANATION)],
+        odds_source=FailingOdds(),
+    ).run()
+
+    assert run.status == "done"
+    assert any("Betting odds unavailable" in notice for notice in run.notices)

@@ -17,7 +17,7 @@ never used by CI.
 | Alpha vs keep team | Agent points minus a no-transfer plan using the owner's prior squad. | CI and local |
 | Alpha vs template | Agent points minus a template-following plan supplied in the bundle/replay. | CI and local |
 | Effects | Report captain, hit, chip, and transfer point contributions separately. Alpha reports each GW, mean and population standard deviation (spread). | CI and local |
-| Prompt rubric | Judge scores faithfulness to Snapshot, clarity, tone, and owner strategy for the selected prompt name/version. | Local only |
+| Prompt rubric | Four prompt-specific judges score faithfulness to Snapshot, clarity, tone, and owner strategy, each with a one-line reason and validated mean. | Local only |
 
 Alpha is retrospective realised points, not causal proof that the agent improved the owner's
 season. Availability in historical replays is approximate (whether a player appeared), and the
@@ -55,7 +55,9 @@ FPL_TEAM_ID=6309720 uv run fpl-eval replay --gameweek 12 \
   --prompt-version explain-v1 --model sonnet --call-cap 40
 ```
 
-Add `--judge` only for a local rubric call. The judge is optional and excluded from CI. Use
+Add `--judge` only for local rubric calls. The judge is optional and excluded from CI. It scores
+available outputs from `explain`, `interpret`, `shortlist-reasons`, and `retrospective` with
+separate versioned rubrics; result JSON records both model selections. Use
 `--judge-model` to select a separate model; if omitted, a separately configured `eval_judge`
 router node is used when present, otherwise it follows the generator model:
 
@@ -144,10 +146,22 @@ credentials and secrets.
 
 The current inventory includes `interpret` (preference interpretation), `explain` (Plan
 explanation), `shortlist-reasons` (Shortlist cards), `retrospective` (Retrospective narrative), and
-`eval-judge` (local eval rubric). Each prompt is versioned independently; the production workflow
+`eval-judge-explain`, `eval-judge-interpret`, `eval-judge-shortlist-reasons`, and
+`eval-judge-retrospective` (local rubrics). Each prompt is versioned independently; the production workflow
 defaults to the latest production version, and `RecommendationWorkflow` accepts a `prompt_versions`
-mapping keyed by prompt name. The eval runner resolves `eval-judge/v1` through the same
-`load_prompt` and `prompt_identity` APIs, and records it as `eval-judge-v1` in the router call.
+mapping keyed by prompt name. The eval runner resolves each prompt rubric through the same
+`load_prompt` and `prompt_identity` APIs, and records its selected rubric version in router calls.
+
+For a local batch, copy the app data directory to a scratch folder first, then run:
+
+```sh
+uv run fpl-eval judge-history --from-gameweek 2 --to-gameweek 14 \
+  --model sonnet --data-dir /path/to/copied/data \
+  --output docs/evals/round-4-judge-gw2-14.json
+```
+
+This writes JSON results and a sibling Markdown score and reason table. The judge reports missing
+outputs per Gameweek instead of inventing scores.
 
 ```python
 from fpl_agent.llm.prompts import load_prompt, prompt_identity

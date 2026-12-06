@@ -35,12 +35,22 @@ def test_eval_replay_uses_router_model_prompt_and_default_cap():
     class Backend:
         def complete(self, prompt, *, system, schema, model):
             assert model == "model-b"
-            if schema and schema.get("properties", {}).get("score"):
+            if schema and schema.get("properties", {}).get("dimensions"):
                 assert "The captain returned eight points" in prompt
                 assert '"gameweek": 4' in prompt
                 assert schema["type"] == "object"
-                assert schema["required"] == ["score"]
-                return BackendResult(json.dumps({"score": 0.8}))
+                assert schema["required"] == ["dimensions", "mean"]
+                return BackendResult(
+                    json.dumps(
+                        {
+                            "dimensions": {
+                                key: {"score": 0.8, "reason": "The output supports this score."}
+                                for key in ("faithfulness", "clarity", "tone", "strategy")
+                            },
+                            "mean": 0.8,
+                        }
+                    )
+                )
             return BackendResult(json.dumps({"ok": True}))
 
     def make_router(*, model, call_cap):
@@ -86,6 +96,208 @@ def test_eval_replay_uses_router_model_prompt_and_default_cap():
     assert result.score.judge_explanation_score == 0.8
     assert result.judge_status == "scored"
     assert [record["node"] for record in result.call_records] == ["eval", "eval_judge"]
+
+
+def test_judge_scores_every_prompt_with_validated_dimensions_and_records_models():
+    import json
+
+    from fpl_agent.llm.backends import BackendResult
+    from fpl_agent.llm.router import NodeConfig, ProviderChoice, Router, RouterConfig
+
+    from fpl_evals.runner import HistoryReplay, ReplayObservation, run_evaluation
+
+    judged_prompts = []
+
+    class Backend:
+        def complete(self, prompt, *, system, schema, model):
+            assert model == "judge-model"
+            if schema:
+                judged_prompts.append((prompt, system))
+                assert schema["required"] == ["dimensions", "mean"]
+                assert set(schema["properties"]["dimensions"]["properties"]) == {
+                    "faithfulness",
+                    "clarity",
+                    "tone",
+                    "strategy",
+                }
+                return BackendResult(
+                    json.dumps(
+                        {
+                            "dimensions": {
+                                key: {"score": 0.8, "reason": f"{key} is supported."}
+                                for key in ("faithfulness", "clarity", "tone", "strategy")
+                            },
+                            "mean": 0.8,
+                        }
+                    )
+                )
+            return BackendResult("{}")
+
+    def make_router(*, model, call_cap, judge_model=None):
+        return Router(
+            {"fake": Backend()},
+            RouterConfig(
+                {
+                    "eval": NodeConfig((ProviderChoice("fake", model),)),
+                    "eval_judge": NodeConfig((ProviderChoice("fake", judge_model),)),
+                },
+                call_cap,
+            ),
+        )
+
+    outputs = {
+        "explain": "Plan explanation",
+        "interpret": '{"risk_aversion": 0.4}',
+        "shortlist-reasons": '[{"reason":"good value"}]',
+        "retrospective": "The Plan earned 42 points.",
+    }
+
+    result = run_evaluation(
+        HistoryReplay(2026, 2026, 4, {1: 5}, {1: 90}),
+        prompt_version="explain-v1",
+        model="generator-model",
+        replay=lambda *_args, **_kwargs: ReplayObservation(
+            plan={"starting_xi": [1], "captain": 1, "hit_cost": 0},
+            schema_valid=True,
+            ungrounded_claims=0,
+            preference_adherence=1.0,
+            prompt_outputs=outputs,
+        ),
+        router_factory=make_router,
+        judge=True,
+        judge_model="judge-model",
+    )
+
+    assert len(judged_prompts) == 4
+    assert set(result.judge_results) == set(outputs)
+    assert all(item["mean"] == 0.8 for item in result.judge_results.values())
+    assert result.model == "generator-model"
+    assert result.judge_model == "judge-model"
+    assert result.to_dict()["generator_model"] == "generator-model"
+    assert result.to_dict()["judge_model"] == "judge-model"
+    assert len(result.call_records) == 4
+
+
+def test_judge_result_rejects_a_mean_that_does_not_match_its_dimensions():
+    import pytest
+
+    from fpl_evals.runner import validate_judge_result
+
+    with pytest.raises(ValueError, match="mean does not match"):
+        validate_judge_result(
+            {
+                "dimensions": {
+                    key: {"score": 0.5, "reason": "Evidence from the output."}
+                    for key in ("faithfulness", "clarity", "tone", "strategy")
+                },
+                "mean": 0.9,
+            }
+        )
+
+
+def test_judge_result_normalizes_a_rounded_mean_to_dimension_average():
+    from fpl_evals.runner import validate_judge_result
+
+    result = validate_judge_result(
+        {
+            "dimensions": {
+                key: {"score": score, "reason": "Evidence from the output."}
+                for key, score in zip(
+                    ("faithfulness", "clarity", "tone", "strategy"),
+                    (0.7, 0.65, 0.8, 0.5),
+                )
+            },
+            "mean": 0.66,
+        }
+    )
+
+    assert result["mean"] == 0.6625
+
+
+def test_missing_historical_retrospective_is_generated_from_scored_facts_before_judging():
+    import json
+
+    from fpl_agent.llm.backends import BackendResult
+    from fpl_agent.llm.router import NodeConfig, ProviderChoice, Router, RouterConfig
+
+    from fpl_evals.runner import HistoryReplay, ReplayObservation, run_evaluation
+
+    calls = []
+
+    class Backend:
+        def complete(self, prompt, *, system, schema, model):
+            calls.append((schema, model, prompt))
+            if schema.get("properties", {}).get("went_well"):
+                return BackendResult(json.dumps({"went_well": [], "went_wrong": [], "improve": []}))
+            return BackendResult(
+                json.dumps(
+                    {
+                        "dimensions": {
+                            key: {"score": 0.8, "reason": "The output is supported."}
+                            for key in ("faithfulness", "clarity", "tone", "strategy")
+                        },
+                        "mean": 0.8,
+                    }
+                )
+            )
+
+    def make_router(*, model, call_cap, judge_model=None):
+        return Router(
+            {"fake": Backend()},
+            RouterConfig(
+                {
+                    "eval_judge": NodeConfig((ProviderChoice("fake", judge_model or model),)),
+                    "retrospective": NodeConfig((ProviderChoice("fake", model),)),
+                },
+                call_cap,
+            ),
+        )
+
+    result = run_evaluation(
+        HistoryReplay(2026, 2026, 14, {1: 5}, {1: 90}, owner_override_points=4),
+        prompt_version="explain-v1",
+        model="generator-model",
+        replay=lambda *_args, **_kwargs: ReplayObservation(
+            plan={"starting_xi": [1], "captain": 1, "hit_cost": 0},
+            schema_valid=True,
+            ungrounded_claims=0,
+            preference_adherence=1.0,
+            prompt_outputs={"explain": "Plan explanation"},
+        ),
+        router_factory=make_router,
+        judge=True,
+        judge_model="judge-model",
+    )
+
+    assert len(calls) == 3
+    assert calls[0][1] == "generator-model"
+    assert '"gameweek": 14' in calls[0][2]
+    assert set(result.judge_results) == {"explain", "retrospective"}
+    assert result.judge_model == "judge-model"
+
+
+def test_judge_report_lists_reasons_models_and_recurring_fault_quotes():
+    from fpl_evals.judge_report import render_judge_report
+
+    dimensions = {
+        key: {"score": 0.4, "reason": "The output misses the strategy detail."}
+        for key in ("faithfulness", "clarity", "tone", "strategy")
+    }
+    report = render_judge_report(
+        [
+            {
+                "gameweek": 2,
+                "model": "generator",
+                "judge_model": "judge",
+                "judge_results": {"explain": {"mean": 0.4, "dimensions": dimensions}},
+            }
+        ]
+    )
+
+    assert "| 2 | generator | judge | explain | 0.40 |" in report
+    assert "Three most common faults" in report
+    assert "The output misses the strategy detail." in report
+    assert "no judged output for interpret, retrospective, shortlist-reasons" in report
 
 
 def test_history_loader_reads_only_a_finished_gameweek_from_the_current_fpl_season(tmp_path):

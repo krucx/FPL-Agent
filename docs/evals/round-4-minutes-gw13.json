@@ -1,0 +1,174 @@
+{
+  "comparison": {
+    "base": "baseline",
+    "variant": "minutes-from-starts",
+    "gameweeks": [
+      {
+        "gameweek": 13,
+        "base_points": 47,
+        "variant_points": 47,
+        "difference": 0
+      }
+    ],
+    "overall": {
+      "gameweeks": 1,
+      "mean_difference": 0.0,
+      "standard_error": null
+    },
+    "early": {
+      "gameweeks": 0,
+      "mean_difference": null,
+      "standard_error": null
+    },
+    "later": {
+      "gameweeks": 1,
+      "mean_difference": 0.0,
+      "standard_error": null
+    },
+    "unpaired_gameweeks": []
+  },
+  "seasons": {
+    "baseline": {
+      "variant": "baseline",
+      "description": "Current projections and Hit policy; availability estimated from earlier Gameweeks.",
+      "replay": {
+        "availability": "estimated",
+        "prior": false,
+        "minutes_from_starts": false,
+        "team_strength": false,
+        "strength_blend_weight": 0.5,
+        "settings": {
+          "hit_evidence_margin": false
+        },
+        "candidate_pool": "every player with an earlier match; the optimiser keeps its top 25 per position, as in a live Run"
+      },
+      "llm_calls": 0,
+      "agent_points_total": 47,
+      "agent_points_vs_owner_actual": {
+        "gameweeks": 1,
+        "mean": -1.0,
+        "spread": 0.0,
+        "standard_error": null
+      },
+      "agent_points_vs_owner_plan": {
+        "gameweeks": 1,
+        "mean": -1.0,
+        "spread": 0.0,
+        "standard_error": null
+      },
+      "agent_points_vs_keep_team": {
+        "gameweeks": 1,
+        "mean": 5.0,
+        "spread": 0.0,
+        "standard_error": null
+      },
+      "hit_weeks": 0,
+      "hit_points": 0,
+      "source_error_count": 0,
+      "gameweeks": [
+        {
+          "gameweek": 13,
+          "mode": "deterministic fallback; no LLM calls",
+          "agent_points": 47,
+          "owner_plan_points": 48,
+          "owner_actual_points": 48,
+          "alpha_vs_owner_actual": -1,
+          "alpha_vs_owner_plan": -1,
+          "keep_team_points": 42,
+          "alpha_vs_keep_team": 5,
+          "template_points": null,
+          "alpha_vs_template": null,
+          "template_status": "unavailable: no historical template plan source in the eval suite",
+          "effects": {
+            "captain": 10,
+            "hits": 0,
+            "chip": 0,
+            "transfers": -2
+          },
+          "hits": 0,
+          "source_claim_count": 15,
+          "source_errors": [],
+          "plan_schema_valid": true,
+          "llm_calls": 0
+        }
+      ],
+      "skipped": [
+        {
+          "gameweek": 14,
+          "reason": "ValueError: Gameweek history is not final yet"
+        }
+      ]
+    },
+    "minutes-from-starts": {
+      "variant": "minutes-from-starts",
+      "description": "Start and substitute appearance rates with recency-weighted minutes.",
+      "replay": {
+        "availability": "estimated",
+        "prior": false,
+        "minutes_from_starts": true,
+        "team_strength": false,
+        "strength_blend_weight": 0.5,
+        "settings": {
+          "hit_evidence_margin": false
+        },
+        "candidate_pool": "every player with an earlier match; the optimiser keeps its top 25 per position, as in a live Run"
+      },
+      "llm_calls": 0,
+      "agent_points_total": 47,
+      "agent_points_vs_owner_actual": {
+        "gameweeks": 1,
+        "mean": -1.0,
+        "spread": 0.0,
+        "standard_error": null
+      },
+      "agent_points_vs_owner_plan": {
+        "gameweeks": 1,
+        "mean": -1.0,
+        "spread": 0.0,
+        "standard_error": null
+      },
+      "agent_points_vs_keep_team": {
+        "gameweeks": 1,
+        "mean": 5.0,
+        "spread": 0.0,
+        "standard_error": null
+      },
+      "hit_weeks": 0,
+      "hit_points": 0,
+      "source_error_count": 0,
+      "gameweeks": [
+        {
+          "gameweek": 13,
+          "mode": "deterministic fallback; no LLM calls",
+          "agent_points": 47,
+          "owner_plan_points": 48,
+          "owner_actual_points": 48,
+          "alpha_vs_owner_actual": -1,
+          "alpha_vs_owner_plan": -1,
+          "keep_team_points": 42,
+          "alpha_vs_keep_team": 5,
+          "template_points": null,
+          "alpha_vs_template": null,
+          "template_status": "unavailable: no historical template plan source in the eval suite",
+          "effects": {
+            "captain": 10,
+            "hits": 0,
+            "chip": 0,
+            "transfers": -2
+          },
+          "hits": 0,
+          "source_claim_count": 15,
+          "source_errors": [],
+          "plan_schema_valid": true,
+          "llm_calls": 0
+        }
+      ],
+      "skipped": [
+        {
+          "gameweek": 14,
+          "reason": "ValueError: Gameweek history is not final yet"
+        }
+      ]
+    }
+  }
+}

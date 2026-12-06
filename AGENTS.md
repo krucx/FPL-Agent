@@ -7,9 +7,13 @@ This is the one authoritative steering file. `CLAUDE.md` only points here. Skill
 
 A personal FPL (Fantasy Premier League) agent that runs on the owner's Mac: it prepares a
 recommendation before each GW deadline, reminds the owner, applies the approved changes, and
-learns from a retrospective. The requirements are in
-[docs/requirement-spec/fpl-agent-spec.md](docs/requirement-spec/fpl-agent-spec.md); where a
-decision in `docs/adr/` or `docs/GLOSSARY.md` differs from the spec, the ADR and glossary win.
+learns from a retrospective. The baseline requirements are in
+[docs/requirement-spec/fpl-agent-spec.md](docs/requirement-spec/fpl-agent-spec.md). Approved requirements for the planned Gameweek
+workflow are in
+[docs/requirement-spec/gameweek-workflow-v0.1.md](docs/requirement-spec/gameweek-workflow-v0.1.md);
+that decision document wins for navigation, workflow order, lifecycle, progress, Apply, evaluation
+results, and outcome comparison. ADRs and the glossary record the related hard-to-reverse choices
+and domain terms.
 
 ## Engineering principles
 
@@ -28,8 +32,9 @@ decision in `docs/adr/` or `docs/GLOSSARY.md` differs from the spec, the ADR and
   [ADR 0006](docs/adr/0006-container-runtime-credentials-and-notifications.md) and
   [ADR 0007](docs/adr/0007-credential-file-is-the-only-token-store.md). All FPL writes
   go through the one isolated applier module.
-- No FPL write without the owner's approval (unless the owner enabled auto-apply). Show the
-  hit cost before approval. Development and evals run in dry-run mode.
+- For the planned workflow, require Plan Approval and a separate explicit Apply confirmation
+  for each FPL write. Remove Auto-apply as part of [#153](https://github.com/krucx/FPL-Agent/issues/153).
+  Show the hit cost before Approval. Development and evals run in dry-run mode.
 
 ## Contribution workflow
 
@@ -46,8 +51,13 @@ decision in `docs/adr/` or `docs/GLOSSARY.md` differs from the spec, the ADR and
 - Domain docs are single-context: read [docs/GLOSSARY.md](docs/GLOSSARY.md) and the relevant
   decisions in [docs/adr](docs/adr) when changing domain behaviour. See
   [docs/agents/domain.md](docs/agents/domain.md).
-- UI/UX overhaul: read [docs/requirement-spec/decisions-ui-v0.1.md](docs/requirement-spec/decisions-ui-v0.1.md) before changing any screen.
-- Docker Compose runs four containers (backend, Prometheus, Grafana, Tempo); the backend serves the built page at `http://127.0.0.1:8080`. See [ADR 0008](docs/adr/0008-slim-compose-stack.md) and [infra/README.md](infra/README.md). Telemetry is OpenTelemetry spans to Tempo and a `/metrics` endpoint for Prometheus; never attach prompt or response text or player data.
+- UI/UX: read [the original UI decisions](docs/requirement-spec/decisions-ui-v0.1.md) and the current [Gameweek workflow decisions](docs/requirement-spec/gameweek-workflow-v0.1.md) before changing screens.
+- See [infra/README.md](infra/README.md) for running the current four-service stack. The
+  approved design makes Compose the only app runtime and delivers notifications in the app
+  ([ADR 0009](docs/adr/0009-single-active-gameweek-workflow.md)). Phoenix is planned as an opt-in
+  evaluation profile ([ADR 0010](docs/adr/0010-phoenix-local-evaluation-profile.md)). Operational
+  traces go to Tempo and metrics go to Prometheus. Keep prompt text, response text, and player
+  data out of operational telemetry.
 - Planned layout: `backend/` (Python, FastAPI, LangGraph), `frontend/` (React, Vite,
   TypeScript), `evals/`, `infra/`. See the spec, section 7.
 

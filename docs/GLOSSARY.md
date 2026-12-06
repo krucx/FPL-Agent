@@ -83,6 +83,10 @@ A Lock or Ban the owner sets in Preferences, optionally until a given Gameweek. 
 **Strategy**:
 The owner's plain-language description of how they want the agent to approach a Plan. The agent interprets it into bounded planning rules; it is not itself a source of FPL facts.
 
+**Gameweek workflow**:
+The ordered path for planning, approving, applying, and reviewing one Gameweek, including a Retrospective after final results.
+_Avoid_: Cycle, funnel
+
 **Hit**:
 Points deducted for transfers beyond the free ones. The Plan always states its cost. A Hit must clear its cost plus the Hit margin (the owner's, a preset's or the default) plus the **evidence margin**: extra points that fade as Gameweeks are played, because early projections rest on few matches or a prior. The Plan's Hit line states both. The owner's explicit margin stays a floor, `max_hits` is never changed, and a preset or strategy that sets its own margin (Aggressive Hits) replaces the evidence margin.
 _Avoid_: Penalty, cost
@@ -98,7 +102,7 @@ _Avoid_: Chip commitment, chip calendar, Chip plan, chip roadmap
 ### Interface
 
 **Settings**:
-The one place where everything configurable lives, in two groups: Preferences and Agent and app (reminders, automation, AI, Lessons, appearance, connection status).
+One of the app's two main areas. It contains Preferences and app settings.
 _Avoid_: Options, config
 
 **Preferences**:
@@ -112,15 +116,23 @@ _Avoid_: Player cache, player database
 ### Decisions and learning
 
 **Approval**:
-The owner's confirmation of a Plan. A Chip needs its own separate confirmation.
+The owner's confirmation of a Plan. A Chip needs its own separate confirmation; Approval does not write to FPL.
 
 **Apply**:
-Making an approved Plan real on the owner's FPL team, then checking FPL shows exactly that Plan.
+Writing an approved Plan to the owner's FPL team after a separate explicit confirmation, then checking FPL shows exactly that Plan.
 _Avoid_: Submit, push
 
 **Retrospective**:
 The review of a finished Gameweek comparing what was projected, what the agent recommended and what the owner did with what actually happened.
 _Avoid_: Post-mortem, report
+
+**No-transfer baseline**:
+A comparison that keeps the pre-Run squad and makes no transfers, while reusing the Plan's captain and bench choices. For a Wildcard or Free Hit Plan, the baseline uses no Chip.
+_Avoid_: Hold-team forecast
+
+**Net points delta**:
+The Plan's realized Gameweek points minus the no-transfer baseline, using actual FPL scoring and transfer-hit costs.
+_Avoid_: Hit-point ratio
 
 **Lesson**:
 A bounded, expiring adjustment derived from Retrospective data that later Projections take into account.

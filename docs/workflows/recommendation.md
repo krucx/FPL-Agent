@@ -1,5 +1,7 @@
 # Recommendation
 
+> This page describes the existing recommendation flow. See the [approved Gameweek stage order](gameweek-workflow.md#2-strategy-and-stages) for the planned integration.
+
 ## 1. Information sources
 
 The Run takes a [Snapshot](../GLOSSARY.md#snapshot) from FPL's `/bootstrap-static/` and `/fixtures/` endpoints. It reads the signed-in `my-team` data for the squad, selling prices, bank, and free transfers; if credentials are missing, it uses `data/team.json`. It reads [Preferences](../GLOSSARY.md#preferences), saved [Swipes](../GLOSSARY.md#swipe), and enabled [Lessons](../GLOSSARY.md#lesson) from the backend data directory. The API starts it with `POST /api/runs`; the workflow validates the Snapshot freshness and stores it before planning.

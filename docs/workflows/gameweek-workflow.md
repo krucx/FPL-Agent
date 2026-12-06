@@ -1,0 +1,54 @@
+# Gameweek Workflow
+
+This walkthrough describes the approved Gameweek Workflow design ahead of implementation. The [consolidation requirements](../requirement-spec/gameweek-workflow-v0.1.md) link to the delivery issues. The [walkthrough index](README.md) links to the existing flow.
+
+## 1. Information sources
+
+A Run starts from current FPL data, the owner's FPL team and prices, saved Preferences, per-Gameweek Strategy overrides, existing Swipes, and enabled Lessons. The Data stage reports source freshness/status and distinguishes required failures from optional-source warnings. A pending Retrospective from an earlier Gameweek is inserted before Strategy so its Lessons can inform this Plan.
+
+A post-results Retrospective uses final FPL points, the saved Plan, owner and agent choices, the pre-Run squad, Swipes, edits, and existing Lessons. It cannot use provisional Gameweek results.
+
+## 2. Strategy and stages
+
+The usual path is Data → pending Retrospective when applicable → Strategy → Swipes → Plan → Approval → Apply. After final FPL results, the same Gameweek receives its Retrospective. The owner can bypass only a pending Retrospective, Strategy review, or Swipes, with acknowledgement when there is work. Data and Plan generation are required. Earlier completed stages remain revisitable; editing an input marks dependent later stages stale.
+
+The stage map is linear and clickable. It names the current stage, greys past stages, and shows future stages on a neutral surface. Small-screen icons supplement visible names and have accessible labels. A long-running stage continues while the owner navigates elsewhere as long as Compose remains up.
+
+```mermaid
+flowchart TD
+  Start["Start now or scheduled Run"] --> Data["Data and source status"]
+  Data --> Gate{"Prior Retrospective pending and results final?"}
+  Gate -->|Yes| Prior["Review or acknowledge continuing without it"]
+  Gate -->|No| Strategy["Strategy"]
+  Prior --> Strategy
+  Strategy --> Swipes["Swipes or Continue"]
+  Swipes --> Plan["Generate and edit Plan"]
+  Plan --> Approval["Approve Plan and confirm any Chip"]
+  Approval -->|Chip declined| Plan
+  Approval -->|Approved| Apply["Confirm Apply and verify FPL read-back"]
+  Apply --> Final["Final FPL results"]
+  Plan -->|Plan never approved or applied| Final
+  Final --> Review["Review Retrospective and select Done"]
+```
+
+## 3. Progress and recovery
+
+The progress view names the current stage and completed tasks. It interpolates between meaningful checkpoint updates when an estimate is available, shows no ETA, stays below 100% until success, and switches to indeterminate activity when duration cannot be estimated. If retrying repeats work, progress may decrease and the retry is labelled.
+
+One active workflow has one durable global checkpoint. Compose starting resumes it; Compose stopping suspends work and schedule checks without discarding the checkpoint. Compose is the only app runtime; there is no LaunchAgent or host notification helper, and notifications are in-app only. Starting a new Run replaces the previous checkpoint, while Run history remains. If an Apply was interrupted, the app reads the FPL team before offering a retry; a mismatch requires review of the exact differences and fresh confirmation.
+
+## 4. Plan, Approval, and Apply
+
+The Plan displays the optimized team, transfers, chip decision, hit cost, and explanation next to the current team. The owner can edit it before Approval. Approval confirms the Plan and Chip choice; it does not write to FPL. Declining a Chip returns to Plan and recalculates without it.
+
+Apply displays the exact FPL changes and requires its own explicit confirmation. Auto-apply is unavailable. The manual fallback is a persistent checklist. FPL is read back after writes and compared to the approved Plan.
+
+## 5. Retrospective and learning
+
+When FPL finalizes results, the Retrospective is generated, marked in Workflow, and an in-app notification appears while Compose is running. The owner reviews it and selects Done; merely opening it is not review. Generated Lessons are visible but do not require individual approval, and the existing Lessons setting controls their use.
+
+The result compares the Plan to a no-transfer baseline that keeps the pre-Run squad and uses the Plan's captain and bench choices. A Wildcard or Free Hit baseline uses no Chip; its Chip effect is shown separately. Use actual FPL scoring, including transfer-hit costs, autosubs, and Chip rules. Show absolute net points gained or lost and optionally win/tie/loss.
+
+## 6. Evaluation tooling for maintainers
+
+Evaluation Runs still start with the existing CLI. The opt-in Phoenix Compose profile stores local dataset, prompt-version, LLM-judge, score, and comparison records for review. Prompt files remain the source of truth. Phoenix is not a third user-facing app area; its history stays until manually pruned.

@@ -148,6 +148,7 @@ def live_snapshot(
     *,
     tracer: Tracer | None = None,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
+    include_recent_minutes: Callable[[], bool] = lambda: False,
 ) -> SnapshotSource:
     """Fetch the next-GW Snapshot from the FPL API and refuse a stale or inconsistent one.
 
@@ -158,7 +159,7 @@ def live_snapshot(
         api = client or FplClient()
         if tracer is not None:
             api.set_tracer(tracer)
-        snap = build_snapshot(api)
+        snap = build_snapshot(api, include_recent_minutes=include_recent_minutes())
         check_open(snap, now=now())
         problems = validate(snap, now=now())
         if problems:
@@ -686,7 +687,18 @@ class RecommendationWorkflow:
 
     def _project(self, s: State) -> State:
         rules = to_plan_rules(s["rules"])
-        proj = project(self._snap(s), rules.horizon, rules.risk_aversion)
+        proj = project(
+            self._snap(s),
+            rules.horizon,
+            rules.risk_aversion,
+            minutes_from_starts=bool(
+                self.store.get_setting("projection_minutes_from_starts", True)
+            ),
+            team_strength=bool(self.store.get_setting("projection_team_strength", False)),
+            strength_blend_weight=float(
+                self.store.get_setting("projection_strength_blend_weight", 0.5)
+            ),
+        )
         return {"projections": _proj_doc(proj)}
 
     def _lessons(self, s: State) -> State:

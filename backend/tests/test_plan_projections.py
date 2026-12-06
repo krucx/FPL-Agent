@@ -1,5 +1,6 @@
 import pytest
 
+from fpl_agent.fpl_client import FplResponse
 from fpl_agent.plan import project
 from plan_helpers import DEF, GW, MID, fixtures, owned_players, player, snapshot, universe
 
@@ -79,6 +80,105 @@ def test_form_xg_and_xa_raise_the_projection():
     assert p[900].total > p[901].total
     assert p[902].total > p[903].total
     assert proj(owned_players(players))[11].total > p[901].total
+
+
+def test_start_minutes_mode_uses_separate_start_and_substitute_cases():
+    players = universe()
+    for pl in players:
+        if pl["id"] == 11:
+            pl.update(
+                minutes=1800,
+                starts=10,
+                clean_sheets=0,
+                form="8",
+                points_per_game="8",
+                expected_goals_per_90="0.4",
+                recent_minutes_profile={
+                    "start_rate": 1.0,
+                    "sub_rate": 0.0,
+                    "start_minutes": 90.0,
+                    "sub_minutes": 0.0,
+                    "start_60_rate": 1.0,
+                    "sub_60_rate": 0.0,
+                },
+            )
+        elif pl["id"] == 12:
+            pl.update(
+                minutes=1800,
+                starts=0,
+                clean_sheets=0,
+                form="8",
+                points_per_game="8",
+                expected_goals_per_90="0.4",
+                recent_minutes_profile={
+                    "start_rate": 0.0,
+                    "sub_rate": 1.0,
+                    "start_minutes": 0.0,
+                    "sub_minutes": 20.0,
+                    "start_60_rate": 0.0,
+                    "sub_60_rate": 0.0,
+                },
+            )
+    test_snapshot = snapshot(players)
+    for event in test_snapshot.bootstrap["events"]:
+        event["finished"] = event["id"] < GW
+    legacy = project(test_snapshot)
+    starts_based = project(test_snapshot, minutes_from_starts=True)
+    assert legacy[11].total == pytest.approx(legacy[12].total)
+    assert starts_based[11].total > starts_based[12].total
+
+
+def test_start_minutes_mode_reads_only_the_recent_live_rows_in_the_snapshot():
+    players = universe()
+    for pl in players:
+        if pl["id"] in (11, 12):
+            pl.update(minutes=180, form="8", points_per_game="8", expected_goals_per_90="0.4")
+    snap = snapshot(players)
+    for event in snap.bootstrap["events"]:
+        event["finished"] = event["id"] < GW
+    started = {
+        "elements": [
+            {"id": 11, "stats": {"starts": 1, "minutes": 90}},
+            {"id": 12, "stats": {"starts": 0, "minutes": 0}},
+        ]
+    }
+    substituted = {
+        "elements": [
+            {"id": 11, "stats": {"starts": 0, "minutes": 0}},
+            {"id": 12, "stats": {"starts": 0, "minutes": 20}},
+        ]
+    }
+    for gameweek, body in ((GW - 2, started), (GW - 1, substituted)):
+        snap.responses[f"/event/{gameweek}/live/"] = FplResponse(
+            f"/event/{gameweek}/live/", snap.taken_at, body
+        )
+
+    legacy = project(snap)
+    starts_based = project(snap, minutes_from_starts=True)
+
+    assert legacy[11].total == pytest.approx(legacy[12].total)
+    assert starts_based[11].total > starts_based[12].total
+
+
+def test_team_strength_blend_uses_snapshot_club_ratings():
+    players = universe()
+    base_snapshot = snapshot(players)
+    teams = base_snapshot.bootstrap["teams"]
+    for team in teams:
+        team.update(
+            strength_attack_home=1000,
+            strength_attack_away=1000,
+            strength_defence_home=1000,
+            strength_defence_away=1000,
+        )
+    neutral = project(base_snapshot)[11].by_gameweek[GW]
+    teams[0].update(strength_attack_home=1300, strength_defence_home=1300)
+    teams[1].update(strength_defence_away=700, strength_attack_away=700)
+    for fixture in base_snapshot.fixtures:
+        if fixture["event"] == GW + 1 and 3 in (fixture["team_h"], fixture["team_a"]):
+            fixture["team_h_difficulty"], fixture["team_a_difficulty"] = 1, 5
+    strengthened = project(base_snapshot, team_strength=True)[11].by_gameweek[GW]
+    assert strengthened > neutral
 
 
 def test_risk_aversion_discounts_doubtful_players_only():

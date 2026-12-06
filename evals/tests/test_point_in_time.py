@@ -174,6 +174,30 @@ def test_season_totals_come_from_earlier_gameweeks_only():
     assert element["points_per_game"] == "4.0"
 
 
+def test_minutes_profile_uses_only_pre_deadline_rows_and_recency_weights():
+    pre_deadline = [_row(1, 90, 6), _row(2, 20, 1), _row(3, 90, 8), _row(4, 30, 1)]
+    today_rows = pre_deadline + [_row(5, 90, 15), _row(6, 90, 12)]
+    before = _snapshot_from_history(_history(pre_deadline)).bootstrap["elements"][0]
+    today = _snapshot_from_history(_history(today_rows, later_results=True)).bootstrap["elements"][
+        0
+    ]
+
+    assert before["recent_minutes_profile"] == today["recent_minutes_profile"]
+    assert before["recent_minutes_profile"] == {
+        "start_rate": 0.4,
+        "sub_rate": 0.6,
+        "start_minutes": 90.0,
+        "sub_minutes": 26.666666666666668,
+        "start_60_rate": 1.0,
+        "sub_60_rate": 0.0,
+    }
+
+
+def test_minutes_profile_waits_for_two_gameweeks_and_excludes_target_week():
+    before = _snapshot_from_history(_history([_row(4, 90, 6)]))
+    assert "recent_minutes_profile" not in before.bootstrap["elements"][0]
+
+
 def test_blind_availability_keeps_the_round_three_assumption():
     history = _history([_row(1, 90, 2), _row(2, 0, 0), _row(3, 0, 0), _row(4, 0, 0)])
 

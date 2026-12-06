@@ -72,7 +72,7 @@ class Snapshot:
         return SeasonRules.from_bootstrap(self.bootstrap)
 
 
-def build_snapshot(client: FplClient) -> Snapshot:
+def build_snapshot(client: FplClient, *, include_recent_minutes: bool = False) -> Snapshot:
     """Fetch the responses; raises StaleSnapshotError if they are malformed or have no next GW."""
     responses = {p: client.get(p) for p in PATHS}
     try:
@@ -81,6 +81,17 @@ def build_snapshot(client: FplClient) -> Snapshot:
         raise StaleSnapshotError([f"bootstrap-static is malformed: missing {e}"]) from e
     if rules.next_gameweek is None:
         raise StaleSnapshotError(["no next Gameweek in the FPL data"])
+    if include_recent_minutes:
+        prior_gameweeks = sorted(
+            int(event["id"])
+            for event in responses["/bootstrap-static/"].body["events"]
+            if event.get("finished")
+            and event.get("data_checked", True)
+            and int(event["id"]) < rules.next_gameweek
+        )[-5:]
+        for gameweek in prior_gameweeks:
+            path = f"/event/{gameweek}/live/"
+            responses[path] = client.get(path)
     taken = max(r.fetched_at for r in responses.values())
     return Snapshot(rules.next_gameweek, taken, responses)
 

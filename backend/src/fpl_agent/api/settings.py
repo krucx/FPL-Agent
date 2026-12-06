@@ -93,7 +93,7 @@ def _settings(request: Request) -> Settings:
     lessons = workflow.store.load_lessons()
     lessons_enabled = workflow.store.get_setting("lessons_enabled", all(x.enabled for x in lessons))
     try:
-        snap = workflow.snapshots.latest()
+        snap = workflow.current_snapshot()
         last_fetch = max(response.fetched_at for response in snap.responses.values()).isoformat()
     except (AttributeError, FileNotFoundError):
         last_fetch = None

@@ -92,10 +92,19 @@ def create_app(
             last_attempt = 0.0
             while not stop_warmup.is_set():
                 try:
-                    snap = _app.state.workflow.snapshots.latest()
-                    signature = (snap.gameweek, snap.taken_at.isoformat()) if snap else None
                     now = time.monotonic()
-                    if snap is not None and (signature != last_seen or now - last_attempt >= 900):
+                    refresh_due = last_attempt == 0 or now - last_attempt >= 900
+                    if refresh_due:
+                        last_attempt = now
+                        snap = _app.state.workflow.current_snapshot()
+                        signature: tuple[int, str] | None = (
+                            snap.gameweek,
+                            snap.taken_at.isoformat(),
+                        )
+                    else:
+                        snap = None
+                        signature = last_seen
+                    if snap is not None and (signature != last_seen or refresh_due):
                         visible_players: list[int] = []
                         try:
                             review = _app.state.review.review()
@@ -289,12 +298,7 @@ def create_app(
 
     @app.get("/api/images/status")
     def image_status() -> dict[str, int]:
-        snap = workflow.snapshots.latest()
-        return (
-            image_cache.counts(snap)
-            if snap
-            else {"cached": 0, "missing": 0, "no_photo": 0, "upstream_denied": 0, "total": 0}
-        )
+        return image_cache.counts(workflow.current_snapshot())
 
     if schedule_enabled:
         assert snapshot_source is not None

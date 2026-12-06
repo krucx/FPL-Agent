@@ -36,12 +36,12 @@ from fpl_agent.plan import (
 from fpl_agent.review.checklist import build_checklist
 from fpl_agent.review.view import Squad, current_team_view, fixture_grid, plan_view, swap_candidates
 from fpl_agent.rules import gameweek_window, is_final
-from fpl_agent.snapshot import GameweekNotOpenError, Snapshot, SnapshotStore, not_open_message
+from fpl_agent.snapshot import GameweekNotOpenError, Snapshot, not_open_message
 from fpl_agent.workflow.store import AgentStore
 
 
 class NoSnapshotError(Exception):
-    """No stored Snapshot, or no team file, to review."""
+    """Current FPL data or the owner's team data is unavailable for review."""
 
 
 class UnknownPlanError(KeyError):
@@ -54,21 +54,6 @@ class EditError(ValueError):
 
 class ChipError(ValueError):
     """The chip confirmation does not match what the Plan recommends."""
-
-
-class SnapshotExpiredError(Exception):
-    """The stored Snapshot is from before a Deadline that has passed; a fresh one is needed.
-
-    Not a failure: the owner's team is locked for `in_play`, and a Run fetches the Snapshot for
-    `target`, the Gameweek FPL opens next."""
-
-    def __init__(self, in_play: int | None, target: int | None) -> None:
-        self.in_play, self.target = in_play, target
-        locked = f"Gameweek {in_play}" if in_play else "The Gameweek"
-        nxt = f"Gameweek {target}" if target else "the next Gameweek"
-        self.locked = f"{locked} is in play and locked"
-        self.message = f"{self.locked}. Getting FPL data for {nxt}."
-        super().__init__(self.message)
 
 
 class StalePlanError(Exception):
@@ -178,12 +163,17 @@ class ReviewService:
             # The Plan's Gameweek is locked now; it is replaced by one for the next Gameweek.
             self.invalidate()
         self._state_run_id = current_run_id
+        current_snapshot: Snapshot | None = None
         if self._cached_review is not None:
-            cached = deepcopy(self._cached_review)
-            cached["dry_run"] = self._dry_run
-            cached["transfers_write_verified"] = self._transfers_write_verified
-            return cached
-        snap = self._latest()
+            current_snapshot = self._latest()
+            current_record = self._records.get(self._cached_review["plan"]["id"])
+            if current_record is not None and current_record.snap == current_snapshot:
+                cached = deepcopy(self._cached_review)
+                cached["dry_run"] = self._dry_run
+                cached["transfers_write_verified"] = self._transfers_write_verified
+                return cached
+            self.invalidate()
+        snap = current_snapshot or self._latest()
         team, cap, vice, used_chips = self._team_data()
         rules = self._rules()
         sq = Squad(snap, self._project(snap, rules.horizon, rules.risk_aversion))
@@ -908,9 +898,6 @@ class ReviewService:
                     "Deadline."
                 ]
             ) from e
-        except SnapshotExpiredError as e:
-            reason = f"{e.locked}. Run the recommendation to plan the next one."
-            raise StalePlanError([reason]) from e
         blocked = _approval(latest)["reason"]
         if blocked:
             reasons.append(blocked)
@@ -965,16 +952,8 @@ class ReviewService:
 
     def _latest(self) -> Snapshot:
         if self._fetch_snapshot is not None:
-            snap = self._fetch_snapshot()
-            SnapshotStore(self._dir).save(snap)
-            return snap
-        stored_snap = SnapshotStore(self._dir).latest()
-        if stored_snap is None:
-            raise NoSnapshotError("no stored Snapshot; run `fpl-agent snapshot` first")
-        window = gameweek_window(stored_snap.bootstrap, now=self._now())
-        if window.opening:
-            raise SnapshotExpiredError(window.in_play, window.target)
-        return stored_snap
+            return self._fetch_snapshot()
+        raise NoSnapshotError("current FPL data is unavailable; refresh the app after reconnecting")
 
     def _team_data(self) -> tuple[Team, int | None, int | None, list[UsedChip] | None]:
         if self._fetch_account is not None:

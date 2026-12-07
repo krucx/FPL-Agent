@@ -18,6 +18,7 @@ from typing import Any, cast
 from fpl_agent.chips import may_auto_apply
 from fpl_agent.rules import gameweek_window
 from fpl_agent.snapshot import GameweekNotOpenError, Snapshot
+from fpl_agent.workflow.store import RunInProgress
 
 REVIEW_URL = "http://127.0.0.1:8000/review"
 MANUAL_FALLBACK = {
@@ -197,6 +198,8 @@ class Scheduler:
                 gw["main_run_id"] = self._start_run()
                 gw["main_started"] = True
                 gw.pop("main_start_failure_notified", None)
+            except RunInProgress:
+                pass  # A running or paused Run owns the checkpoint. Try again next tick.
             except Exception as e:
                 if not gw.get("main_start_failure_notified"):
                     self._send(
@@ -227,6 +230,8 @@ class Scheduler:
                     gw["recheck_started"] = True
                     gw["recheck_reasons"] = reasons
                     gw.pop("recheck_start_failure_notified", None)
+                except RunInProgress:
+                    pass
                 except Exception as e:
                     if not gw.get("recheck_start_failure_notified"):
                         self._send(

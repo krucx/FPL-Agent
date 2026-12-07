@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import sys
 from pathlib import Path
 from typing import Any
 
@@ -32,11 +31,12 @@ def run(args: argparse.Namespace) -> int:
             tracer=provider.get_tracer("fpl_agent"),
             background=False,
         )
-        resumed = svc.store.unfinished_runs()
-        if resumed:
-            print(f"finishing {len(resumed)} interrupted Run(s) first", file=sys.stderr)
+        pending = svc.store.unfinished_runs()
+        if pending:
+            run_id = pending[0]
             svc.resume_unfinished()
-        run_id = svc.start_run()
+        else:
+            run_id = svc.start_run()
         result = svc.store.get_run(run_id)
         assert result is not None
         print(report(result))
@@ -46,7 +46,8 @@ def run(args: argparse.Namespace) -> int:
 
 
 def report(run: Run) -> str:
-    lines = [f"Run {run.run_id}: {run.status} ({run.llm_calls} LLM calls, {run.elapsed_s:.0f}s)"]
+    elapsed = f", {run.elapsed_s:.0f}s" if run.elapsed_s is not None else ""
+    lines = [f"Run {run.run_id}: {run.status} ({run.llm_calls} LLM calls{elapsed})"]
     if run.failure:
         fb = run.failure["manual_fallback"]
         lines += [f"failed at {run.failure['stage']}: {run.failure['message']}"]

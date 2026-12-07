@@ -13,7 +13,7 @@ import threading
 from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 from opentelemetry import trace
 from opentelemetry.trace import Tracer
@@ -35,6 +35,7 @@ from fpl_agent.retro import RETRO_NODE
 from fpl_agent.shadow import OddsSource
 from fpl_agent.shortlist import REASON_NODE, Reaction
 from fpl_agent.snapshot import Snapshot, SnapshotStore
+from fpl_agent.workflow.checkpoint import ApplyCheckpoint
 from fpl_agent.workflow.explain import NODE as EXPLAIN_NODE
 from fpl_agent.workflow.graph import (
     PriorsFetcher,
@@ -43,7 +44,6 @@ from fpl_agent.workflow.graph import (
     TeamSource,
     live_priors,
     live_snapshot,
-    new_run_id,
 )
 from fpl_agent.workflow.interpret import NODE as INTERPRET_NODE
 from fpl_agent.workflow.preferences import (
@@ -56,6 +56,7 @@ from fpl_agent.workflow.preferences import (
     with_hit_evidence,
 )
 from fpl_agent.workflow.store import AgentStore, Run
+from fpl_agent.workflow.store import RunInProgress as RunInProgress
 
 DEFAULT_CHAIN = [{"provider": "claude"}, {"provider": "codex"}]
 DEFAULT_LLM_CONFIG: dict[str, Any] = {
@@ -68,10 +69,6 @@ DEFAULT_LLM_CONFIG: dict[str, Any] = {
     "call_cap": 12,
     "retry_cap": 3,
 }
-
-
-class RunInProgress(Exception):
-    pass
 
 
 class InvalidPreferences(ValueError):
@@ -159,8 +156,6 @@ class WorkflowService:
             now=now,
         )
         self._background = background
-        self._lock = threading.Lock()
-        self._active: str | None = None
         self._now = now
 
     # ---- Preferences --------------------------------------------------------------------
@@ -298,40 +293,58 @@ class WorkflowService:
     # ---- Runs ---------------------------------------------------------------------------
 
     def start_run(self, *, rules_override: dict[str, Any] | None = None) -> str:
-        with self._lock:
-            if self._active is not None:
-                raise RunInProgress(self._active)
-            run_id = self._active = new_run_id()
-        if self._background:
-            threading.Thread(target=self._run, args=(run_id, rules_override), daemon=True).start()
-        else:
-            self._run(run_id, rules_override)
-        return run_id
-
-    def _run(self, run_id: str, rules_override: dict[str, Any] | None = None) -> None:
+        lease = self.store.acquire_execution()
         try:
-            self.workflow.run(run_id, rules_override=rules_override)
-        finally:
-            with self._lock:
-                self._active = None
+            run_id = self.workflow.start(rules_override=rules_override)
+            self._dispatch(lease, lambda: self.workflow.run_started(run_id))
+            return run_id
+        except BaseException:
+            lease.close()
+            raise
+
+    def retry_run(self, run_id: str) -> None:
+        lease = self.store.acquire_execution()
+        try:
+            self.workflow.prepare_retry(run_id)
+            self._dispatch(lease, lambda: self.workflow.resume(run_id))
+        except BaseException:
+            lease.close()
+            raise
+
+    def get_apply_checkpoint(self, run_id: str) -> ApplyCheckpoint | None:
+        return self.workflow.get_apply_checkpoint(run_id)
+
+    def save_apply_checkpoint(self, run_id: str, checkpoint: ApplyCheckpoint) -> None:
+        with self.store.acquire_execution():
+            self.workflow.save_apply_checkpoint(run_id, checkpoint)
+
+    def _dispatch(self, lease: IO[bytes], work: Callable[[], Run]) -> None:
+        def execute() -> None:
+            with lease:
+                work()
+
+        if self._background:
+            threading.Thread(target=execute, daemon=True).start()
+        else:
+            execute()
 
     def submit_swipes(self, run_id: str, reactions: list[Reaction]) -> dict[str, Any]:
-        run = self.workflow.submit_swipes(run_id, reactions)
-        self.store.save_run(run)
-        return run.to_dict()
+        with self.store.acquire_execution():
+            return self.workflow.submit_swipes(run_id, reactions).to_dict()
 
     def save_swipes(self, run_id: str, reactions: list[Reaction]) -> dict[str, Any]:
-        existing = self.store.get_run(run_id)
-        if existing is None:
-            raise ValueError("unknown Run")
-        if existing.approved:
-            raise ValueError("this Plan is approved; Shortlist reactions are locked")
-        if existing.status == "done" and existing.plan:
-            run = self.workflow.reopen_swipes(run_id, reactions)
-        else:
-            run = self.workflow.save_swipes(run_id, reactions)
-        self.store.save_run(run)
-        return run.to_dict()
+        with self.store.acquire_execution():
+            existing = self.store.get_run(run_id)
+            if existing is None:
+                raise ValueError("unknown Run")
+            if existing.approved:
+                raise ValueError("this Plan is approved; Shortlist reactions are locked")
+            if existing.status == "done" and existing.plan:
+                run = self.workflow.reopen_swipes(run_id, reactions)
+            else:
+                run = self.workflow.save_swipes(run_id, reactions)
+            self.store.save_run(run)
+            return run.to_dict()
 
     def mark_gameweek_approved(self, gameweek: int) -> None:
         run = self.store.latest_run()
@@ -347,49 +360,39 @@ class WorkflowService:
         now = now or self._now()
         if now.tzinfo is None:
             raise ValueError("now must include a timezone")
-        continued: list[str] = []
-        for run_id in self.store.unfinished_runs():
-            cutoff = self.workflow.swipe_cutoff(run_id)
-            if cutoff is not None and cutoff <= now:
-                with self._lock:
-                    if self._active is not None:
-                        break
-                    self._active = run_id
-                try:
+        try:
+            with self.store.acquire_execution():
+                pending = self.store.unfinished_runs()
+                if not pending:
+                    return []
+                run_id = pending[0]
+                cutoff = self.workflow.swipe_cutoff(run_id)
+                if cutoff is not None and cutoff <= now:
                     self.workflow.resume(run_id)
-                    continued.append(run_id)
-                finally:
-                    with self._lock:
-                        self._active = None
-        return continued
+                    return [run_id]
+        except RunInProgress:
+            pass
+        return []
 
     def resume_unfinished(self) -> None:
-        """After a restart, finish any Run that was cut off part-way (one Run at a time)."""
-        pending = [
-            rid for rid in self.store.unfinished_runs() if self.workflow.swipe_cutoff(rid) is None
-        ]
-        with self._lock:
-            if not pending or self._active is not None:
+        """Restore the current Run's wait or resume work interrupted by shutdown."""
+        try:
+            lease = self.store.acquire_execution()
+        except RunInProgress:
+            return
+        try:
+            pending = self.store.unfinished_runs()
+            if pending and not self.workflow.restore_wait(pending[0]):
+                run_id = pending[0]
+                self._dispatch(lease, lambda: self.workflow.resume(run_id))
                 return
-            self._active = pending[0]
-
-        def work() -> None:
-            try:
-                for run_id in pending:
-                    self.workflow.resume(run_id)
-            finally:
-                with self._lock:
-                    self._active = None
-
-        if self._background:
-            threading.Thread(target=work, daemon=True).start()
-        else:
-            work()
+        except BaseException:
+            lease.close()
+            raise
+        lease.close()
 
     def get_run(self, run_id: str) -> dict[str, Any] | None:
         run = self.store.get_run(run_id)
-        if run is None and run_id == self._active:
-            return {"run_id": run_id, "status": "running"}
         return None if run is None else run.to_dict()
 
     def latest_run(self) -> dict[str, Any] | None:

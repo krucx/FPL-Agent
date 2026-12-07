@@ -46,6 +46,7 @@ TASKS = {
     "explain": "Prepared and checked the explanation",
 }
 WAIT_DETAILS = {
+    "prior_retrospective": "Review the prior Retrospective or continue without it.",
     "strategy": "Review Strategy or continue with the saved Strategy.",
     "swipes": "Review the Shortlist or continue to Plan.",
 }
@@ -95,6 +96,8 @@ def recommendation_progress(workflow: RecommendationWorkflow, run: Run) -> Workf
     if stage == "plan" and pending == "swipe" and live.get("node") == "optimise":
         node = "optimise"
     detail = stage_context(RUN_STAGE_BY_NODE.get(node, "optimise"))
+    if node in ("prior_retrospective", "strategy_review"):
+        detail = "Preparing the Strategy review."
     if node == live.get("node"):
         detail = live.get("context", detail).removeprefix("Retrying. ")
     if failure or run.status == "failed":
@@ -125,10 +128,10 @@ def recommendation_progress(workflow: RecommendationWorkflow, run: Run) -> Workf
     return {
         "run_id": run.run_id,
         "gameweek": values.get("gameweek") or run.gameweek,
-        "stage": stage.capitalize(),
+        "stage": "Prior Retrospective" if stage == "prior_retrospective" else stage.capitalize(),
         "status": status,
         "detail": detail,
-        "completed_tasks": [TASKS[task] for task in NODES[:completed]],
+        "completed_tasks": [TASKS[task] for task in NODES[:completed] if task in TASKS],
         "attempt": live.get("attempt", 1),
         "percent": percent,
         "estimate": estimate,

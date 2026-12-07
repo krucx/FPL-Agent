@@ -27,7 +27,7 @@ E2E_EXPLANATION = {
 }
 
 
-def main(data_dir: Path, dist: Path, port: int) -> None:
+def main(data_dir: Path, dist: Path, port: int, *, final_prior: bool = False) -> None:
     star = player(99, 3, 4, ppg=9.0, status="d", chance_of_playing_next_round=75, news="Knock")
     players = owned_players(universe()) + [star]
     SnapshotStore(data_dir).save(snapshot(players))
@@ -64,18 +64,33 @@ def main(data_dir: Path, dist: Path, port: int) -> None:
             raise AssertionError("E2E must not persist credentials")
 
     reader = FplAccountReader(EmptyTokenStore())
+
+    def fetch_snapshot():
+        current = snapshot(players)
+        if final_prior:
+            previous = next(
+                e for e in current.bootstrap["events"] if e["id"] == current.gameweek - 1
+            )
+            previous.update(finished=True, data_checked=True)
+        return current
+
     app = create_app(
         data_dir,
         frontend_dist=dist,
         account_reader=reader,
-        fetch_snapshot=lambda: snapshot(players),
+        fetch_snapshot=fetch_snapshot,
         router_factory=fake_router,
         review_swipes=False,
         now=now,
+        retrospectives=finished_gameweeks(data_dir, players),
     )
-    app.state.retrospectives = finished_gameweeks(data_dir, players)
     uvicorn.run(app, host="127.0.0.1", port=port)
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]), Path(sys.argv[2]), int(sys.argv[3]))
+    main(
+        Path(sys.argv[1]),
+        Path(sys.argv[2]),
+        int(sys.argv[3]),
+        final_prior="--final-prior" in sys.argv[4:],
+    )

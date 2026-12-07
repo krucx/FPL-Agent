@@ -88,9 +88,11 @@ export interface Run {
   stages?: Partial<Record<WorkflowStage, WorkflowStageStatus>>;
   sources?: DataSource[];
   strategy_override?: StrategyOverride | null;
+  // Set when this Run showed the previous Gameweek's pending Retrospective.
+  prior_retrospective_gameweek?: number | null;
 }
 
-export type WorkflowStage = "data" | "strategy" | "swipes" | "plan";
+export type WorkflowStage = "data" | "prior_retrospective" | "strategy" | "swipes" | "plan";
 export type WorkflowStageStatus = "pending" | "running" | "waiting" | "done" | "bypassed" | "stale" | "failed";
 
 export interface DataSource {

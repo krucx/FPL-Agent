@@ -15,7 +15,7 @@ from collections.abc import Callable
 from dataclasses import asdict, is_dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Protocol, cast
+from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
 
 from fpl_agent.applier import LOGIN_HINT, InvalidGrant
 from fpl_agent.fpl_client import FplClient, FplResponse
@@ -34,6 +34,9 @@ from fpl_agent.rules import is_final
 from fpl_agent.shortlist.store import list_swipes
 from fpl_agent.snapshot import Snapshot
 from fpl_agent.workflow.lessons import Lesson
+
+if TYPE_CHECKING:
+    from fpl_agent.workflow.store import AgentStore
 
 RETRO_NODE = "retrospective"
 RETRO_SCHEMA: dict[str, Any] = {
@@ -413,9 +416,53 @@ class RetrospectiveService:
                 self._write(docs)
             return doc
 
+    def is_reviewed(self, gameweek: int) -> bool:
+        return bool((self._saved(gameweek) or {}).get("reviewed_at"))
+
     def start_run(self, gameweek: int) -> str:
         if self._saved(gameweek) is None:
             self._require_eligible(gameweek, self.client.get("/bootstrap-static/").body)
+        return self._start_job(gameweek)
+
+    def start_prior_review(self, snapshot: Snapshot) -> Literal["unavailable", "pending", "done"]:
+        """Open the previous Gameweek's pending review using the planning Run's finality data."""
+        gameweek = snapshot.gameweek - 1
+        if gameweek < 1:
+            return "unavailable"
+        try:
+            self._require_final(gameweek, snapshot.bootstrap)
+        except GameweekNotFinishedError:
+            return "unavailable"
+        saved = self._saved(gameweek)
+        if saved is not None:
+            return "done" if saved.get("reviewed_at") else "pending"
+        if not self._has_choices(gameweek):
+            return "unavailable"
+        self._start_job(gameweek)
+        return "pending"
+
+    def lessons_excluding(self, store: AgentStore, gameweek: int) -> builtins.list[Lesson]:
+        """Keep the stored settings and derive adjustments without this Gameweek's evidence."""
+        with self._file_lock:
+            stored = store.load_lessons()
+            docs = self.list()
+        if not any(doc["gameweek"] == gameweek for doc in docs):
+            return stored
+        evidence = [doc for doc in docs if doc["gameweek"] != gameweek]
+        derived = {
+            lesson.id: lesson
+            for lesson in derive_lessons(
+                evidence, current_gw=max((doc["gameweek"] for doc in evidence), default=0)
+            )
+        }
+        retrospective_ids = {lesson["id"] for doc in docs for lesson in doc.get("lessons", [])}
+        return [
+            replace(derived[lesson.id], enabled=lesson.enabled) if lesson.id in derived else lesson
+            for lesson in stored
+            if lesson.id in derived or lesson.id not in retrospective_ids
+        ]
+
+    def _start_job(self, gameweek: int) -> str:
         job_id, created = self._open_job(gameweek)
         if created:
             threading.Thread(target=self._run_job, args=(job_id, gameweek), daemon=True).start()

@@ -69,6 +69,7 @@ export function DataStage({ gameweek, run, positions, onStarted, onChanged }: {
         <ul>{warnings.map((source) => <li key={source.id}>{source.detail}</li>)}</ul>
       </div>}
       {run?.status === "done" ? <Link className="button-secondary mt-3" to="/?stage=plan">Open the proposed Plan</Link>
+        : run?.stages?.prior_retrospective === "waiting" ? <Link className="button-secondary mt-3" to="/?stage=prior_retrospective">Review Gameweek {run.prior_retrospective_gameweek} Retrospective</Link>
         : run?.stages?.data === "done" && <Link className="button-secondary mt-3" to="/?stage=strategy">Continue to Strategy</Link>}
     </section>
     {run && <CollapsibleSection id="run-panel-details" title="Run details" defaultOpen={false}>

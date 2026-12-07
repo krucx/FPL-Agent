@@ -44,7 +44,7 @@ from fpl_agent.snapshot import Snapshot
 from fpl_agent.telemetry import metrics_text, setup_tracing, shutdown_metrics
 from fpl_agent.workflow.api import workflow_router
 from fpl_agent.workflow.graph import SnapshotSource, live_snapshot
-from fpl_agent.workflow.service import WorkflowService, team_file
+from fpl_agent.workflow.service import WorkflowService, default_router_factory, team_file
 from fpl_agent.workflow.store import AgentStore
 
 LOCAL_HOSTS = ["localhost", "127.0.0.1", "[::1]", "testserver"]
@@ -76,6 +76,7 @@ def create_app(
     fetch_snapshot: SnapshotSource | None = None,
     router_factory: Any | None = None,
     review_swipes: bool = True,
+    retrospectives: RetrospectiveService | None = None,
     notify: Any | None = None,
     review_url: str = REVIEW_URL,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
@@ -229,14 +230,23 @@ def create_app(
             history = None
         return cross_check_used_chips(signed_team, history)
 
+    tracer = provider.get_tracer("fpl_agent")
+    router_factory = router_factory or default_router_factory(Path(data_dir), tracer=tracer)
+    retrospectives = retrospectives or RetrospectiveService(
+        Path(data_dir),
+        entry_id=_team_id_override(),
+        entry_id_provider=lambda: account_reader.my_team(_team_id_override()).entry_id,
+        router_factory=router_factory,
+    )
     workflow = WorkflowService(
         Path(data_dir),
         fetch_snapshot=snapshot_source,
         fetch_team=fetch_current_team,
         fetch_used_chips=fetch_used_chips,
         router_factory=router_factory,
-        tracer=provider.get_tracer("fpl_agent"),
+        tracer=tracer,
         review_swipes=review_swipes,
+        retrospectives=retrospectives,
         now=now,
     )
     # the review's Plan follows the owner's Preferences, as the latest Run interpreted them
@@ -292,12 +302,7 @@ def create_app(
     app.include_router(review_router, prefix="/api")
     app.include_router(settings_router, prefix="/api")
     app.state.workflow = workflow
-    app.state.retrospectives = RetrospectiveService(
-        Path(data_dir),
-        entry_id=_team_id_override(),
-        entry_id_provider=lambda: account_reader.my_team(_team_id_override()).entry_id,
-        router_factory=workflow.router_factory,
-    )
+    app.state.retrospectives = retrospectives
     app.include_router(workflow_router, prefix="/api")
 
     @app.get("/assets/{kind}/{image_code}.png")

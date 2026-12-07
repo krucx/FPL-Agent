@@ -27,7 +27,7 @@ function stageLabel(stage: string): string {
 export function ProgressIndicator({ progress }: { progress: ProgressInfo }) {
   const percent = Math.max(0, Math.min(100, progress.percent));
   const label = stageLabel(progress.stage);
-  return <section className={`job-progress${progress.state === "failed" ? " is-failed" : ""}`} aria-label="Work progress">
+  return <section className={`job-progress${progress.state === "failed" ? " is-failed" : ""}`} data-work-stage={progress.stage} aria-label="Work progress">
     <div className="job-progress-heading"><strong>{label}</strong><span>{percent}%</span></div>
     <div className="job-progress-bar" role="progressbar" aria-label="Progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
       <span style={{ width: `${percent}%` }} />

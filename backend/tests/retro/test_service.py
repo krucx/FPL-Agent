@@ -86,6 +86,10 @@ def test_run_fetches_public_final_data_and_persists_comparison(make_client, rout
 
 
 def test_async_retrospective_reports_weighted_stages(make_client, routes, tmp_path):
+    from fastapi.testclient import TestClient
+
+    from fpl_agent.api import create_app
+
     routes["/api/bootstrap-static/"] = {
         "events": [{"id": 13, "finished": True, "data_checked": True}],
         "elements": [],
@@ -96,7 +100,10 @@ def test_async_retrospective_reports_weighted_stages(make_client, routes, tmp_pa
     routes["/api/entry/5/transfers/"] = []
     routes["/api/event/13/live/"] = {"elements": []}
     service = RetrospectiveService(tmp_path, client=make_client(), entry_id=5)
-    job_id = service.start_run(13)
+    app = create_app(tmp_path, frontend_dist=None)
+    app.state.retrospectives = service
+    client = TestClient(app, base_url="http://localhost")
+    job_id = client.post("/api/retrospectives/13").json()["job_id"]
     job = service.job_status(job_id)
     assert job is not None
     # Wait for the background worker to settle without depending on stage timing.
@@ -109,6 +116,19 @@ def test_async_retrospective_reports_weighted_stages(make_client, routes, tmp_pa
         time.sleep(0.01)
     assert job is not None and job["status"] == "done"
     assert job["progress"]["percent"] == 100
+    [progress] = client.get("/api/workflow/progress").json()
+    assert (progress["run_id"], progress["gameweek"], progress["stage"]) == (
+        job_id,
+        13,
+        "Retrospective",
+    )
+    assert progress["status"] == "succeeded"
+    assert progress["completed_tasks"] == [
+        "Fetched final results",
+        "Compared outcomes",
+        "Prepared review notes",
+        "Saved Retrospective and Lessons",
+    ]
 
 
 def test_default_swipe_source_reads_the_agent_database(make_client, routes, tmp_path):

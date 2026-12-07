@@ -358,22 +358,45 @@ class RetrospectiveService:
 
     def start_run(self, gameweek: int) -> str:
         self._require_final(gameweek, self.client.get("/bootstrap-static/").body)
+        job_id, created = self._open_job(gameweek)
+        if created:
+            threading.Thread(target=self._run_job, args=(job_id, gameweek), daemon=True).start()
+        return job_id
+
+    def _open_job(self, gameweek: int) -> tuple[str, bool]:
         job_id = uuid.uuid4().hex[:12]
         with self._jobs_lock:
+            prior = next(
+                (job for job in reversed(self._jobs.values()) if job["gameweek"] == gameweek),
+                None,
+            )
+            if prior and prior["status"] == "running":
+                return prior["job_id"], False
             self._jobs[job_id] = {
                 "job_id": job_id,
+                "gameweek": gameweek,
+                "attempt": prior["attempt"] + 1 if prior and prior["status"] == "failed" else 1,
                 "status": "running",
                 "progress": progress_for(RETROSPECTIVE_STAGES, "fetch results", 0),
             }
-        threading.Thread(target=self._run_job, args=(job_id, gameweek), daemon=True).start()
-        return job_id
+        return job_id, True
 
     def job_status(self, job_id: str) -> dict[str, Any] | None:
         with self._jobs_lock:
             job = self._jobs.get(job_id)
             return None if job is None else dict(job)
 
-    def _run_job(self, job_id: str, gameweek: int) -> None:
+    def progress_runs(self) -> list[dict[str, Any]]:
+        with self._jobs_lock:
+            # Keep active work visible and retain the latest result for the viewed Gameweek.
+            latest: dict[int, dict[str, Any]] = {}
+            for job in reversed(self._jobs.values()):
+                latest.setdefault(job["gameweek"], dict(job))
+            return list(latest.values())
+
+    def _run_job(
+        self, job_id: str, gameweek: int, *, raise_on_failure: bool = False
+    ) -> dict[str, Any] | None:
         completed = 0
 
         def report(stage: str) -> None:
@@ -388,7 +411,7 @@ class RetrospectiveService:
             report(stage)
 
         try:
-            self.run(gameweek, on_stage=report, on_stage_complete=finish_stage)
+            result = self.run(gameweek, on_stage=report, on_stage_complete=finish_stage)
             with self._jobs_lock:
                 self._jobs[job_id].update(
                     status="done",
@@ -399,11 +422,15 @@ class RetrospectiveService:
                         "state": "complete",
                     },
                 )
+            return result
         except Exception as error:
             with self._jobs_lock:
                 job = self._jobs[job_id]
                 job.update(status="failed", error=f"Retrospective failed ({type(error).__name__}).")
                 job["progress"] = {**job["progress"], "state": "failed"}
+            if raise_on_failure:
+                raise
+            return None
 
     def run_finalized(self) -> list[dict[str, Any]]:
         """Run any newly final Gameweeks; safe for a scheduler to call repeatedly."""
@@ -413,7 +440,11 @@ class RetrospectiveService:
         for event in events:
             gw = int(event["id"])
             if event.get("finished") and event.get("data_checked") and gw not in completed:
-                results.append(self.run(gw))
+                job_id, created = self._open_job(gw)
+                if created:
+                    result = self._run_job(job_id, gw, raise_on_failure=True)
+                    assert result is not None
+                    results.append(result)
         return results
 
     def start_auto(self, *, interval_s: float = 900) -> None:

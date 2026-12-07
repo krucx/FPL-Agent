@@ -221,6 +221,37 @@ def test_incomplete_batch_keeps_the_comparison_examples_and_reports_a_failure(
     assert "Saved in Phoenix (1/2 Gameweeks)" in output.out
 
 
+def test_judge_history_retains_available_examples_when_a_gameweek_cannot_be_replayed(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setenv("FPL_TEAM_ID", "7")
+    phoenix = FakePhoenix()
+
+    status = main(
+        [
+            "judge-history",
+            "--from-gameweek",
+            "1",
+            "--to-gameweek",
+            "2",
+            "--model",
+            "fake",
+            "--data-dir",
+            str(tmp_path),
+        ],
+        client=offline_fpl(),
+        router_factory=offline_router,
+        phoenix_transport=httpx.MockTransport(phoenix),
+    )
+
+    assert status == 1
+    assert [row["gameweek"] for row in phoenix.dataset["inputs"]] == [2]
+    assert phoenix.runs[0][1]["output"]["gameweek"] == 2
+    output = capsys.readouterr()
+    assert "GW1: Gameweek 1 has no prior squad" in output.err
+    assert "Saved in Phoenix (1/2 Gameweeks)" in output.out
+
+
 def test_judged_replay_reports_annotation_write_failure_without_claiming_it_was_saved(
     tmp_path, monkeypatch, capsys
 ):

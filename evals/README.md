@@ -106,7 +106,8 @@ metadata records the selected prompt, model settings, Gameweeks, and dataset ver
 The CLI reuses a dataset when the Gameweek examples, reconstructed inputs, Preferences, and
 scoring references match. If the runs land in different datasets, rerun them from the same
 copy of the data with a warm history cache and matching Gameweeks. Leave generated datasets
-unmodified to preserve the paired examples. An incomplete judge batch saves the observations it
+unmodified to preserve the paired examples. A batch reports Gameweeks whose history could not
+be replayed and retains the available examples. An incomplete batch saves the observations it
 reached and exits nonzero. Compare the scores present for both versions on a Gameweek.
 
 ### Stop, restart, and prune

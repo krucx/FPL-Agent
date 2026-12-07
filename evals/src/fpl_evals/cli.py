@@ -181,10 +181,19 @@ def _run_replays(
     api.set_tracer(tracer)
     source = HistoryReplaySource(api, cache_dir=args.data_dir / "eval-cache")
     preference_player_ids = {bet.player_id for bet in preferences.conviction_bets}
-    histories = [
-        source.load(gameweek, team_id=team_id, extra_candidate_ids=preference_player_ids)
-        for gameweek in gameweeks
-    ]
+    batch = args.command == "judge-history"
+    histories = []
+    for gameweek in gameweeks:
+        try:
+            histories.append(
+                source.load(gameweek, team_id=team_id, extra_candidate_ids=preference_player_ids)
+            )
+        except (FplApiError, OSError, ValueError, KeyError) as error:
+            if not batch:
+                raise
+            print(f"GW{gameweek}: {error}", file=sys.stderr)
+    if not histories:
+        return 1
     engine = WorkflowReplayEngine(preferences=preferences, tracer=tracer)
     dataset = (
         phoenix.dataset([engine.dataset_example(history) for history in histories])
@@ -192,12 +201,11 @@ def _run_replays(
         else None
     )
     selected_router_factory = router_factory or _router_factory(args.data_dir, tracer=tracer)
-    batch = args.command == "judge-history"
     if phoenix and not batch:
         _print_cost_estimate("before", args.call_cap, args.estimated_cost_per_call)
 
     experiment_id = None
-    passed = True
+    passed = len(histories) == len(gameweeks)
     saved = 0
     for history in histories:
         started = datetime.now(UTC)
@@ -249,7 +257,7 @@ def _run_replays(
             _print_cost_estimate("after", result.llm_calls, args.estimated_cost_per_call)
     if phoenix is not None and dataset is not None and experiment_id is not None:
         print(
-            f"Saved in Phoenix ({saved}/{len(histories)} Gameweeks): "
+            f"Saved in Phoenix ({saved}/{len(gameweeks)} Gameweeks): "
             f"{phoenix.experiment_url(dataset, experiment_id)}"
         )
     return 0 if passed else 1

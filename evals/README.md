@@ -22,9 +22,8 @@ never used by CI.
 Alpha is retrospective realised points, not causal proof that the agent improved the owner's
 season. Availability in historical replays is approximate (whether a player appeared), and the
 template baseline depends on the supplied template plan. Deterministic result bundles identify
-prompt name/version and model (`none` in CI); local replay results include prompt version, model,
-call count and deterministic scores. Store JSON results alongside a readable summary; do not
-put credentials, prompts, or private tokens in bundles.
+prompt name/version and model (`none` in CI). Phoenix stores local judged results with prompt
+version, models, call counts, and scores. Keep credentials and private tokens out of evaluations.
 
 ## Deterministic CI mode
 
@@ -48,21 +47,30 @@ or source claims. Keep the bundle in the local data folder; it may contain priva
 
 ## Local history replay and judge
 
-Run `make fpl-login`, then select a finished Gameweek from the current season:
+For judged evaluations, start Phoenix from the repository root after configuring Compose's
+`.env`. The app can stay stopped.
 
 ```sh
-FPL_TEAM_ID=6309720 uv run fpl-eval replay --gameweek 12 \
-  --prompt-version explain-v1 --model sonnet --call-cap 40
+docker compose --profile evaluation up -d phoenix
 ```
 
-Add `--judge` only for local rubric calls. The judge is optional and excluded from CI. It scores
+Run the CLI from `evals/`. Use a private copy of the app data directory for Preferences and the
+history cache. Run `make fpl-login` from the repository root, or set `FPL_TEAM_ID` to read a
+public entry's history. Select a finished Gameweek from the current season:
+
+```sh
+uv run fpl-eval replay --gameweek 12 --data-dir /path/to/copied/data \
+  --prompt-version explain-v1 --model sonnet --call-cap 40 --judge
+```
+
+Add `--judge` for local rubric calls. The judge is optional and excluded from CI. It scores
 available outputs from `explain`, `interpret`, `shortlist-reasons`, and `retrospective` with
-separate versioned rubrics; result JSON records both model selections. Use
+separate versioned rubrics. Use
 `--judge-model` to select a separate model; if omitted, a separately configured `eval_judge`
 router node is used when present, otherwise it follows the generator model:
 
 ```sh
-FPL_TEAM_ID=6309720 uv run fpl-eval replay --gameweek 12 \
+uv run fpl-eval replay --gameweek 12 --data-dir /path/to/copied/data \
   --prompt-version explain-v1 --model sonnet --call-cap 40 --judge \
   --judge-model judge-model-name --estimated-cost-per-call 0.01
 ```
@@ -73,12 +81,47 @@ Without a supplied rate, it explicitly reports the cost estimate as unavailable 
 guessing a model price.
 
 The replay reads/writes its response cache under `data/eval-cache`, excludes target-GW outcomes
-from the reconstructed pre-deadline projections, and runs in dry-run mode. A call cap applies
-to the session. The current command prints the result JSON; redirect it to a file to retain a
-machine-readable record. Use `--prompt-name` when a selected version does not make the prompt
-name clear. Compare per-GW points deltas and effects before interpreting an overall average; a
-positive mean with a wide spread can hide inconsistent performance. Use `--data-dir` before or
-after `replay` to select the agent data directory.
+from the reconstructed pre-deadline projections, and runs in dry-run mode. The call cap applies
+per Gameweek. A judged replay prints a Phoenix experiment link after saving its outputs, metrics
+and judgments. Phoenix replaces the old judged JSON and Markdown result files. An unjudged
+replay still prints JSON to stdout. Use `--prompt-name` with a short version such as `v1`.
+
+### Compare prompt versions
+
+Run both versions with the same Gameweek range, data directory, generator and judge model:
+
+```sh
+uv run fpl-eval judge-history --from-gameweek 2 --to-gameweek 3 \
+  --prompt-version explain-v1 --model sonnet --data-dir /path/to/copied/data
+uv run fpl-eval judge-history --from-gameweek 2 --to-gameweek 3 \
+  --prompt-version explain-v2 --model sonnet --data-dir /path/to/copied/data
+```
+
+Open the printed link or go to **Datasets** at http://127.0.0.1:6006. Open the FPL dataset,
+select both experiments in **Experiments**, then choose **Compare** with the older version
+as the baseline. Compare aligns both experiments on the same Gameweek examples. Select an
+example to inspect its output, deterministic scores, rubric scores, and reasons. Experiment
+metadata records the selected prompt, model settings, Gameweeks, and dataset version.
+
+The CLI reuses a dataset when the Gameweek examples, reconstructed inputs, Preferences, and
+scoring references match. If the runs land in different datasets, rerun them from the same
+copy of the data with a warm history cache and matching Gameweeks. Leave generated datasets
+unmodified to preserve the paired examples. An incomplete judge batch saves the observations it
+reached and exits nonzero. Compare the scores present for both versions on a Gameweek.
+
+### Stop, restart, and prune
+
+Run `docker compose --profile evaluation stop phoenix` from the repository root to stop the
+service. Experiments survive restart or removal of the container in the Compose project's
+`phoenix_data` named volume. Keep that volume to retain history. To prune selectively, open
+the dataset's **Experiments** list and delete an experiment from its row menu. Delete a dataset
+only when you want to remove the dataset and all its experiments.
+
+If the CLI cannot reach Phoenix, start the profile and check the URL. If you change the port
+with `FPL_PHOENIX_PORT`, set `PHOENIX_BASE_URL=http://127.0.0.1:<port>` in the shell running
+the CLI. A write failure exits nonzero. Check Phoenix for a partial experiment before retrying.
+Evaluation records stay in Phoenix. The CLI sends no judged replay traces to Tempo, and
+operational telemetry excludes prompt text, responses, and player data.
 
 ### Season replay and paired comparison (no LLM calls)
 
@@ -181,17 +224,6 @@ explanation), `shortlist-reasons` (Shortlist cards), `retrospective` (Retrospect
 defaults to the latest production version, and `RecommendationWorkflow` accepts a `prompt_versions`
 mapping keyed by prompt name. The eval runner resolves each prompt rubric through the same
 `load_prompt` and `prompt_identity` APIs, and records its selected rubric version in router calls.
-
-For a local batch, copy the app data directory to a scratch folder first, then run:
-
-```sh
-uv run fpl-eval judge-history --from-gameweek 2 --to-gameweek 14 \
-  --model sonnet --data-dir /path/to/copied/data \
-  --output docs/evals/round-4-judge-gw2-14.json
-```
-
-This writes JSON results and a sibling Markdown score and reason table. The judge reports missing
-outputs per Gameweek instead of inventing scores.
 
 ```python
 from fpl_agent.llm.prompts import load_prompt, prompt_identity

@@ -365,7 +365,6 @@ class RetrospectiveService:
         # their own lock so Done never waits for a generation.
         self._generation_lock = threading.Lock()
         self._file_lock = threading.Lock()
-        self._generating: set[int] = set()
         self.data_dir = Path(data_dir)
         self.client = client or FplClient()
         self.entry_id = entry_id
@@ -389,8 +388,7 @@ class RetrospectiveService:
         else:
             with self._jobs_lock:
                 job_id = self._running_job(gameweek)
-                generating = job_id is not None or gameweek in self._generating
-            if generating:
+            if job_id is not None:
                 state = "generating"
             else:
                 try:
@@ -417,19 +415,36 @@ class RetrospectiveService:
     def start_run(self, gameweek: int) -> str:
         if self._saved(gameweek) is None:
             self._require_eligible(gameweek, self.client.get("/bootstrap-static/").body)
+        job_id, created = self._open_job(gameweek)
+        if created:
+            threading.Thread(target=self._run_job, args=(job_id, gameweek), daemon=True).start()
+        return job_id
+
+    def _open_job(self, gameweek: int) -> tuple[str, bool]:
         with self._jobs_lock:
-            running = self._running_job(gameweek)
-            if running is not None:
-                return running
-            job_id = uuid.uuid4().hex[:12]
+            prior = next(
+                (job for job in reversed(self._jobs.values()) if job["gameweek"] == gameweek),
+                None,
+            )
+            if prior and prior["status"] == "running":
+                return prior["job_id"], False
+            attempt = 1
+            if prior is not None and prior["status"] == "failed":
+                # Scheduled retries may repeat for a while. Reuse the Run ID and put the
+                # refreshed entry at the end so the shared view selects it as the latest.
+                job_id = prior["job_id"]
+                attempt = prior["attempt"] + 1
+                del self._jobs[job_id]
+            else:
+                job_id = uuid.uuid4().hex[:12]
             self._jobs[job_id] = {
                 "job_id": job_id,
                 "gameweek": gameweek,
+                "attempt": attempt,
                 "status": "running",
                 "progress": progress_for(RETROSPECTIVE_STAGES, "fetch results", 0),
             }
-        threading.Thread(target=self._run_job, args=(job_id, gameweek), daemon=True).start()
-        return job_id
+        return job_id, True
 
     def _running_job(self, gameweek: int) -> str | None:
         return next(
@@ -446,7 +461,17 @@ class RetrospectiveService:
             job = self._jobs.get(job_id)
             return None if job is None else dict(job)
 
-    def _run_job(self, job_id: str, gameweek: int) -> None:
+    def progress_runs(self) -> list[dict[str, Any]]:
+        with self._jobs_lock:
+            # Keep active work visible and retain the latest result for the viewed Gameweek.
+            latest: dict[int, dict[str, Any]] = {}
+            for job in reversed(self._jobs.values()):
+                latest.setdefault(job["gameweek"], dict(job))
+            return list(latest.values())
+
+    def _run_job(
+        self, job_id: str, gameweek: int, *, raise_on_failure: bool = False
+    ) -> dict[str, Any] | None:
         completed = 0
 
         def report(stage: str) -> None:
@@ -461,7 +486,7 @@ class RetrospectiveService:
             report(stage)
 
         try:
-            self.run(gameweek, on_stage=report, on_stage_complete=finish_stage)
+            result = self.run(gameweek, on_stage=report, on_stage_complete=finish_stage)
             with self._jobs_lock:
                 self._jobs[job_id].update(
                     status="done",
@@ -472,11 +497,15 @@ class RetrospectiveService:
                         "state": "complete",
                     },
                 )
+            return result
         except Exception as error:
             with self._jobs_lock:
                 job = self._jobs[job_id]
                 job.update(status="failed", error=f"Retrospective failed ({type(error).__name__}).")
                 job["progress"] = {**job["progress"], "state": "failed"}
+            if raise_on_failure:
+                raise
+            return None
 
     def run_finalized(self) -> list[dict[str, Any]]:
         """Generate what is final, eligible and missing; safe to call repeatedly.
@@ -491,8 +520,13 @@ class RetrospectiveService:
             gw = int(event["id"])
             if not is_final(event) or self._saved(gw) is not None or not self._has_choices(gw):
                 continue
+            job_id, created = self._open_job(gw)
+            if not created:
+                continue
             try:
-                results.append(self.run(gw))
+                result = self._run_job(job_id, gw, raise_on_failure=True)
+                assert result is not None
+                results.append(result)
             except Exception as error:
                 failure = failure or error
         if failure is not None:
@@ -544,11 +578,7 @@ class RetrospectiveService:
             saved = self._saved(gameweek)
             if saved is not None:
                 return saved
-            self._generating.add(gameweek)
-            try:
-                return self._generate(gameweek, on_stage, on_stage_complete)
-            finally:
-                self._generating.discard(gameweek)
+            return self._generate(gameweek, on_stage, on_stage_complete)
 
     def _generate(
         self,

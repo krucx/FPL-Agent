@@ -4,11 +4,16 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
 from fpl_agent.shortlist import Reaction
 from fpl_agent.workflow.preferences import Preferences, StrategyOverride
+from fpl_agent.workflow.progress import (
+    WorkflowProgress,
+    recommendation_progress,
+    retrospective_progress,
+)
 from fpl_agent.workflow.service import InvalidPreferences, RunInProgress, WorkflowService
 
 workflow_router = APIRouter()
@@ -134,6 +139,19 @@ def latest_run(request: Request) -> dict[str, Any]:
     if run is None:
         raise HTTPException(404, "no Run yet")
     return run
+
+
+@workflow_router.get("/workflow/progress")
+def workflow_progress(request: Request, response: Response) -> list[WorkflowProgress]:
+    response.headers["Cache-Control"] = "no-store"
+    service = _svc(request)
+    run = service.store.latest_run()
+    progress = recommendation_progress(service.workflow, run) if run else None
+    result = [progress] if progress else []
+    retrospectives = getattr(request.app.state, "retrospectives", None)
+    if retrospectives is not None:
+        result.extend(retrospective_progress(run) for run in retrospectives.progress_runs())
+    return result
 
 
 @workflow_router.post("/runs/{run_id}/retry", status_code=202)

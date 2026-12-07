@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Barrier, Event
 from typing import Any
@@ -319,6 +320,81 @@ def test_no_runs_yet_is_a_404(client: TestClient) -> None:
     assert client.get("/api/runs/nope").status_code == 404
 
 
+def test_workflow_progress_reports_the_same_run_after_failure_and_retry(tmp_path: Path) -> None:
+    fetch_started, release_fetch = Event(), Event()
+    fail = True
+
+    def fetch_snapshot():
+        fetch_started.set()
+        assert release_fetch.wait(10)
+        if fail:
+            raise ValueError("Data unavailable")
+        return league_snapshot()
+
+    svc = WorkflowService(
+        tmp_path,
+        fetch_snapshot=fetch_snapshot,
+        fetch_team=lambda _snap: team(),
+        router_factory=router_factory([reply(NO_OPINION), reply(GOOD_EXPLANATION)]),
+        background=False,
+        now=lambda: datetime(2026, 12, 4, 12, tzinfo=UTC),
+    )
+    app = FastAPI()
+    app.state.workflow = svc
+    app.include_router(workflow_router, prefix="/api")
+    client = TestClient(app)
+    path = "/api/workflow/progress"
+    assert client.get(path).json() == []
+    with ThreadPoolExecutor() as pool:
+        first = pool.submit(client.post, "/api/runs")
+        try:
+            assert fetch_started.wait(10)
+            [active] = client.get(path).json()
+            assert active["stage"] == "Data"
+            assert active["status"] == "running"
+            assert active["completed_tasks"] == []
+            assert active["percent"] is None
+        finally:
+            release_fetch.set()
+        run_id = first.result(timeout=10).json()["run_id"]
+        [failed] = client.get(path).json()
+        assert failed["run_id"] == run_id == active["run_id"]
+        assert failed["status"] == "failed"
+        assert failed["percent"] != 100
+
+        fail = False
+        fetch_started.clear()
+        release_fetch.clear()
+        retry = pool.submit(client.post, f"/api/runs/{run_id}/retry")
+        try:
+            assert fetch_started.wait(10)
+            [retrying] = client.get(path).json()
+            assert retrying["run_id"] == run_id
+            assert retrying["attempt"] == 2
+            assert retrying["status"] == "running"
+        finally:
+            release_fetch.set()
+        assert retry.result(timeout=10).status_code == 202
+
+    [waiting] = client.get(path).json()
+    assert waiting["status"] == "waiting"
+    assert waiting["stage"] == "Strategy"
+    assert waiting["completed_tasks"] == ["Fetched FPL data and team"]
+    assert client.post(f"/api/runs/{run_id}/strategy", json={"bypass": True}).status_code == 200
+    [waiting] = client.get(path).json()
+    assert waiting["status"] == "waiting"
+    assert waiting["stage"] == "Swipes"
+    assert "Fetched FPL data and team" in waiting["completed_tasks"]
+    assert "Prepared Shortlist" in waiting["completed_tasks"]
+    assert (
+        client.post(f"/api/runs/{run_id}/continue", json={"acknowledged": True}).status_code == 200
+    )
+    [done] = client.get(path).json()
+    assert done["status"] == "succeeded", done["detail"]
+    assert done["percent"] == 100
+    assert done["attempt"] == 2
+
+
 def test_manual_and_scheduled_starts_share_the_running_and_paused_guard(tmp_path: Path) -> None:
     ready, release = Event(), Event()
     compete = Barrier(2)
@@ -406,6 +482,8 @@ def test_startup_restores_swipe_wait_without_repeating_completed_work(tmp_path: 
     svc, client = open_app()
     run_id = client.post("/api/runs").json()["run_id"]
     path = f"/api/runs/{run_id}"
+    progress_path = "/api/workflow/progress"
+    progress_before = client.get(progress_path).json()
     reaction = {"player_id": 18, "kind": "reject"}
     paused = client.put(f"{path}/swipes", json={"reactions": [reaction]}).json()
     assert paused["status"] == "paused"
@@ -422,6 +500,7 @@ def test_startup_restores_swipe_wait_without_repeating_completed_work(tmp_path: 
     assert restored["shortlist"] == paused["shortlist"]
     assert restored["swipes"] == [reaction]
     assert fetches == 1
+    assert client.get(progress_path).json() == progress_before
     assert (
         client.post(f"{path}/swipes", json={"reactions": [reaction], "acknowledged": True}).json()[
             "status"
@@ -489,14 +568,28 @@ def test_upgrade_retains_the_current_legacy_checkpoint_and_run_history(tmp_path:
     assert upgraded.continue_swipe("current", acknowledged=True)["status"] == "done"
 
 
-def test_retry_is_explicit_and_reuses_the_failed_runs_checkpoint(tmp_path: Path) -> None:
+@pytest.mark.parametrize("snapshot_expires", [False, True])
+def test_retry_is_explicit_and_reuses_the_failed_runs_checkpoint(
+    tmp_path: Path, snapshot_expires: bool
+) -> None:
     now = datetime(2026, 12, 4, 12, tzinfo=UTC)
     fetches, chip_checks = 0, 0
+    fetch_started, release_fetch = Event(), Event()
 
     def fetch_snapshot():
         nonlocal fetches
         fetches += 1
-        return league_snapshot()
+        if fetches == 2 and snapshot_expires:
+            fetch_started.set()
+            assert release_fetch.wait(10)
+        snap = league_snapshot()
+        return replace(
+            snap,
+            taken_at=now,
+            responses={
+                key: replace(value, fetched_at=now) for key, value in snap.responses.items()
+            },
+        )
 
     def fetch_used_chips():
         nonlocal chip_checks
@@ -523,6 +616,8 @@ def test_retry_is_explicit_and_reuses_the_failed_runs_checkpoint(tmp_path: Path)
     assert failed.get_run(run_id)["failure"]["stage"] == "chips"  # type: ignore[index]
     failed.workflow.close()
 
+    if snapshot_expires:
+        now += timedelta(hours=2)
     restarted = service()
     restarted.resume_unfinished()
     assert chip_checks == 1
@@ -530,9 +625,27 @@ def test_retry_is_explicit_and_reuses_the_failed_runs_checkpoint(tmp_path: Path)
     app.state.workflow = restarted
     app.include_router(workflow_router, prefix="/api")
     client = TestClient(app)
-    assert client.post(f"/api/runs/{run_id}/retry").status_code == 202
+    progress_path = "/api/workflow/progress"
+    [before_retry] = client.get(progress_path).json()
+    assert before_retry["status"] == "failed"
+    assert "Optimised the Plan" in before_retry["completed_tasks"]
+    with ThreadPoolExecutor() as pool:
+        retry = pool.submit(client.post, f"/api/runs/{run_id}/retry")
+        try:
+            if snapshot_expires:
+                assert fetch_started.wait(10)
+                [repeating] = client.get(progress_path).json()
+                assert (repeating["stage"], repeating["attempt"], repeating["run_id"]) == (
+                    "Data",
+                    2,
+                    run_id,
+                )
+                assert repeating["completed_tasks"] == []
+        finally:
+            release_fetch.set()
+        assert retry.result(timeout=10).status_code == 202
     assert client.get(f"/api/runs/{run_id}").json()["status"] == "done"
-    assert (fetches, chip_checks) == (1, 2)
+    assert (fetches, chip_checks) == (2 if snapshot_expires else 1, 2)
     assert client.post(f"/api/runs/{run_id}/retry").status_code == 409
     assert restarted.start_run() != run_id
     assert client.post(f"/api/runs/{run_id}/retry").status_code == 409

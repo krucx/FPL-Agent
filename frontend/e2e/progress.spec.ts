@@ -24,12 +24,19 @@ test("Run progress is stage-based, accessible and responsive", async ({ page }) 
   };
   await page.route("**/api/runs/progress-run", progressRun);
   await page.route("**/api/runs/latest", (route) => started ? progressRun(route) : route.fulfill({ status: 404, json: { detail: "no Run yet" } }));
+  await page.route("**/api/workflow/progress", (route) => route.fulfill({ json: started ? [{
+    run_id: "progress-run", stage: "Data", gameweek: 14, attempt: 1,
+    status: completeRun ? "succeeded" : "running",
+    detail: completeRun ? "Plan ready for review." : "Getting the latest FPL data and your team.",
+    percent: completeRun ? 100 : null, estimate: null, completed_tasks: [],
+  }] : [] }));
 
   await page.goto("/run");
   await page.getByRole("button", { name: "Start now" }).click();
-  await expect(page.getByRole("progressbar", { name: "Progress" })).toBeVisible();
-  await expect(page.locator(".job-progress-heading strong")).toHaveText("Projecting points");
-  await expect(page.getByText("Working out expected points across your horizon.")).toBeVisible();
+  const status = page.getByRole("region", { name: "Workflow progress" });
+  await expect(status.getByRole("progressbar", { name: "Data progress" })).toBeVisible();
+  await expect(status.getByRole("heading", { name: "Data · Running" })).toBeVisible();
+  await expect(status.getByText("Getting the latest FPL data and your team.")).toBeVisible();
 
   for (const theme of ["light", "dark"] as const) {
     for (const width of [1280, 390] as const) {

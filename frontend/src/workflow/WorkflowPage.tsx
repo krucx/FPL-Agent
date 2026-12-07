@@ -11,6 +11,7 @@ import { DataStage } from "./DataStage";
 import { SavedPlan } from "./SavedPlan";
 import { StageMap } from "./StageMap";
 import { StrategyStage } from "./StrategyStage";
+import { WorkflowProgress } from "./WorkflowProgress";
 import { currentStage, currentWeekStages, pastWeekStages, runFor, type StageId } from "./stages";
 import { clearWorkflowCache, useWorkflow, type RunRecord } from "./useWorkflow";
 
@@ -55,14 +56,15 @@ export function WorkflowPage() {
         </select>
       </label>}
     </header>
-    {!ready ? <p role="status">Loading…</p> : <>
-      <StageMap stages={stages} selected={selected} href={(stage) => href(stage)} />
-      <section aria-label={`${stages.find((stage) => stage.id === selected)!.label} stage`}>
+    {ready && <StageMap stages={stages} selected={selected} href={(stage) => href(stage)} />}
+    <WorkflowProgress gameweek={gameweek} onRunChange={refresh} />
+    {!ready ? <p role="status">Loading…</p> :
+      <section className="workflow-stage-content" aria-label={`${stages.find((stage) => stage.id === selected)!.label} stage`}>
         {past
           ? <PastStage stage={selected} gameweek={gameweek!} savedRun={savedRun} loading={runs === null} onReviewChanged={refreshRetrospectives} />
           : <CurrentStage stage={selected} gameweek={current} run={run} positions={options.positions} finished={finished} go={go} refresh={refresh} onReviewChanged={refreshRetrospectives} />}
       </section>
-    </>}
+    }
   </div>;
 }
 

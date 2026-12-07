@@ -7,12 +7,11 @@ services:
       context: .
       dockerfile: backend/Dockerfile
     image: fpl-agent-backend
-    restart: unless-stopped
+    init: true
+    stop_grace_period: 15s
     environment:
       FPL_CREDENTIAL_FILE: /run/secrets/fpl/refresh-token
       FPL_ODDS_API_KEY_FILE: /run/secrets/fpl/odds-api-key
-      FPL_REVIEW_URL: http://localhost:8080/
-      FPL_BIND_HOST: 0.0.0.0 # inside the container only; the port below is loopback-only on the host
       FPL_ALLOWED_HOSTS: backend # lets Prometheus scrape http://backend:8000/metrics
       FPL_OBSERVABILITY_ENABLED: "1"
       FPL_METRICS_ENABLED: "1"
@@ -20,7 +19,6 @@ services:
       FPL_GRAFANA_URL: http://localhost:3001
       FPL_LLM_INPUT_COST_PER_MILLION: ${FPL_LLM_INPUT_COST_PER_MILLION:-0}
       FPL_LLM_OUTPUT_COST_PER_MILLION: ${FPL_LLM_OUTPUT_COST_PER_MILLION:-0}
-      FPL_NOTIFICATION_QUEUE_DIR: /data/notifications
       FPL_DRY_RUN: "1"
     volumes:
       - type: bind
@@ -40,7 +38,6 @@ services:
 
   prometheus:
     image: prom/prometheus:v3.1.0
-    restart: unless-stopped
     command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.path=/prometheus"]
     volumes:
       - ./infra/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
@@ -58,7 +55,6 @@ services:
 
   tempo:
     image: grafana/tempo:2.7.1
-    restart: unless-stopped
     command: ["-config.file=/etc/tempo/tempo.yaml"]
     volumes:
       - ./infra/tempo/tempo.yaml:/etc/tempo/tempo.yaml:ro
@@ -74,7 +70,6 @@ services:
 
   grafana:
     image: grafana/grafana:11.4.0
-    restart: unless-stopped
     environment:
       GF_SECURITY_ADMIN_USER: ${GRAFANA_USER:-admin}
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-change-me}

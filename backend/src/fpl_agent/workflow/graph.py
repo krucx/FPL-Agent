@@ -88,6 +88,7 @@ MANUAL_FALLBACK = {
 }
 TIME_BUDGET_S = 300.0  # target: a Run finishes within 5 minutes
 LLM_RESERVE_S = 120.0  # no LLM call starts later than this before the budget ends
+OPTIMISE_DURATIONS = "workflow:optimise_durations"
 NODES = (
     "fetch",
     "interpret",
@@ -318,7 +319,12 @@ class RecommendationWorkflow:
             values = state.values
             problems = []
             expired = None
-            if state.next and values.get("snapshot_path") and not values.get("failure"):
+            if (
+                state.next
+                and "fetch" not in state.next  # A retry at Data replaces the previous Snapshot.
+                and values.get("snapshot_path")
+                and not values.get("failure")
+            ):
                 snap = self._snap(values)
                 if gameweek_window(snap.bootstrap, now=self._now()).opening:
                     expired = values.get("gameweek", snap.gameweek)
@@ -392,14 +398,24 @@ class RecommendationWorkflow:
             self._snap(state.values), now=self._now()
         ):
             stage = "fetch"
-            updates.update({"waiting_for_swipes": False, "reactions": [], "shortlist": []})
+            updates.update(
+                {
+                    "waiting_for_strategy": False,
+                    "waiting_for_swipes": False,
+                    "reactions": [],
+                    "shortlist": [],
+                }
+            )
+            self._progress_done[run_id] = set()
         # Route from the node immediately before the failure, preserving earlier outputs.
         index = NODES.index(stage) if stage in NODES else None
         predecessor = None if index is None else (NODES[index - 1] if index else START)
         run.status, run.failure = "running", None
         run.finished_at, run.elapsed_s = None, None
+        attempt = run.progress.get("attempt", 1)
         run.progress = run_progress(RUN_STAGE_BY_NODE.get(stage, "fetch data"), 0)
         run.progress["context"] = f"Retrying. {run.progress['context']}"
+        run.progress.update(node=stage, attempt=int(attempt) + 1)
         cfg["configurable"]["update_run"] = run.to_dict()
         self.graph.update_state(cfg, updates, as_node=predecessor)
 
@@ -410,7 +426,8 @@ class RecommendationWorkflow:
         self._progress_done[run_id] = set()
         known = self.store.get_run(run_id)
         if known is not None:
-            known.progress = run_progress("fetch data", 0)
+            attempt = int(known.progress.get("attempt", 1)) + 1
+            known.progress = {**run_progress("fetch data", 0), "node": "fetch", "attempt": attempt}
             self.store.save_run(known)
         inp: State = {
             "run_id": run_id,
@@ -711,7 +728,10 @@ class RecommendationWorkflow:
             trace_url=previous.trace_url if previous else None,
             outcome=previous.outcome if previous else None,
             apply_outcome=_apply_summary(s.get("apply_checkpoint")),
-            progress=progress,
+            progress={
+                **progress,
+                "attempt": previous.progress.get("attempt", 1) if previous else 1,
+            },
             chip_report=s.get("chip_report"),
             sources=list(s.get("sources", [])),
             strategy_override=s.get("strategy_override"),
@@ -762,7 +782,9 @@ class RecommendationWorkflow:
             g.add_conditional_edges(a, _next_unless_failed(b), [b, END] if b != END else [END])
         return g.compile(checkpointer=self._checkpoint)
 
-    def _record_progress(self, node: str, state: State, outcome: str) -> None:
+    def _record_progress(
+        self, node: str, state: State, outcome: str, duration_s: float | None = None
+    ) -> None:
         run_id = state.get("run_id")
         stage = RUN_STAGE_BY_NODE.get(node)
         if not run_id or not stage:
@@ -791,7 +813,25 @@ class RecommendationWorkflow:
             current = self.store.get_run(run_id)
             if current is not None:
                 prior_percent = int(current.progress.get("percent", 0))
-                progress["percent"] = max(prior_percent, percent)
+                progress.update(
+                    percent=max(prior_percent, percent),
+                    node=node,
+                    attempt=current.progress.get("attempt", 1),
+                )
+                # Estimate only local optimisation. FPL and provider latency vary too much.
+                if node == "optimise":
+                    samples: list[float] = self.store.get_setting(OPTIMISE_DURATIONS, [])
+                    if outcome == "complete" and duration_s is not None:
+                        self.store.set_setting(OPTIMISE_DURATIONS, [*samples[-2:], duration_s])
+                    if (
+                        outcome == "running"
+                        and len(samples) >= 2
+                        and max(samples) <= 2 * min(samples)
+                    ):
+                        progress.update(
+                            task_started_at=datetime.now(UTC).isoformat(),
+                            estimated_duration_s=sum(samples) / len(samples),
+                        )
                 current.progress = progress
                 self.store.save_run(current)
 
@@ -800,7 +840,7 @@ class RecommendationWorkflow:
         current = self.store.get_run(run_id) if run_id else None
         if current is not None:
             with self._progress_lock:
-                current.progress = {**run_progress("fetch data", 0), "context": context}
+                current.progress = {**current.progress, "context": context}
                 self.store.save_run(current)
 
     def _record_grounding_start(self, state: State) -> None:
@@ -812,9 +852,12 @@ class RecommendationWorkflow:
             completed.add("explain")
             current = self.store.get_run(run_id)
             if current is not None:
-                current.progress = run_progress(
-                    "grounding check", completed_percent(completed), state="running"
-                )
+                current.progress = {
+                    **current.progress,
+                    **run_progress(
+                        "grounding check", completed_percent(completed), state="running"
+                    ),
+                }
                 self.store.save_run(current)
 
     def _fetch(self, s: State) -> State:
@@ -1262,23 +1305,24 @@ def _guarded(
     stage: str,
     fn: Callable[[State], State],
     tracer: Tracer,
-    progress: Callable[[str, State, str], None] | None = None,
+    progress: Callable[[str, State, str, float | None], None] | None = None,
 ) -> Callable[[State], State]:
     def node(state: State) -> State:
         with tracer.start_as_current_span(f"workflow.node.{stage}") as span:
             span.set_attribute("run.id", state.get("run_id", ""))
             if progress:
-                progress(stage, state, "running")
+                progress(stage, state, "running", None)
             stage_started = time.monotonic()
             try:
                 result = fn(state)
+                duration_s = time.monotonic() - stage_started
                 span.set_attribute("node.status", "ok")
                 if os.getenv("FPL_METRICS_ENABLED") == "1":
                     metrics.get_meter("fpl_agent.workflow").create_histogram(
                         "fpl_workflow_stage_duration_seconds"
-                    ).record(time.monotonic() - stage_started, {"stage": stage})
+                    ).record(duration_s, {"stage": stage})
                 if progress:
-                    progress(stage, state, "complete")
+                    progress(stage, state, "complete", duration_s)
                 return result
             except _Failure as e:
                 message, failure_type = str(e), type(e).__name__
@@ -1290,7 +1334,7 @@ def _guarded(
             span.set_attribute("node.status", "failed")
             span.set_attribute("node.failure", failure_type)
             if progress:
-                progress(stage, state, "failed")
+                progress(stage, state, "failed", None)
             if os.getenv("FPL_METRICS_ENABLED") == "1":
                 metrics.get_meter("fpl_agent.workflow").create_histogram(
                     "fpl_workflow_stage_duration_seconds"

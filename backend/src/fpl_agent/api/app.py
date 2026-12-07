@@ -38,6 +38,7 @@ from fpl_agent.notifications import configured_notifier
 from fpl_agent.plan import Team
 from fpl_agent.progress import IMAGE_WARMUP_STAGE, progress_for
 from fpl_agent.retro import RetrospectiveService
+from fpl_agent.review.apply import ApplyService
 from fpl_agent.review.service import ReviewService, load_team
 from fpl_agent.schedule import REVIEW_URL, Scheduler
 from fpl_agent.snapshot import Snapshot
@@ -257,11 +258,13 @@ def create_app(
         fallbacks=lambda: static + workflow.fallbacks_used(),
         fetch_snapshot=snapshot_source,
         fetch_account=fetch_account,
-        applier=applier,
         dry_run=apply_settings["dry_run"],
         transfers_write_verified=apply_settings["transfers_write_verified"],
         latest_run_id=latest_plan_key,
         now=now,
+    )
+    app.state.apply = ApplyService(
+        Path(data_dir), review=app.state.review, checkpoints=workflow, applier=applier, now=now
     )
     app.include_router(review_router, prefix="/api")
     app.include_router(settings_router, prefix="/api")
@@ -314,10 +317,6 @@ def create_app(
             notify=notify or configured_notifier(),
             review_url=review_url,
             continue_overdue_swipes=workflow.continue_overdue_swipes,
-            auto_apply_enabled=lambda: bool(
-                workflow.preferences()["preferences"]["auto_apply_unapproved"]
-            ),
-            auto_apply=lambda gameweek, _plan: app.state.review.auto_apply_unapproved(gameweek),
         )
         app.state.scheduler = scheduler
         threading.Thread(target=_scheduler_loop, args=(scheduler,), daemon=True).start()

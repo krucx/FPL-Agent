@@ -20,6 +20,7 @@ from plan_helpers import (
     snapshot,
     universe,
 )
+from run_support import finish_run
 
 BEFORE = snapshot().taken_at.replace(hour=12)
 AFTER_FINISH = LIVE_TAKEN.replace(day=9)
@@ -68,6 +69,7 @@ def test_during_the_live_gameweek_the_review_plans_the_next_one_and_labels_the_l
 
     clock[0] = LIVE_TAKEN
     source.value = rolled_snapshot(owned_players(universe()))
+    finish_run(tmp_path, source.value, lambda: clock[0])  # the Run for the next Gameweek
     during = client.get("/api/review")
 
     assert during.status_code == 200

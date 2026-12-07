@@ -262,16 +262,31 @@ def test_retrying_data_after_the_team_returns_reaches_strategy(tmp_path: Path) -
     assert {s["id"]: s["status"] for s in run["sources"]}["team"] == "ok"
 
 
-def test_an_approved_plan_locks_its_strategy(tmp_path: Path) -> None:
+def test_changing_strategy_after_approval_withdraws_the_approval(tmp_path: Path) -> None:
     client = stage_client(tmp_path)
     svc: WorkflowService = client.app.state.workflow  # type: ignore[attr-defined]
     run = at_swipes(client)
     client.post(f"/api/runs/{run['run_id']}/continue", json={"acknowledged": True})
-    svc.mark_gameweek_approved(14)
+    svc.save_apply_checkpoint(run["run_id"], {"plan_id": "approved-plan", "phase": "approved"})
+    assert client.get(f"/api/runs/{run['run_id']}").json()["approved"] is True
 
     response = client.post(f"/api/runs/{run['run_id']}/strategy", json={})
 
-    assert response.status_code == 409 and "approved" in response.text
+    assert response.status_code == 200
+    assert svc.get_apply_checkpoint(run["run_id"]) is None
+    assert client.get(f"/api/runs/{run['run_id']}").json()["approved"] is False
+
+
+def test_strategy_cannot_change_while_an_apply_is_unverified(tmp_path: Path) -> None:
+    client = stage_client(tmp_path)
+    svc: WorkflowService = client.app.state.workflow  # type: ignore[attr-defined]
+    run = at_swipes(client)
+    client.post(f"/api/runs/{run['run_id']}/continue", json={"acknowledged": True})
+    svc.save_apply_checkpoint(run["run_id"], {"plan_id": "approved-plan", "phase": "before_write"})
+
+    response = client.post(f"/api/runs/{run['run_id']}/strategy", json={})
+
+    assert response.status_code == 409 and "read the FPL team back" in response.text
 
 
 def test_the_review_shows_the_plan_recomputed_after_a_strategy_change(tmp_path: Path) -> None:

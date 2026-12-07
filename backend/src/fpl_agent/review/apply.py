@@ -1,0 +1,392 @@
+"""Approval and Apply for the current Run's Plan.
+
+Approval records the exact Plan revision and Chip choice; it never writes to FPL. Apply is a
+separate, explicit confirmation. Before any write is sent, the attempt is recorded in the Run's
+durable checkpoint (`before_write`). From then on only a read-back of the FPL team can resolve
+it: a match completes Apply without another write, a mismatch lists the exact remaining
+differences and needs another confirmation, and an unavailable read-back leaves Apply
+unverified so nothing can be retried blindly. The manual checklist is completed the same way:
+by a read-back that matches the approved Plan.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import uuid
+from collections.abc import Callable
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any, Protocol
+
+from fpl_agent.applier import ApplyError, ApplyOutcome, PlanApplier, team_differences
+from fpl_agent.chips import label
+from fpl_agent.plan import OwnedPlayer, Plan, Team
+from fpl_agent.review.service import ReviewService, StalePlanError, plan_from_doc
+from fpl_agent.workflow.checkpoint import ApplyCheckpoint
+from fpl_agent.workflow.store import Run, RunInProgress
+
+
+class ApplyConflict(Exception):
+    """The request cannot proceed in the current Approval or Apply state; the message says why."""
+
+
+class ApprovalInvalid(ApplyConflict):
+    """The approved Plan revision is no longer current: it needs a fresh Approval."""
+
+    def __init__(self, reasons: list[str]) -> None:
+        self.reasons = reasons
+        super().__init__("; ".join(reasons))
+
+
+class Checkpoints(Protocol):
+    """The workflow's durable checkpoint for the current Run (WorkflowService)."""
+
+    def get_apply_checkpoint(self, run_id: str) -> ApplyCheckpoint | None: ...
+    def save_apply_checkpoint(self, run_id: str, checkpoint: ApplyCheckpoint) -> None: ...
+    def clear_apply_checkpoint(self, run_id: str) -> None: ...
+    def latest_run_record(self) -> Run | None: ...
+
+
+UNVERIFIED = "Apply is unverified: read the FPL team back before anything else."
+
+
+class ApplyService:
+    def __init__(
+        self,
+        data_dir: Path,
+        *,
+        review: ReviewService,
+        checkpoints: Checkpoints,
+        applier: PlanApplier | None,
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
+        self._dir = Path(data_dir)
+        self._review = review
+        self._checkpoints = checkpoints
+        self._applier = applier
+        self._now = now
+        self._lock = threading.RLock()
+
+    # ---- Approval ---------------------------------------------------------------------------
+
+    def approve(self, plan_id: str, *, play_chip: bool) -> dict[str, Any]:
+        """Record Approval of this exact Plan revision and Chip choice. Nothing is sent to FPL."""
+        with self._lock:
+
+            def gate(gameweek: int) -> None:
+                run = self._run()
+                if run.gameweek != gameweek:
+                    raise ApplyConflict("Approve the Plan this Gameweek's Run produced.")
+                pending = self._checkpoints.get_apply_checkpoint(run.run_id)
+                if pending is not None and pending["phase"] == "before_write":
+                    raise ApplyConflict(UNVERIFIED)
+
+            approved = self._review.approve(plan_id, play_chip=play_chip, gate=gate)
+            run = self._run()
+            view = approved["view"]
+            checkpoint: ApplyCheckpoint = {
+                "plan_id": plan_id,
+                "phase": "approved",
+                "approval": {
+                    "gameweek": approved["gameweek"],
+                    "approved_at": self._now().isoformat(),
+                    "chip": view["chip"],
+                    "plan": approved["plan"],
+                    "team": approved["team"],
+                    "changes": _changes(view),
+                    "checklist": approved["checklist"],
+                },
+                "checklist_done": [],
+            }
+            self._save(run.run_id, checkpoint)
+            return self._view(checkpoint)
+
+    def before_plan_change(self) -> None:
+        """Refuse a Plan change while a write may have reached FPL without a read-back."""
+        checkpoint = self._current()
+        if checkpoint is not None and checkpoint["phase"] == "before_write":
+            raise ApplyConflict(UNVERIFIED)
+
+    def withdraw(self) -> None:
+        """The Plan changed after Approval: withdraw it. An applied FPL team is left as it is."""
+        with self._lock:
+            run = self._checkpoints.latest_run_record()
+            if run is None or self._current() is None:
+                return
+            try:
+                self._checkpoints.clear_apply_checkpoint(run.run_id)
+            except (ValueError, RunInProgress) as error:
+                raise ApplyConflict(str(error) or UNVERIFIED) from error
+
+    # ---- Apply ------------------------------------------------------------------------------
+
+    def state(self) -> dict[str, Any] | None:
+        """The Apply stage. An attempt left before its read-back is checked against FPL first."""
+        with self._lock:
+            checkpoint = self._current()
+            if checkpoint is None:
+                return None
+            if checkpoint["phase"] == "before_write" and not _checked_since_attempt(checkpoint):
+                checkpoint = self._read_back(checkpoint)
+            return self._view(checkpoint)
+
+    def check(self, plan_id: str) -> dict[str, Any]:
+        """Read the FPL team back and compare it with the approved Plan (no write)."""
+        with self._lock:
+            return self._view(self._read_back(self._approved(plan_id)))
+
+    def confirm(self, plan_id: str, *, check_id: str | None = None) -> dict[str, Any]:
+        """The explicit Apply confirmation: write what remains of the approved Plan to FPL."""
+        with self._lock:
+            checkpoint = self._approved(plan_id)
+            phase = checkpoint["phase"]
+            outcome = checkpoint.get("outcome") or {}
+            if phase == "before_write":
+                raise ApplyConflict(UNVERIFIED)
+            if phase == "verified":
+                raise ApplyConflict("FPL already matches the approved Plan.")
+            if phase == "incomplete" and (
+                outcome.get("status") != "mismatch" or outcome.get("check_id") != check_id
+            ):
+                raise ApplyConflict(
+                    "Read the FPL team back and review the remaining differences before "
+                    "confirming again."
+                )
+            reasons = self._invalid_reasons(checkpoint)
+            if reasons:
+                self.withdraw()
+                raise ApprovalInvalid(reasons)
+            if self._applier is None or self._applier.dry_run:
+                raise ApplyConflict(
+                    "Dry run is on, so nothing is sent to FPL. Use the manual checklist, then "
+                    "check FPL."
+                )
+            run_id = self._run().run_id
+            approval = checkpoint["approval"]
+            attempt: ApplyCheckpoint = {
+                **checkpoint,
+                "phase": "before_write",
+                "outcome": {
+                    "status": "writing",
+                    "message": "Writing to FPL. The result is checked by reading FPL back.",
+                    "attempted_at": self._now().isoformat(),
+                },
+            }
+            # The durable boundary: from here a restart starts with a read-back, never a write.
+            self._save(run_id, attempt)
+            try:
+                result = self._applier.apply(
+                    _plan(approval), team=_team(approval), chip=approval["chip"]
+                )
+            except Exception as error:  # the write may have reached FPL: stay unverified
+                result = ApplyOutcome(
+                    False,
+                    f"The write ended unexpectedly ({type(error).__name__}); "
+                    "the result is unverified.",
+                    sent=True,
+                    readback="unavailable",
+                )
+            if result.readback == "matched":
+                after_phase = "verified"
+            elif result.readback == "mismatch":
+                after_phase = "incomplete"
+            elif result.sent:
+                after_phase = "before_write"
+            else:
+                after_phase = phase
+            updated: ApplyCheckpoint = {
+                **attempt,
+                "phase": after_phase,  # type: ignore[typeddict-item]
+                "outcome": self._outcome(result.readback, result.message, result.differences),
+            }
+            if after_phase == "before_write":
+                updated["outcome"]["attempted_at"] = attempt["outcome"]["attempted_at"]
+            self._save(run_id, updated)
+            if result.sent or after_phase == "verified":
+                self._record_event(updated)
+            return self._view(updated)
+
+    def save_checklist(self, plan_id: str, done: list[int]) -> dict[str, Any]:
+        """Keep the manual checklist's ticked steps with the Approval."""
+        with self._lock:
+            checkpoint = self._approved(plan_id)
+            steps = {step["n"] for step in checkpoint["approval"]["checklist"]["steps"]}
+            unknown = set(done) - steps
+            if unknown:
+                raise ApplyConflict(f"unknown checklist steps: {sorted(unknown)}")
+            updated: ApplyCheckpoint = {**checkpoint, "checklist_done": sorted(set(done))}
+            self._save(self._run().run_id, updated)
+            return self._view(updated)
+
+    # ---- helpers ----------------------------------------------------------------------------
+
+    def _save(self, run_id: str, checkpoint: ApplyCheckpoint) -> None:
+        try:
+            self._checkpoints.save_apply_checkpoint(run_id, checkpoint)
+        except ValueError as error:
+            raise ApplyConflict(str(error)) from error
+        except RunInProgress as error:
+            raise ApplyConflict("A Run is working; Approval and Apply wait for it.") from error
+
+    def _run(self) -> Run:
+        run = self._checkpoints.latest_run_record()
+        if run is None or not run.plan or run.status not in ("done", "paused"):
+            raise ApplyConflict("Approve after a Run has produced this Gameweek's Plan.")
+        return run
+
+    def _current(self) -> ApplyCheckpoint | None:
+        run = self._checkpoints.latest_run_record()
+        if run is None:
+            return None
+        checkpoint = self._checkpoints.get_apply_checkpoint(run.run_id)
+        return checkpoint if checkpoint is not None and "approval" in checkpoint else None
+
+    def _approved(self, plan_id: str) -> ApplyCheckpoint:
+        checkpoint = self._current()
+        if checkpoint is None:
+            raise ApplyConflict("Approve the Plan before Apply.")
+        if checkpoint["plan_id"] != plan_id:
+            raise ApprovalInvalid(["This is not the approved Plan revision."])
+        return checkpoint
+
+    def _read_back(self, checkpoint: ApplyCheckpoint) -> ApplyCheckpoint:
+        approval = checkpoint["approval"]
+        differences: list[str] = []
+        if self._applier is None:
+            status, message, differences = "unavailable", "FPL sign-in is not configured.", []
+        else:
+            try:
+                team = self._applier.read_team()
+            except ApplyError as error:
+                status, message, differences = "unavailable", str(error), []
+            else:
+                differences = team_differences(_plan(approval), team, chip=approval["chip"])
+                status = "mismatch" if differences else "matched"
+                message = (
+                    "FPL still differs from the approved Plan."
+                    if differences
+                    else "FPL read-back matches the approved Plan."
+                )
+        phase = {"matched": "verified", "mismatch": "incomplete"}.get(status, checkpoint["phase"])
+        updated: ApplyCheckpoint = {
+            **checkpoint,
+            "phase": phase,  # type: ignore[typeddict-item]
+            "outcome": self._outcome(status, message, differences),
+        }
+        if status == "unavailable":
+            updated["outcome"]["message"] = (
+                f"FPL could not be read back ({message}). Apply stays unverified until it can."
+                if checkpoint["phase"] == "before_write"
+                else f"FPL could not be read back ({message})."
+            )
+        self._save(self._run().run_id, updated)
+        if phase == "verified" and checkpoint["phase"] != "verified":
+            self._record_event(updated)
+        return updated
+
+    def _outcome(self, status: str, message: str, differences: Any) -> dict[str, Any]:
+        return {
+            "status": status,
+            "message": message,
+            "differences": list(differences),
+            "checked_at": self._now().isoformat(),
+            "check_id": uuid.uuid4().hex,
+        }
+
+    def _invalid_reasons(self, checkpoint: ApplyCheckpoint) -> list[str]:
+        """Why the approved revision no longer stands: a Plan edit or an upstream change."""
+        try:
+            current = self._review.current_plan_id()
+        except Exception as error:
+            return [f"Current FPL data could not be checked ({type(error).__name__})."]
+        if current != checkpoint["plan_id"]:
+            return ["The Plan changed after Approval."]
+        try:
+            return self._review.upstream_reasons(checkpoint["plan_id"])
+        except StalePlanError as error:
+            return error.reasons
+        except Exception as error:
+            return [f"Current FPL data could not be checked ({type(error).__name__})."]
+
+    def _view(self, checkpoint: ApplyCheckpoint) -> dict[str, Any]:
+        approval = checkpoint["approval"]
+        reasons = (
+            self._invalid_reasons(checkpoint)
+            if checkpoint["phase"] in ("approved", "incomplete")
+            else []
+        )
+        chip = approval["chip"]
+        return {
+            "plan_id": checkpoint["plan_id"],
+            "gameweek": approval["gameweek"],
+            "phase": checkpoint["phase"],
+            "approved_at": approval["approved_at"],
+            "chip": None if chip is None else {"name": chip, "label": label(chip)},
+            "changes": approval["changes"],
+            "checklist": {
+                **approval["checklist"],
+                "done": list(checkpoint.get("checklist_done", [])),
+            },
+            "outcome": checkpoint.get("outcome"),
+            "dry_run": self._applier is None or self._applier.dry_run,
+            "transfers_write_verified": bool(
+                self._applier is not None and self._applier.transfers_write_verified
+            ),
+            "valid": not reasons,
+            "reasons": reasons,
+        }
+
+    def _record_event(self, checkpoint: ApplyCheckpoint) -> None:
+        outcome = checkpoint.get("outcome") or {}
+        entry = {
+            "plan_id": checkpoint["plan_id"],
+            "gameweek": checkpoint["approval"]["gameweek"],
+            "applied_at": self._now().isoformat(),
+            "success": checkpoint["phase"] == "verified",
+            "message": outcome.get("message", ""),
+        }
+        self._dir.mkdir(parents=True, exist_ok=True)
+        with (self._dir / "apply-events.jsonl").open("a") as file:
+            file.write(json.dumps(entry) + "\n")
+
+
+def _checked_since_attempt(checkpoint: ApplyCheckpoint) -> bool:
+    outcome = checkpoint.get("outcome") or {}
+    return outcome.get("status") == "unavailable"
+
+
+def _plan(approval: dict[str, Any]) -> Plan:
+    return plan_from_doc(approval["plan"])
+
+
+def _team(approval: dict[str, Any]) -> Team:
+    raw = approval["team"]
+    return Team(
+        tuple(OwnedPlayer(**player) for player in raw["players"]),
+        raw["bank"],
+        raw["free_transfers"],
+    )
+
+
+def _changes(view: dict[str, Any]) -> dict[str, Any]:
+    """The exact FPL changes shown before the Apply confirmation."""
+
+    def person(player: dict[str, Any]) -> dict[str, Any]:
+        return {"id": player["id"], "name": player["name"]}
+
+    return {
+        "transfers": [
+            {
+                "out": {**person(t["out"]), "price": t["out"]["price"]},
+                "in": {**person(t["in"]), "price": t["in"]["price"]},
+            }
+            for t in view["transfers"]
+        ],
+        "xi": [person(p) for p in view["xi"]],
+        "bench": [person(p) for p in view["bench"]],
+        "captain": person(view["captain"]),
+        "vice_captain": person(view["vice_captain"]),
+        "hit_cost": view["hit_cost"],
+        "bank_after": view["bank_after"],
+    }

@@ -10,6 +10,7 @@ from fpl_agent.api import create_app
 from fpl_agent.applier import SignedInTeam
 from fpl_agent.snapshot import SnapshotStore
 from plan_helpers import GW, OWNED_IDS, fixtures, owned_players, snapshot, universe
+from run_support import finish_run
 
 ALL_DOUBLE = {t: [GW] for t in (1, 3, 5, 7)}
 
@@ -31,6 +32,7 @@ def make_client(tmp_path, *, doubles=None, chips_used=(), chips=None, account_re
     if chips_used is not None:
         doc["chips_used"] = chips_used
     (tmp_path / "team.json").write_text(json.dumps(doc))
+    finish_run(tmp_path, snap, lambda: TEST_NOW)
     return TestClient(
         create_app(
             tmp_path,
@@ -168,12 +170,11 @@ def test_review_degrades_chip_advice_when_chip_window_exceeds_projection_horizon
     assert any("beyond the planning horizon" in a["reason"] for a in body["chips"]["advice"])
 
 
-def test_approving_without_the_chip_confirmation_does_not_play_the_chip(boost_client, tmp_path):
+def test_a_chip_plan_is_not_approved_without_the_chip_confirmation(boost_client, tmp_path):
     plan = boost_client.get("/api/review").json()["plan"]
     r = boost_client.post(f"/api/plans/{plan['id']}/approve")
-    assert r.status_code == 200
-    assert approvals(tmp_path)[0]["chip"] is None
-    assert not any("chip" in s["text"].lower() for s in r.json()["checklist"]["steps"])
+    assert r.status_code == 422
+    assert not (tmp_path / "approvals.jsonl").exists()
 
 
 def test_the_chip_is_played_only_when_confirmed_separately(boost_client, tmp_path):

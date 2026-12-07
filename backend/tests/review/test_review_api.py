@@ -10,13 +10,13 @@ import pytest
 from fastapi.testclient import TestClient
 
 from fpl_agent.api import create_app as app_factory
-from fpl_agent.applier import ApplyOutcome
 from fpl_agent.chips import ChipAdvice, ChipReport
 from fpl_agent.plan import PlanRules
 from fpl_agent.snapshot import SnapshotStore
 from fpl_agent.workflow.preferences import ConvictionBet, Preferences
 from fpl_agent.workflow.store import AgentStore, Run
 from plan_helpers import GW, OWNED_IDS, fixtures, owned_players, player, snapshot, universe
+from run_support import finish_run
 
 STAR = player(99, 3, 4, ppg=9.0)  # a clearly better forward than any owned one
 TEST_NOW = datetime(2026, 12, 4, 12, tzinfo=UTC)
@@ -45,6 +45,7 @@ def write_data(tmp_path, players=None, fix=None, *, captain=10):
 @pytest.fixture
 def client(tmp_path):
     write_data(tmp_path)
+    finish_run(tmp_path, SnapshotStore(tmp_path).latest(), lambda: TEST_NOW)
     return TestClient(create_app(tmp_path), base_url="http://localhost")
 
 
@@ -270,7 +271,7 @@ def test_approve_records_approval_and_returns_manual_checklist(client, tmp_path)
     r = client.post(f"/api/plans/{plan['id']}/approve")
     assert r.status_code == 200
     out = r.json()
-    assert out["approved"] is True
+    assert out["phase"] == "approved" and out["plan_id"] == plan["id"]
     steps = out["checklist"]["steps"]
     assert steps[0]["text"].lower().startswith("open")
     assert any("P99" in s["text"] for s in steps)  # the transfer in
@@ -296,29 +297,6 @@ def test_approve_refuses_a_stale_plan_and_records_nothing(tmp_path):
 
 def test_approve_unknown_plan_is_404(client):
     assert client.post("/api/plans/nope/approve").status_code == 404
-
-
-def test_apply_failure_is_returned_with_manual_checklist_and_event(tmp_path):
-    class FailingApplier:
-        def apply(self, _plan, *, team, chip=None):
-            return ApplyOutcome(False, "FPL read-back differs from the approved Plan.")
-
-    write_data(tmp_path)
-    client = TestClient(
-        create_app(tmp_path, plan_applier=FailingApplier()),
-        base_url="http://localhost",  # type: ignore[arg-type]
-    )
-    plan_id = open_review(client)["plan"]["id"]
-
-    response = client.post(f"/api/plans/{plan_id}/approve")
-
-    assert response.status_code == 200
-    body = response.json()
-    assert body["apply"]["success"] is False
-    assert "read-back" in body["checklist"]["apply"]["message"]
-    assert body["checklist"]["fpl_url"] == "https://fantasy.premierleague.com/transfers"
-    event = json.loads((tmp_path / "apply-events.jsonl").read_text().splitlines()[0])
-    assert event["success"] is False and event["gameweek"] == GW
 
 
 def test_edit_swap_bans_the_player_out_and_locks_the_player_in(client):

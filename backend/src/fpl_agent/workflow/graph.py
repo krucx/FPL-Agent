@@ -443,8 +443,7 @@ class RecommendationWorkflow:
         run = self.store.get_run(run_id)
         if run is None or not values or values.get("failure"):
             raise ValueError("this Run has no Strategy to change")
-        if run.approved:
-            raise ValueError("this Plan is approved; its Strategy is locked")
+        _refuse_unverified_apply(values)
         review = "bypassed" if bypass else "done"
         run.status = "running"
         cfg["configurable"]["update_run"] = run.to_dict()
@@ -459,9 +458,13 @@ class RecommendationWorkflow:
         if deadline is not None and deadline <= self._now():
             raise ValueError(f"Gameweek {values['gameweek']}'s Deadline has passed")
         self._progress_done[run_id] = {"fetch data"}
+        # A changed input withdraws the Approval: the new Plan needs its own Approval and Apply.
+        run.approved, run.apply_outcome = False, None
+        cfg["configurable"]["update_run"] = run.to_dict()
         self.graph.update_state(
             cfg,
             {
+                "apply_checkpoint": None,
                 "strategy_override": override,
                 "strategy_review": review,
                 "rules_override": None,
@@ -512,6 +515,7 @@ class RecommendationWorkflow:
         values = dict(self.graph.get_state(cfg).values)
         if not values.get("plan") or not values.get("snapshot_path"):
             raise ValueError("this Run has no finished Plan to reopen")
+        _refuse_unverified_apply(values)
         snap = self._snap(values)
         problems = validate(snap, now=self._now())
         if problems:
@@ -538,6 +542,8 @@ class RecommendationWorkflow:
             "plan": plan_doc(plan),
             "explanation": deterministic_explanation(plan),
             "notices": ["Plan explanation refreshed after Shortlist changes."],
+            # A changed input withdraws the Approval: the new Plan needs its own Approval and Apply.
+            "apply_checkpoint": None,
         }
         self.graph.update_state(cfg, updates)
         values = dict(self.graph.get_state(cfg).values)
@@ -571,34 +577,54 @@ class RecommendationWorkflow:
         return cast(ApplyCheckpoint | None, values.get("apply_checkpoint"))
 
     def save_apply_checkpoint(self, run_id: str, checkpoint: ApplyCheckpoint) -> None:
-        """Record the write boundary before calling FPL and the outcome after read-back."""
+        """Record Approval and Apply in the current Run's checkpoint.
+
+        `before_write` is saved before any FPL write is sent; while it stands the Run waits
+        (status paused), nothing else may replace it, and only a read-back can resolve it.
+        """
         cfg: Any = {"configurable": {"thread_id": run_id}}
         state = self.graph.get_state(cfg)
         run = self.store.get_run(run_id)
         if run is None or not run.plan or not state.values.get("plan") or state.next:
             raise ValueError("Apply needs the current completed Plan")
         pending = state.values.get("apply_checkpoint")
-        if checkpoint["phase"] == "verified":
-            if (
-                not pending
-                or pending["plan_id"] != checkpoint["plan_id"]
-                or "outcome" not in checkpoint
-            ):
-                raise ValueError("a verified outcome needs its before-write checkpoint")
-            run.status = "done"
-            run.apply_outcome = checkpoint["outcome"]
-        elif (
+        if (
             pending
-            and pending["phase"] == "verified"
-            and pending["plan_id"] == checkpoint["plan_id"]
+            and pending["phase"] == "before_write"
+            and pending["plan_id"] != checkpoint["plan_id"]
         ):
-            raise ValueError("this Plan already has a verified Apply outcome")
-        elif run.status != "done" and (not pending or pending["plan_id"] != checkpoint["plan_id"]):
-            raise ValueError("Apply needs the current completed Plan")
-        else:
-            run.status = "paused"
+            raise ValueError("Apply is unverified: read the FPL team back first")
+        if checkpoint["phase"] == "verified" and "outcome" not in checkpoint:
+            raise ValueError("a verified outcome needs its read-back")
+        if checkpoint["phase"] == "verified" and (
+            not pending or pending["plan_id"] != checkpoint["plan_id"]
+        ):
+            raise ValueError("a verified outcome needs its approved Plan")
+        run.status = "paused" if checkpoint["phase"] == "before_write" else "done"
+        run.approved = True
+        run.apply_outcome = _apply_summary(checkpoint)
         cfg["configurable"]["update_run"] = run.to_dict()
         self.graph.update_state(cfg, {"apply_checkpoint": checkpoint}, as_node="explain")
+
+    def clear_apply_checkpoint(self, run_id: str) -> None:
+        """Withdraw the Approval after a Plan edit or an upstream change.
+
+        An already-applied FPL team is left as it is; only a new Approval and Apply change it.
+        """
+        cfg: Any = {"configurable": {"thread_id": run_id}}
+        state = self.graph.get_state(cfg)
+        pending = state.values.get("apply_checkpoint")
+        if pending is None:
+            return
+        if pending["phase"] == "before_write":
+            raise ValueError("Apply is unverified: read the FPL team back first")
+        run = self.store.get_run(run_id)
+        if run is None:
+            raise ValueError("unknown Run")
+        run.approved = False
+        run.apply_outcome = None
+        cfg["configurable"]["update_run"] = run.to_dict()
+        self.graph.update_state(cfg, {"apply_checkpoint": None}, as_node="explain")
 
     def _drive(self, run_id: str) -> Run:
         cfg: Any = {"configurable": {"thread_id": run_id}}
@@ -672,14 +698,14 @@ class RecommendationWorkflow:
             lessons_applied=list(s.get("lessons_applied", [])),
             shortlist=list(s.get("shortlist", [])),
             swipes=list(s.get("reactions", [])),
-            approved=previous.approved if previous else False,
+            approved=s.get("apply_checkpoint") is not None,
             failure=failure,
             llm_calls=s.get("llm_calls", 0),
             trace_id=previous.trace_id if previous else None,
             trace_span_id=previous.trace_span_id if previous else None,
             trace_url=previous.trace_url if previous else None,
             outcome=previous.outcome if previous else None,
-            apply_outcome=previous.apply_outcome if previous else None,
+            apply_outcome=_apply_summary(s.get("apply_checkpoint")),
             progress=progress,
             chip_report=s.get("chip_report"),
             sources=list(s.get("sources", [])),
@@ -1364,3 +1390,20 @@ def _clean_sheet_terms(
             6,
         )
     return terms
+
+
+def _refuse_unverified_apply(values: Mapping[str, Any]) -> None:
+    apply = values.get("apply_checkpoint")
+    if apply is not None and apply["phase"] == "before_write":
+        raise ValueError("Apply is unverified: read the FPL team back first")
+
+
+def _apply_summary(checkpoint: ApplyCheckpoint | None) -> dict[str, Any] | None:
+    """What a Run summary shows of its Approval and Apply."""
+    if checkpoint is None:
+        return None
+    return {
+        "plan_id": checkpoint["plan_id"],
+        "phase": checkpoint["phase"],
+        **(checkpoint.get("outcome") or {}),
+    }

@@ -2,7 +2,6 @@
 play or hold from the Horizon Projections. Deterministic; no LLM."""
 
 from fpl_agent.chips.advisor import advise
-from fpl_agent.chips.guard import may_auto_apply
 from fpl_agent.chips.model import (
     LABELS,
     SUPPORTED,
@@ -33,5 +32,4 @@ __all__ = [
     "build_slots",
     "label",
     "load_used_chips",
-    "may_auto_apply",
 ]

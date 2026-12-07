@@ -9,7 +9,6 @@ from fpl_agent.chips import (
     advise,
     build_slots,
     load_used_chips,
-    may_auto_apply,
 )
 from fpl_agent.llm.grounding import check_grounding
 from plan_helpers import GW, OWNED_IDS, fixtures, owned_players, player, snapshot, team, universe
@@ -286,12 +285,6 @@ def test_missing_chip_history_disables_chip_recommendations():
     assert report.slots == ()
     assert report.recommended is None
     assert report.warnings == ("Chip history unavailable: sign in to check",)
-
-
-def test_auto_apply_can_never_play_a_chip():
-    assert may_auto_apply(chip=None, hit_cost=0)
-    assert not may_auto_apply(chip="bboost", hit_cost=0)
-    assert not may_auto_apply(chip=None, hit_cost=4)
 
 
 def test_rules_are_replaceable():

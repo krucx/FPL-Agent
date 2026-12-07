@@ -45,9 +45,10 @@ def test_missed_main_run_starts_on_wake_once_before_deadline(tmp_path, make_clie
     assert notices[0]["url"] == "http://127.0.0.1:8000/review"
 
 
-def test_auto_apply_runs_shortly_before_deadline_when_enabled_and_plan_is_safe(
+def test_the_scheduler_never_applies_a_plan_even_with_a_legacy_auto_apply_state(
     tmp_path, make_client
 ):
+    """Auto-apply is removed (#153): FPL is written only after Approval and a separate Apply."""
     snap = build_snapshot(make_client())
     deadline = snap.rules.next_deadline
     assert deadline is not None
@@ -57,7 +58,6 @@ def test_auto_apply_runs_shortly_before_deadline_when_enabled_and_plan_is_safe(
         '{"14":{"main_started":true,"main_run_id":"run-1",'
         '"plan_notified":true,"plan":' + json.dumps(plan) + "}}"
     )
-    calls: list[int] = []
     notices: list[dict] = []
     scheduler = Scheduler(
         tmp_path,
@@ -68,43 +68,15 @@ def test_auto_apply_runs_shortly_before_deadline_when_enabled_and_plan_is_safe(
         notify=notices.append,
         now=clock,
         continue_overdue_swipes=lambda _now: None,
-        auto_apply_enabled=lambda: True,
-        auto_apply=lambda gw, _plan: calls.append(gw) or True,
     )
 
     scheduler.tick()
-
-    assert calls == [14]
-    assert any(notice["kind"] == "apply-success" for notice in notices)
-
-
-def test_auto_apply_gate_blocks_hit_plans(tmp_path, make_client):
-    snap = build_snapshot(make_client())
-    deadline = snap.rules.next_deadline
-    assert deadline is not None
-    clock = Clock(deadline - timedelta(minutes=4))
-    plan = {"hit_cost": 4, "chip": None}
-    (tmp_path / "schedule.json").write_text(
-        '{"14":{"main_started":true,"main_run_id":"run-1",'
-        '"plan_notified":true,"plan":' + json.dumps(plan) + "}}"
-    )
-    calls: list[int] = []
-    scheduler = Scheduler(
-        tmp_path,
-        fetch_snapshot=lambda: snap,
-        start_run=lambda: "run-1",
-        latest_run=lambda: {"run_id": "run-1", "status": "done", "gameweek": 14, "plan": plan},
-        approved=lambda _gw, _plan: False,
-        notify=lambda _notice: None,
-        now=clock,
-        continue_overdue_swipes=lambda _now: None,
-        auto_apply_enabled=lambda: True,
-        auto_apply=lambda gw, _plan: calls.append(gw) or True,
-    )
-
+    clock.value = deadline + timedelta(minutes=1)
     scheduler.tick()
 
-    assert calls == []
+    assert "apply-success" not in [notice["kind"] for notice in notices]
+    assert "auto_apply_attempted" not in json.loads((tmp_path / "schedule.json").read_text())["14"]
+    assert any("No FPL changes were made" in notice.get("body", "") for notice in notices)
 
 
 def test_scheduled_run_completion_is_not_hidden_by_a_later_run(tmp_path, make_client):

@@ -16,9 +16,22 @@ from fpl_agent.workflow.store import AgentStore, Run, RunInProgress
 _MIGRATION = "workflow:single_checkpoint"
 
 
+ApplyPhase = Literal["approved", "before_write", "incomplete", "verified"]
+
+
 class ApplyCheckpoint(TypedDict):
+    """Approval and Apply for the current Run's Plan (fpl_agent.review.apply).
+
+    approved: the Plan revision and Chip are confirmed; nothing is sent to FPL.
+    before_write: a write was confirmed and may have reached FPL; only a read-back resolves it.
+    incomplete: FPL was read back and still differs from the approved Plan.
+    verified: FPL was read back and matches the approved Plan.
+    """
+
     plan_id: str
-    phase: Literal["before_write", "verified"]
+    phase: ApplyPhase
+    approval: NotRequired[dict[str, Any]]
+    checklist_done: NotRequired[list[int]]
     outcome: NotRequired[dict[str, Any]]
 
 

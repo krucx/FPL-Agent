@@ -16,6 +16,13 @@ The checkpointed graph runs these stages in order. **Deterministic code:** `fetc
 
 At the shadow logging step, the optional odds adapter requests EPL 1X2 and, where listed, team goals under 0.5 for the Run's Gameweek fixtures. It caches the result for that Gameweek for the lifetime of the service and records The Odds API's credit headers. To enable it, create a free key at [theoddsapi.com](https://the-odds-api.com/) and run `make odds-key`; this stores the key at `~/.config/fpl-agent/odds-api-key` with mode 0600. Compose reads the same file through the existing credential-directory mount. With no key, the Run records one clear notice and carries on. See the README for setup.
 
+Manual and scheduled starts share one active Run. `agent.db` keeps the current checkpoint at
+task boundaries and Swipe waits, including after the Run finishes or fails. On startup the
+app resumes interrupted work and restores Swipe waits. `POST /api/runs/{run_id}/retry` retries
+the current failed Run from its checkpoint. Starting another Run replaces the checkpoint and
+preserves Run history. On upgrade, the latest Run's checkpoint is kept and earlier interrupted
+Runs are marked as superseded in history.
+
 ```mermaid
 flowchart LR
   A[POST /api/runs] --> B[fetch: FPL Snapshot and team]

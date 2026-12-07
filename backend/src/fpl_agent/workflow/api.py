@@ -29,7 +29,7 @@ def save_swipes(run_id: str, body: SwipeBody, request: Request) -> dict[str, Any
         return _svc(request).save_swipes(
             run_id, [Reaction(r.player_id, r.kind) for r in body.reactions]
         )
-    except ValueError as e:
+    except (ValueError, RunInProgress) as e:
         raise HTTPException(409, str(e)) from e
 
 
@@ -39,7 +39,7 @@ def submit_swipes(run_id: str, body: SwipeBody, request: Request) -> dict[str, A
         return _svc(request).submit_swipes(
             run_id, [Reaction(r.player_id, r.kind) for r in body.reactions]
         )
-    except ValueError as e:
+    except (ValueError, RunInProgress) as e:
         raise HTTPException(409, str(e)) from e
 
 
@@ -47,7 +47,7 @@ def submit_swipes(run_id: str, body: SwipeBody, request: Request) -> dict[str, A
 def continue_run(run_id: str, request: Request) -> dict[str, Any]:
     try:
         return _svc(request).continue_swipe(run_id)
-    except ValueError as e:
+    except (ValueError, RunInProgress) as e:
         raise HTTPException(409, str(e)) from e
 
 
@@ -100,6 +100,18 @@ def latest_run(request: Request) -> dict[str, Any]:
     if run is None:
         raise HTTPException(404, "no Run yet")
     return run
+
+
+@workflow_router.post("/runs/{run_id}/retry", status_code=202)
+def retry_run(run_id: str, request: Request) -> dict[str, str]:
+    try:
+        _svc(request).retry_run(run_id)
+        review = getattr(request.app.state, "review", None)
+        if review is not None:
+            review.invalidate()
+    except (ValueError, RunInProgress) as e:
+        raise HTTPException(409, str(e)) from e
+    return {"run_id": run_id}
 
 
 @workflow_router.get("/runs")

@@ -3,18 +3,24 @@
 from __future__ import annotations
 
 import json
+import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from pathlib import Path
+from threading import Barrier, Event
 from typing import Any
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from langgraph.checkpoint.sqlite import SqliteSaver
 from wf_support import GOOD_EXPLANATION, NO_OPINION, league_snapshot, reply, router_factory
 
+from fpl_agent.retro import RetrospectiveService
 from fpl_agent.snapshot import SnapshotStore
 from fpl_agent.workflow import AgentStore, Preferences, Run
 from fpl_agent.workflow.api import WorkflowService, workflow_router
+from fpl_agent.workflow.service import RunInProgress
 from plan_helpers import team
 
 
@@ -301,6 +307,241 @@ def test_swipe_router_reopens_without_a_fetch_or_llm_call(tmp_path: Path) -> Non
 def test_no_runs_yet_is_a_404(client: TestClient) -> None:
     assert client.get("/api/runs/latest").status_code == 404
     assert client.get("/api/runs/nope").status_code == 404
+
+
+def test_manual_and_scheduled_starts_share_the_running_and_paused_guard(tmp_path: Path) -> None:
+    ready, release = Event(), Event()
+    compete = Barrier(2)
+
+    def fetch_snapshot():
+        ready.set()
+        assert release.wait(10)
+        return league_snapshot()
+
+    def service() -> WorkflowService:
+        return WorkflowService(
+            tmp_path,
+            fetch_snapshot=fetch_snapshot,
+            fetch_team=lambda _snap: team(),
+            router_factory=router_factory([reply(GOOD_EXPLANATION)]),
+            background=False,
+            now=lambda: datetime(2026, 12, 4, 12, tzinfo=UTC),
+        )
+
+    manual, scheduled = service(), service()
+    app = FastAPI()
+    app.state.workflow = manual
+    app.include_router(workflow_router, prefix="/api")
+    client = TestClient(app)
+
+    def start_manual() -> str | None:
+        compete.wait(timeout=10)
+        response = client.post("/api/runs")
+        assert response.status_code in (202, 409)
+        return response.json().get("run_id")
+
+    def start_scheduled() -> str | None:
+        compete.wait(timeout=10)
+        try:
+            return scheduled.start_run()
+        except RunInProgress:
+            return None
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        starts = [pool.submit(start) for start in (start_manual, start_scheduled)]
+        try:
+            assert ready.wait(10)
+            assert len(client.get("/api/runs").json()) == 1
+        finally:
+            release.set()
+        accepted = [run_id for start in starts if (run_id := start.result(timeout=10))]
+
+    [run_id] = accepted
+    assert client.get(f"/api/runs/{run_id}").json()["status"] == "paused"
+    assert client.post("/api/runs").status_code == 409
+    with pytest.raises(RunInProgress, match=run_id):
+        scheduled.start_run()
+    assert client.post(f"/api/runs/{run_id}/continue").json()["status"] == "done"
+    assert scheduled.start_run() != run_id
+
+
+def test_startup_restores_swipe_wait_without_repeating_completed_work(tmp_path: Path) -> None:
+    fetches = 0
+
+    def fetch_snapshot():
+        nonlocal fetches
+        fetches += 1
+        return league_snapshot()
+
+    def open_app() -> tuple[WorkflowService, TestClient]:
+        svc = WorkflowService(
+            tmp_path,
+            fetch_snapshot=fetch_snapshot,
+            fetch_team=lambda _snap: team(),
+            router_factory=router_factory([reply(GOOD_EXPLANATION)]),
+            background=False,
+            now=lambda: datetime(2026, 12, 4, 12, tzinfo=UTC),
+        )
+        svc.resume_unfinished()
+        app = FastAPI()
+        app.state.workflow = svc
+        app.include_router(workflow_router, prefix="/api")
+        return svc, TestClient(app)
+
+    svc, client = open_app()
+    run_id = client.post("/api/runs").json()["run_id"]
+    path = f"/api/runs/{run_id}"
+    reaction = {"player_id": 18, "kind": "reject"}
+    paused = client.put(f"{path}/swipes", json={"reactions": [reaction]}).json()
+    assert paused["status"] == "paused"
+    # Model a stop after the checkpoint committed but before its summary was written.
+    run = svc.store.get_run(run_id)
+    assert run is not None
+    run.status, run.shortlist, run.swipes = "running", [], []
+    svc.store.save_run(run)
+    svc.workflow.close()
+
+    svc, client = open_app()
+    restored = client.get(path).json()
+    assert restored["status"] == "paused"
+    assert restored["shortlist"] == paused["shortlist"]
+    assert restored["swipes"] == [reaction]
+    assert fetches == 1
+    assert client.post(f"{path}/swipes", json={"reactions": [reaction]}).json()["status"] == "done"
+    assert fetches == 1
+    svc.workflow.close()
+
+    _, client = open_app()
+    assert client.get(path).json()["status"] == "done"
+    assert fetches == 1
+    with sqlite3.connect(tmp_path / "agent.db") as db:
+        assert db.execute("SELECT thread_id FROM checkpoints").fetchall() == [(run_id,)]
+
+
+def test_upgrade_retains_the_current_legacy_checkpoint_and_run_history(tmp_path: Path) -> None:
+    now = datetime(2026, 12, 4, 12, tzinfo=UTC)
+
+    def service() -> WorkflowService:
+        return WorkflowService(
+            tmp_path,
+            fetch_snapshot=league_snapshot,
+            fetch_team=lambda _snap: team(),
+            router_factory=router_factory([reply(GOOD_EXPLANATION)]),
+            background=False,
+            now=lambda: now,
+        )
+
+    legacy = service()
+    history = Run("finished", "done", "2026-12-03T12:00:00+00:00", gameweek=13, plan={"id": 13})
+    legacy.store.save_run(history)
+    history = legacy.store.save_run_outcome("finished", actual_points=58)
+    legacy.store.save_run(Run("stale", "paused", "2026-12-04T11:00:00+00:00", gameweek=14))
+    legacy.store.save_run(Run("current", "paused", now.isoformat(), gameweek=14))
+    retrospective = {"gameweek": 13, "actual_points": 58}
+    (tmp_path / "retrospectives.json").write_text(json.dumps([retrospective]))
+    # Use the original saver and node-by-node durability to seed the old format.
+    with SqliteSaver.from_conn_string(str(legacy.store.path)) as old_saver:
+        legacy.workflow.graph.checkpointer = old_saver
+        for run_id in ("finished", "current", "stale"):
+            legacy.workflow.graph.invoke(
+                {"run_id": run_id, "started_at": now.isoformat()},
+                {"configurable": {"thread_id": run_id}},
+                interrupt_before=["swipe"],
+            )
+        assert len(list(old_saver.list(None))) > 3
+    legacy.store.save_run(history)
+    legacy.workflow.close()
+
+    for _ in range(2):
+        upgraded = service()
+        upgraded.resume_unfinished()
+        current = upgraded.store.get_run("current")
+        assert current is not None and current.status == "paused" and current.shortlist
+        assert upgraded.store.get_run("finished") == history
+        assert RetrospectiveService(tmp_path).list() == [retrospective]
+        assert len(upgraded.store.list_runs()) == 3
+        with sqlite3.connect(upgraded.store.path) as db:
+            assert db.execute("SELECT thread_id FROM checkpoints").fetchall() == [("current",)]
+        upgraded.workflow.close()
+
+    upgraded = service()
+    assert upgraded.continue_swipe("current")["status"] == "done"
+
+
+def test_retry_is_explicit_and_reuses_the_failed_runs_checkpoint(tmp_path: Path) -> None:
+    now = datetime(2026, 12, 4, 12, tzinfo=UTC)
+    fetches, chip_checks = 0, 0
+
+    def fetch_snapshot():
+        nonlocal fetches
+        fetches += 1
+        return league_snapshot()
+
+    def fetch_used_chips():
+        nonlocal chip_checks
+        chip_checks += 1
+        if chip_checks == 1:
+            raise RuntimeError("chip data unavailable")
+        return []
+
+    def service() -> WorkflowService:
+        return WorkflowService(
+            tmp_path,
+            fetch_snapshot=fetch_snapshot,
+            fetch_team=lambda _snap: team(),
+            fetch_used_chips=fetch_used_chips,
+            router_factory=router_factory([reply(GOOD_EXPLANATION)]),
+            background=False,
+            review_swipes=False,
+            now=lambda: now,
+        )
+
+    failed = service()
+    run_id = failed.start_run()
+    assert failed.get_run(run_id)["failure"]["stage"] == "chips"  # type: ignore[index]
+    failed.workflow.close()
+
+    restarted = service()
+    restarted.resume_unfinished()
+    assert chip_checks == 1
+    app = FastAPI()
+    app.state.workflow = restarted
+    app.include_router(workflow_router, prefix="/api")
+    client = TestClient(app)
+    assert client.post(f"/api/runs/{run_id}/retry").status_code == 202
+    assert client.get(f"/api/runs/{run_id}").json()["status"] == "done"
+    assert (fetches, chip_checks) == (1, 2)
+    assert client.post(f"/api/runs/{run_id}/retry").status_code == 409
+    assert restarted.start_run() != run_id
+    assert client.post(f"/api/runs/{run_id}/retry").status_code == 409
+
+
+def test_apply_can_record_before_write_and_verified_outcome_in_the_current_checkpoint(
+    tmp_path: Path,
+) -> None:
+    client = client_for(tmp_path, [reply(GOOD_EXPLANATION)])
+    svc: WorkflowService = client.app.state.workflow  # type: ignore[attr-defined]
+    run_id = svc.start_run()
+    before = {"plan_id": "approved-plan", "phase": "before_write"}
+    svc.save_apply_checkpoint(run_id, before)
+    svc.workflow.close()
+
+    restarted = WorkflowService(tmp_path, background=False)
+    restarted.resume_unfinished()
+    assert restarted.get_apply_checkpoint(run_id) == before
+    with pytest.raises(RunInProgress, match=run_id):
+        restarted.start_run()
+    verified = {"plan_id": "approved-plan", "phase": "verified", "outcome": {"success": True}}
+    restarted.save_apply_checkpoint(run_id, verified)
+    assert restarted.get_apply_checkpoint(run_id) == verified
+    assert restarted.store.get_run(run_id).status == "done"  # type: ignore[union-attr]
+    with sqlite3.connect(restarted.store.path) as db:
+        assert db.execute("SELECT thread_id FROM checkpoints").fetchall() == [(run_id,)]
+    restarted.workflow.close()
+
+    client = client_for(tmp_path, [reply(GOOD_EXPLANATION)])
+    assert client.post("/api/runs").status_code == 202
+    assert client.get(f"/api/runs/{run_id}").json()["apply_outcome"] == verified["outcome"]
 
 
 def test_a_failed_run_shows_the_failure_and_manual_fallback(tmp_path: Path) -> None:

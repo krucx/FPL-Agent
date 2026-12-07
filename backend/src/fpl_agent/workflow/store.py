@@ -6,6 +6,7 @@ threads and a running workflow can share one file.
 
 from __future__ import annotations
 
+import fcntl
 import json
 import sqlite3
 from collections.abc import Iterator
@@ -13,7 +14,7 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import IO, Any, Literal
 
 from fpl_agent.telemetry import trace_url
 from fpl_agent.workflow.interpret import LastGood
@@ -21,6 +22,10 @@ from fpl_agent.workflow.lessons import Lesson
 from fpl_agent.workflow.preferences import Preferences
 
 RunStatus = Literal["running", "paused", "done", "failed"]
+
+
+class RunInProgress(Exception):
+    pass
 
 
 @dataclass
@@ -47,6 +52,7 @@ class Run:
     trace_url: str | None = None
     metrics: dict[str, Any] = field(default_factory=dict)
     outcome: dict[str, Any] | None = None
+    apply_outcome: dict[str, Any] | None = None
     finished_at: str | None = None
     elapsed_s: float | None = None
     progress: dict[str, Any] = field(default_factory=dict)
@@ -152,12 +158,31 @@ class AgentStore:
 
     # ---- Runs ---------------------------------------------------------------------------
 
+    def acquire_execution(self) -> IO[bytes]:
+        """Hold the lease while mutating the current Run, including across app processes."""
+        lease = self.path.with_suffix(".run.lock").open("ab")
+        try:
+            fcntl.flock(lease.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as e:
+            lease.close()
+            current = self.latest_run()
+            raise RunInProgress(current.run_id if current else "starting") from e
+        except BaseException:
+            lease.close()
+            raise
+        return lease
+
     def save_run(self, run: Run) -> None:
         with self._db() as db:
-            db.execute(
-                "INSERT OR REPLACE INTO runs VALUES (?, ?, ?, ?)",
-                (run.run_id, run.started_at, run.status, json.dumps(run.to_dict())),
-            )
+            self.write_run(db, run)
+
+    @staticmethod
+    def write_run(db: sqlite3.Connection, run: Run) -> None:
+        db.execute(
+            "INSERT INTO runs VALUES (?, ?, ?, ?) ON CONFLICT(run_id) DO UPDATE SET "
+            "started_at = excluded.started_at, status = excluded.status, doc = excluded.doc",
+            (run.run_id, run.started_at, run.status, json.dumps(run.to_dict())),
+        )
 
     def get_run(self, run_id: str) -> Run | None:
         with self._db() as db:

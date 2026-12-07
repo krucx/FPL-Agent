@@ -1,10 +1,8 @@
 """The Recommendation workflow (LangGraph): fetch the Snapshot, interpret the owner's
 Preferences, project, load Lessons, optimise, explain.
 
-State is checkpointed in SQLite after every node, so a Run stopped part-way (a pause, a crash, a
-restart) continues with `resume`. Every failure ends the Run in an owner-visible failure state
-with the manual fallback; an LLM failure never does (it falls back to deterministic output and
-adds a notice). No FPL write happens here.
+SQLite holds the current Run's resume state. Workflow failures include a manual fallback.
+LLM failures use deterministic output and add a notice. No FPL write happens here.
 """
 
 from __future__ import annotations
@@ -21,9 +19,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Annotated, Any, TypedDict
+from typing import Annotated, Any, TypedDict, cast
 
-from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from opentelemetry import metrics, trace
@@ -62,6 +59,7 @@ from fpl_agent.snapshot import (
     validate,
 )
 from fpl_agent.telemetry import trace_url
+from fpl_agent.workflow.checkpoint import ApplyCheckpoint, CurrentCheckpoint, start_config
 from fpl_agent.workflow.explain import deterministic_explanation, explain_plan
 from fpl_agent.workflow.interpret import LastGood, interpret_preferences
 from fpl_agent.workflow.lessons import apply_lessons
@@ -94,6 +92,9 @@ NODES = (
     "chips",
     "explain",
 )
+# Pause between long tasks so exiting each segment commits its completed work.
+# Projection and Lessons are deterministic steps within the same segment.
+RESUME_BEFORE = ("interpret", "project", "swipe", "chips", "explain")
 
 
 class State(TypedDict, total=False):
@@ -121,6 +122,7 @@ class State(TypedDict, total=False):
     grounding_rejections: Annotated[int, operator.add]
     failure: dict[str, Any] | None
     chip_report: dict[str, Any]
+    apply_checkpoint: ApplyCheckpoint
 
 
 SnapshotSource = Callable[[], Snapshot]
@@ -217,7 +219,12 @@ class RecommendationWorkflow:
         self._progress_done: dict[str, set[str]] = {}
         self._progress_lock = threading.Lock()
         self._conn = sqlite3.connect(store.path, check_same_thread=False)
-        self.graph = self._build(list(interrupt_before) + (["swipe"] if review_swipes else []))
+        self._checkpoint = CurrentCheckpoint(self._conn)
+        self._checkpoint.migrate(
+            failure_state("resume", "A newer Run replaced this Run's checkpoint.")
+        )
+        self._user_waits = (*interrupt_before, *(("swipe",) if review_swipes else ()))
+        self.graph = self._build()
 
     def close(self) -> None:
         self._conn.close()
@@ -227,10 +234,13 @@ class RecommendationWorkflow:
     def run(
         self, run_id: str | None = None, *, rules_override: dict[str, Any] | None = None
     ) -> Run:
+        return self.run_started(self.start(run_id, rules_override=rules_override))
+
+    def start(
+        self, run_id: str | None = None, *, rules_override: dict[str, Any] | None = None
+    ) -> str:
         run_id = run_id or new_run_id()
         started = self._now().isoformat()
-        self._progress_done[run_id] = set()
-        self.store.save_run(Run(run_id, "running", started, progress=run_progress("fetch data", 0)))
         inp: State = {
             "run_id": run_id,
             "started_at": started,
@@ -239,9 +249,14 @@ class RecommendationWorkflow:
         }
         if rules_override is not None:
             inp["rules_override"] = rules_override
+        run = Run(run_id, "running", started, progress=run_progress("fetch data", 0))
+        self.graph.update_state(start_config(run), inp, as_node=START)
+        return run_id
+
+    def run_started(self, run_id: str) -> Run:
         with self._tracer.start_as_current_span("recommendation.run") as span:
             span.set_attribute("run.id", run_id)
-            result = self._drive(run_id, inp)
+            result = self._drive(run_id)
             context = span.get_span_context()
             if span.is_recording() and context.is_valid:
                 result.trace_id = f"{context.trace_id:032x}"
@@ -266,6 +281,8 @@ class RecommendationWorkflow:
         """Continue a Run from its last checkpoint (after a pause or a restart), provided the
         FPL data it was working from is still current."""
         known = self.store.get_run(run_id)
+        if known is not None and known.status in ("done", "failed"):
+            return known
         parent_context = None
         if known and known.trace_id and known.trace_span_id:
             persisted_parent = trace.SpanContext(
@@ -278,10 +295,12 @@ class RecommendationWorkflow:
         with self._tracer.start_as_current_span(
             "recommendation.run.resume", context=parent_context
         ) as span:
-            values = self.graph.get_state({"configurable": {"thread_id": run_id}}).values
+            cfg: Any = {"configurable": {"thread_id": run_id}}
+            state = self.graph.get_state(cfg)
+            values = state.values
             problems = []
             expired = None
-            if values.get("snapshot_path") and not values.get("failure"):
+            if state.next and values.get("snapshot_path") and not values.get("failure"):
                 snap = self._snap(values)
                 if gameweek_window(snap.bootstrap, now=self._now()).opening:
                     expired = values.get("gameweek", snap.gameweek)
@@ -309,15 +328,19 @@ class RecommendationWorkflow:
                     segment_start = datetime.fromisoformat(
                         values.get("budget_started_at", values["started_at"])
                     )
+                    if known is not None:
+                        known.status = "running"
+                        cfg["configurable"]["update_run"] = known.to_dict()
                     self.graph.update_state(
-                        {"configurable": {"thread_id": run_id}},
+                        cfg,
                         {
                             "budget_elapsed_s": values.get("budget_elapsed_s", 0.0)
                             + (paused_at - segment_start).total_seconds(),
                             "budget_started_at": now.isoformat(),
+                            "waiting_for_swipes": False,
                         },
                     )
-                run = self._drive(run_id, None)
+                run = self._drive(run_id)
             context = span.get_span_context()
             if span.is_recording() and context.is_valid:
                 run.trace_id = f"{context.trace_id:032x}"
@@ -328,6 +351,32 @@ class RecommendationWorkflow:
             span.set_attribute("run.llm_calls", run.llm_calls)
             self.store.save_run(run)
             return run
+
+    def prepare_retry(self, run_id: str) -> None:
+        cfg: Any = {"configurable": {"thread_id": run_id}}
+        state = self.graph.get_state(cfg)
+        run = self.store.get_run(run_id)
+        if run is None or run.status != "failed" or not state.values:
+            raise ValueError("only the current failed Run can be retried")
+        if state.values.get("apply_checkpoint") is not None:
+            raise ValueError("Apply recovery requires reading the FPL team first")
+
+        stage = str((state.values.get("failure") or {}).get("stage", "resume"))
+        updates: State = {"failure": None, "budget_started_at": self._now().isoformat()}
+        if state.values.get("snapshot_path") and validate(
+            self._snap(state.values), now=self._now()
+        ):
+            stage = "fetch"
+            updates.update({"waiting_for_swipes": False, "reactions": [], "shortlist": []})
+        # Route from the node immediately before the failure, preserving earlier outputs.
+        index = NODES.index(stage) if stage in NODES else None
+        predecessor = None if index is None else (NODES[index - 1] if index else START)
+        run.status, run.failure = "running", None
+        run.finished_at, run.elapsed_s = None, None
+        run.progress = run_progress(RUN_STAGE_BY_NODE.get(stage, "fetch data"), 0)
+        run.progress["context"] = f"Retrying. {run.progress['context']}"
+        cfg["configurable"]["update_run"] = run.to_dict()
+        self.graph.update_state(cfg, updates, as_node=predecessor)
 
     def _restart(self, run_id: str, values: Mapping[str, Any], gameweek: int) -> Run:
         """Start a paused Run again from fresh FPL data once its Gameweek's Deadline has passed:
@@ -353,7 +402,8 @@ class RecommendationWorkflow:
         }
         if "rules_override" in values:
             inp["rules_override"] = values["rules_override"]
-        return self._drive(run_id, inp)
+        self.graph.update_state({"configurable": {"thread_id": run_id}}, inp, as_node=START)
+        return self._drive(run_id)
 
     def submit_swipes(self, run_id: str, reactions: list[Reaction]) -> Run:
         self.save_swipes(run_id, reactions)
@@ -362,7 +412,7 @@ class RecommendationWorkflow:
     def save_swipes(self, run_id: str, reactions: list[Reaction]) -> Run:
         cfg: Any = {"configurable": {"thread_id": run_id}}
         state = self.graph.get_state(cfg)
-        if state.next != ("swipe",):
+        if state.next != ("swipe",) or not state.values.get("waiting_for_swipes"):
             raise ValueError("this Run is not waiting for Swipe review")
         snap = self._snap(state.values)
         team = _team_from(state.values["team"])
@@ -422,31 +472,78 @@ class RecommendationWorkflow:
     def swipe_cutoff(self, run_id: str) -> datetime | None:
         cfg: Any = {"configurable": {"thread_id": run_id}}
         state = self.graph.get_state(cfg)
-        if state.next != ("swipe",) or not state.values.get("snapshot_path"):
+        if state.next != ("swipe",) or not state.values.get("waiting_for_swipes"):
             return None
         deadline = self._snap(state.values).rules.next_deadline
         return None if deadline is None else deadline - timedelta(hours=self._swipe_cutoff_hours)
 
-    def _drive(self, run_id: str, inp: State | None) -> Run:
+    def restore_wait(self, run_id: str) -> bool:
+        """Recover the displayed wait even if the process stopped before saving its summary."""
+        state = self.graph.get_state({"configurable": {"thread_id": run_id}})
+        apply = state.values.get("apply_checkpoint")
+        if apply is not None and apply["phase"] == "before_write":
+            return True
+        if state.next != ("swipe",) or not state.values.get("waiting_for_swipes"):
+            return False
+        self.store.save_run(self._to_run(state.values, finished=False))
+        return True
+
+    def get_apply_checkpoint(self, run_id: str) -> ApplyCheckpoint | None:
+        values = self.graph.get_state({"configurable": {"thread_id": run_id}}).values
+        return cast(ApplyCheckpoint | None, values.get("apply_checkpoint"))
+
+    def save_apply_checkpoint(self, run_id: str, checkpoint: ApplyCheckpoint) -> None:
+        """Record the write boundary before calling FPL and the outcome after read-back."""
         cfg: Any = {"configurable": {"thread_id": run_id}}
-        if inp is not None or self.graph.get_state(cfg).values:
+        state = self.graph.get_state(cfg)
+        run = self.store.get_run(run_id)
+        if run is None or not run.plan or not state.values.get("plan") or state.next:
+            raise ValueError("Apply needs the current completed Plan")
+        pending = state.values.get("apply_checkpoint")
+        if checkpoint["phase"] == "verified":
+            if (
+                not pending
+                or pending["plan_id"] != checkpoint["plan_id"]
+                or "outcome" not in checkpoint
+            ):
+                raise ValueError("a verified outcome needs its before-write checkpoint")
+            run.status = "done"
+            run.apply_outcome = checkpoint["outcome"]
+        elif (
+            pending
+            and pending["phase"] == "verified"
+            and pending["plan_id"] == checkpoint["plan_id"]
+        ):
+            raise ValueError("this Plan already has a verified Apply outcome")
+        elif run.status != "done" and (not pending or pending["plan_id"] != checkpoint["plan_id"]):
+            raise ValueError("Apply needs the current completed Plan")
+        else:
+            run.status = "paused"
+        cfg["configurable"]["update_run"] = run.to_dict()
+        self.graph.update_state(cfg, {"apply_checkpoint": checkpoint}, as_node="explain")
+
+    def _drive(self, run_id: str) -> Run:
+        cfg: Any = {"configurable": {"thread_id": run_id}}
+        snapshot = self.graph.get_state(cfg)
+        if snapshot.next:
             try:
-                self.graph.invoke(inp, cfg)
+                boundaries = list(dict.fromkeys((*RESUME_BEFORE, *self._user_waits)))
+                while snapshot.next:
+                    self.graph.invoke(None, cfg, interrupt_before=boundaries, durability="exit")
+                    snapshot = self.graph.get_state(cfg)
+                    if any(node in self._user_waits for node in snapshot.next):
+                        break
             except Exception as e:  # outside any step (e.g. the checkpointer): still owner-visible
                 known = self.store.get_run(run_id)
                 started = known.started_at if known else self._now().isoformat()
                 message = f"The Run stopped unexpectedly: {type(e).__name__}: {redact(str(e))}"
-                run = self._failed(run_id, started, "run", message)
-                self.store.save_run(run)
-                return run
+                return self._failed(run_id, started, "run", message)
             finally:
                 self._routers.pop(run_id, None)
-        snapshot = self.graph.get_state(cfg)
         if not snapshot.values:  # cut off before the first checkpoint: nothing to resume
             run = self._lost(run_id)
         else:
             run = self._to_run(snapshot.values, finished=not snapshot.next)
-        self.store.save_run(run)
         return run
 
     def _lost(self, run_id: str) -> Run:
@@ -494,8 +591,14 @@ class RecommendationWorkflow:
             lessons_applied=list(s.get("lessons_applied", [])),
             shortlist=list(s.get("shortlist", [])),
             swipes=list(s.get("reactions", [])),
+            approved=previous.approved if previous else False,
             failure=failure,
             llm_calls=s.get("llm_calls", 0),
+            trace_id=previous.trace_id if previous else None,
+            trace_span_id=previous.trace_span_id if previous else None,
+            trace_url=previous.trace_url if previous else None,
+            outcome=previous.outcome if previous else None,
+            apply_outcome=previous.apply_outcome if previous else None,
             progress=progress,
             chip_report=s.get("chip_report"),
         )
@@ -509,18 +612,18 @@ class RecommendationWorkflow:
             "llm_calls": run.llm_calls,
             "llm_latency_s": s.get("llm_latency_s", 0.0),
             "grounding_rejections": s.get("grounding_rejections", 0),
-            "apply_success": None,
+            "apply_success": (run.outcome or {}).get("apply_success"),
             "projected_points": (run.plan or {}).get("projected_points"),
             "actual_points": (run.outcome or {}).get("actual_points"),
-            "agent_points_against_override": (run.outcome or {}).get(
-                "agent_points_against_override"
+            "agent_points_against_override": (
+                previous.metrics.get("agent_points_against_override") if previous else None
             ),
         }
         return run
 
     # ---- the graph ----------------------------------------------------------------------
 
-    def _build(self, interrupt_before: list[str]) -> CompiledStateGraph[Any, Any, Any, Any]:
+    def _build(self) -> CompiledStateGraph[Any, Any, Any, Any]:
         g = StateGraph(State)
         steps: dict[str, Callable[[State], State]] = {
             "fetch": self._fetch,
@@ -541,7 +644,7 @@ class RecommendationWorkflow:
         g.add_edge(START, NODES[0])
         for a, b in zip(NODES, (*NODES[1:], END), strict=True):
             g.add_conditional_edges(a, _next_unless_failed(b), [b, END] if b != END else [END])
-        return g.compile(checkpointer=SqliteSaver(self._conn), interrupt_before=interrupt_before)
+        return g.compile(checkpointer=self._checkpoint)
 
     def _record_progress(self, node: str, state: State, outcome: str) -> None:
         run_id = state.get("run_id")
@@ -840,7 +943,7 @@ class RecommendationWorkflow:
             run_notices.append(f"shadow signal log could not be written ({type(error).__name__})")
         return {
             "shortlist": cards,
-            "waiting_for_swipes": True,
+            "waiting_for_swipes": self._review_swipes,
             "paused_at": self._now().isoformat(),
             "notices": run_notices,
             "llm_calls": _calls(router) - before,

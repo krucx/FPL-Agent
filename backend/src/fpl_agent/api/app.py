@@ -274,7 +274,6 @@ def create_app(
         app.state.retrospectives.start_auto()
         app.router.on_shutdown.append(app.state.retrospectives.stop_auto)
     app.state.workflow.resume_unfinished()  # a Run cut off by a restart carries on
-    app.state.workflow.continue_overdue_swipes(datetime.now(UTC))
     app.include_router(workflow_router, prefix="/api")
 
     @app.get("/assets/{kind}/{image_code}.png")

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -88,6 +89,23 @@ def test_runs_from_fetch_to_an_explained_plan(tmp_path: Path) -> None:
         "direct_freekicks_order": 1,
         "penalties_order": 1,
         "odds": {},
+    }
+
+
+def test_the_completed_run_keeps_its_pre_run_team_after_the_checkpoint_is_replaced(tmp_path):
+    original = replace(team(), transfers_made=1, hit_points_per_transfer=4)
+    wf = make_workflow(tmp_path, [], fetch_team=lambda _snapshot: original)
+
+    first = wf.run()
+    second = wf.run()
+
+    assert first.run_id != second.run_id
+    saved = AgentStore(tmp_path / "agent.db").get_run(first.run_id)
+    assert saved.pre_run_team == {
+        "player_ids": [player.player_id for player in original.players],
+        "free_transfers": original.free_transfers,
+        "transfers_made": 1,
+        "hit_points_per_transfer": 4,
     }
 
 

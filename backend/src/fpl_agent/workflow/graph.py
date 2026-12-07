@@ -735,6 +735,7 @@ class RecommendationWorkflow:
             chip_report=s.get("chip_report"),
             sources=list(s.get("sources", [])),
             strategy_override=s.get("strategy_override"),
+            pre_run_team=_pre_run_team(s.get("team")),
         )
         run.stage, stages = stage_view(s, finished=finished)
         run.stages = {str(k): str(v) for k, v in stages.items()}
@@ -1379,7 +1380,21 @@ def _team_doc(team: Team) -> dict[str, Any]:
     return {
         "bank": team.bank,
         "free_transfers": team.free_transfers,
+        "transfers_made": team.transfers_made,
+        "hit_points_per_transfer": team.hit_points_per_transfer,
         "players": [{"id": p.player_id, "selling_price": p.selling_price} for p in team.players],
+    }
+
+
+def _pre_run_team(doc: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The squad and transfer state the no-transfer baseline starts from (#158)."""
+    if not doc or doc.get("transfers_made") is None or doc.get("hit_points_per_transfer") is None:
+        return None
+    return {
+        "player_ids": [player["id"] for player in doc["players"]],
+        "free_transfers": doc["free_transfers"],
+        "transfers_made": doc["transfers_made"],
+        "hit_points_per_transfer": doc["hit_points_per_transfer"],
     }
 
 

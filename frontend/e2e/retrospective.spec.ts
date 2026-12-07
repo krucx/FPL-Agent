@@ -31,8 +31,9 @@ async function capture(page: Page, name: string, path: string, ready: () => Prom
 test("a finished Gameweek's Retrospective is generated, stays pending when opened, and Done records the review", async ({ page, request }) => {
   test.setTimeout(180_000);
   // The owner moved the armband before approving the Gameweek 13 Plan, and never applied it.
-  const owned = [10, 20, 11, 21, 31, 41, 51, 14, 24, 34, 44];
-  appendFileSync("e2e/.data/approvals.jsonl", `${JSON.stringify({ plan_id: "final-13", gameweek: 13, transfers: [[87, 12]], captain: owned[6], vice_captain: owned[5], chip: null, starting_xi: owned })}\n`);
+  // Like the recommendation (backend/tests/e2e_retro.py) it sells 54 for 64, who starts.
+  const xi = [10, 11, 21, 31, 14, 24, 34, 64, 67, 77, 87];
+  appendFileSync("e2e/.data/approvals.jsonl", `${JSON.stringify({ plan_id: "final-13", gameweek: 13, transfers: [[54, 64]], captain: 34, vice_captain: 21, chip: null, starting_xi: xi, bench: [20, 41, 51, 44] })}\n`);
   // Two earlier Gameweeks give the third its Lessons (three Gameweeks of evidence).
   for (const gameweek of [11, 12]) {
     await request.post(`/api/retrospectives/${gameweek}`);
@@ -55,6 +56,11 @@ test("a finished Gameweek's Retrospective is generated, stays pending when opene
   await expect(map.getByRole("link", { name: /^Retrospective/ })).toContainText("To review");
   await expect(stage.getByText("The Plan was approved but Apply was never verified.")).toBeVisible();
   await expect(stage.getByRole("group", { name: "Captain choice", exact: true })).toContainText("Differs from the approved Plan");
+  // 64 scored 8 where 54 would have scored 3, and the transfer was free.
+  const baseline = stage.getByRole("group", { name: "Net points against the no-transfer baseline" });
+  await expect(baseline).toContainText("Plan (replay)");
+  await expect(baseline).toContainText("+5");
+  await expect(stage.getByText("P54 replaces P64 in the starting XI.")).toBeVisible();
   await expect(stage.getByRole("switch", { name: "Apply Lesson" }).first()).toBeChecked();
   await capture(page, "past-review", "/?gw=13&stage=retrospective", async () => {
     await expect(stage.getByRole("button", { name: "Done" })).toBeVisible();

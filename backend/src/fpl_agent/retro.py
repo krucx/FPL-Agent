@@ -22,6 +22,7 @@ from fpl_agent.fpl_client import FplClient, FplResponse
 from fpl_agent.llm.grounding import check_grounding
 from fpl_agent.llm.prompts import load_prompt
 from fpl_agent.progress import RETROSPECTIVE_STAGES, progress_for
+from fpl_agent.retro_baseline import baseline_report
 from fpl_agent.retro_choices import (
     actual_choices,
     approved_choices,
@@ -648,6 +649,18 @@ class RetrospectiveService:
             names=player_names,
         )
         doc["hit"]["gain"] = transfer_gain
+        doc["actual_net_points"] = score - doc["hit"]["cost"]
+        doc["baseline_comparison"] = baseline_report(
+            bootstrap=boot,
+            live=live,
+            run=run,
+            approval=approval,
+            # The FPL result is the Plan's only when FPL was read back and still matches it.
+            fpl_result=(doc["actual_net_points"], doc["hit"]["cost"])
+            if doc["decisions"]["plan_status"] == "applied"
+            and not doc["decisions"]["changed"]["actual"]
+            else None,
+        )
         complete("compare")
         stage("explain")
         if self.router_factory is not None:

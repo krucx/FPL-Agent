@@ -9,3 +9,7 @@ write is followed by a `my-team` read-back and comparison to the approved Plan. 
 community-documented request shape is not verified by the spike, so `transfers_write_verified`
 defaults to false and transfers remain on the manual checklist until an owner-approved live
 transfer has been read back identically. Development and evaluation use dry-run mode.
+
+Since #153, Apply is a separate explicit confirmation after Approval (never automatic). The
+attempt is recorded in the Run's checkpoint before any write; a restart or uncertain outcome is
+resolved only by a `my-team` read-back, and the applier writes only what remains of the Plan.

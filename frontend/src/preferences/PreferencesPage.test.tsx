@@ -6,7 +6,7 @@ import { ThemeProvider } from "../theme";
 
 const initial = {
   strategy: "", presets: [], conviction_bets: [], formation: [],
-  hit_policy: { margin: null, max_hits: null }, horizon: 5, auto_apply_unapproved: false,
+  hit_policy: { margin: null, max_hits: null }, horizon: 5,
 };
 const presets = [{ key: "safe", label: "Play it safe", description: "Discount doubtful players.", rules: {} }];
 const options = { gameweek: 14, positions: [
@@ -89,7 +89,7 @@ test("retries failed Settings subsection loads", async () => {
 test("retries failed Agent and app subsection loads", async () => {
   let failed = false;
   let settingsCalls = 0;
-  const settings = { reminder_minutes: 120, auto_apply_unapproved: false, backend_order: ["claude", "codex"], call_cap: 12, retry_cap: 3, lessons_enabled: true, projection_minutes_from_starts: true, projection_team_strength: false, projection_strength_blend_weight: 0.5, theme: "system", dry_run: true, confirm_live_writes: false, transfers_write_verified: false, fpl_signed_in: false, last_successful_fetch: null };
+  const settings = { reminder_minutes: 120, backend_order: ["claude", "codex"], call_cap: 12, retry_cap: 3, lessons_enabled: true, projection_minutes_from_starts: true, projection_team_strength: false, projection_strength_blend_weight: 0.5, theme: "system", dry_run: true, confirm_live_writes: false, transfers_write_verified: false, fpl_signed_in: false, last_successful_fetch: null };
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
     if (url.endsWith("/api/preferences")) return Response.json({ preferences: initial, presets });
     if (url.endsWith("/api/preferences/options")) return Response.json(options);
@@ -107,7 +107,7 @@ test("retries failed Agent and app subsection loads", async () => {
 });
 
 test("projection inputs have independent persisted switches and a configurable blend", async () => {
-  let settings = { reminder_minutes: 120, auto_apply_unapproved: false, backend_order: ["claude", "codex"], call_cap: 12, retry_cap: 3, lessons_enabled: true, projection_minutes_from_starts: true, projection_team_strength: false, projection_strength_blend_weight: 0.5, theme: "system" as const, dry_run: true, confirm_live_writes: false, transfers_write_verified: false, fpl_signed_in: false, last_successful_fetch: null };
+  let settings = { reminder_minutes: 120, backend_order: ["claude", "codex"], call_cap: 12, retry_cap: 3, lessons_enabled: true, projection_minutes_from_starts: true, projection_team_strength: false, projection_strength_blend_weight: 0.5, theme: "system" as const, dry_run: true, confirm_live_writes: false, transfers_write_verified: false, fpl_signed_in: false, last_successful_fetch: null };
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     const method = init?.method ?? "GET";
     if (url.endsWith("/api/preferences")) return Response.json({ preferences: initial, presets });

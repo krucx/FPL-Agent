@@ -1,13 +1,12 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { ChecklistView } from "../review/ChecklistView";
 import { clearReviewMemoryCache, ReviewPage } from "../review/ReviewPage";
-import type { Checklist } from "../review/types";
 import { SwipePage } from "../swipe/SwipePage";
 import { RetrospectivePage } from "../retro/RetrospectivePage";
 import { RunHistory } from "../history/RunHistory";
 import type { Run } from "../preferences/types";
+import { ApplyStage } from "./ApplyStage";
 import { DataStage } from "./DataStage";
 import { SavedPlan } from "./SavedPlan";
 import { StageMap } from "./StageMap";
@@ -15,9 +14,7 @@ import { StrategyStage } from "./StrategyStage";
 import { currentStage, currentWeekStages, pastWeekStages, runFor, type StageId } from "./stages";
 import { clearWorkflowCache, useWorkflow, type RunRecord } from "./useWorkflow";
 
-// The checklist comes back once, with Approval. Kept while the app is open.
-let savedChecklist: { runId: string | undefined; checklist: Checklist } | null = null;
-export function clearWorkflowMemory() { savedChecklist = null; clearWorkflowCache(); }
+export function clearWorkflowMemory() { clearWorkflowCache(); }
 
 // One Gameweek: a persistent stage map and one stage's content at a time.
 export function WorkflowPage() {
@@ -82,7 +79,7 @@ function CurrentStage({ stage, gameweek, run, positions, finished, go, refresh }
   positions: Parameters<typeof DataStage>[0]["positions"]; finished: number;
   go: (stage: StageId) => void; refresh: () => void;
 }) {
-  if (stage === "data") return <DataStage gameweek={gameweek} run={run} positions={positions} onStarted={() => { clearReviewMemoryCache(); savedChecklist = null; refresh(); }} onChanged={() => { clearReviewMemoryCache(); refresh(); }} />;
+  if (stage === "data") return <DataStage gameweek={gameweek} run={run} positions={positions} onStarted={() => { clearReviewMemoryCache(); refresh(); }} onChanged={() => { clearReviewMemoryCache(); refresh(); }} />;
   if (stage === "strategy") return <StrategyStage run={run} onChanged={() => { clearReviewMemoryCache(); refresh(); }} />;
   if (stage === "swipes") {
     if (!run) return <Locked message="Start a Run in Data first. It prepares the Shortlist." action="Go to Data" onAction={() => go("data")} />;
@@ -92,20 +89,17 @@ function CurrentStage({ stage, gameweek, run, positions, finished, go, refresh }
     return <SwipePage onRunChange={refresh} onOpenPlan={() => go("plan")} />;
   }
   // Data and the Plan cannot be bypassed: the Plan opens once this Run has generated it.
-  if (stage === "plan" && !(run?.status === "done" && (!run.stages || run.stages.plan === "done"))) return <PlanNotReady run={run} go={go} />;
+  // An approved Plan stays open while its Apply waits for an FPL read-back (the Run is paused).
+  if (stage === "plan" && !run?.approved && !(run?.status === "done" && (!run.stages || run.stages.plan === "done"))) return <PlanNotReady run={run} go={go} />;
   if (stage === "plan" || stage === "approval") {
-    return <ReviewPage key={finished} view={stage} onView={(view) => go(view)} onEdited={() => { savedChecklist = null; }} onApproved={(checklist) => {
-      savedChecklist = { runId: run?.run_id, checklist };
+    return <ReviewPage key={finished} view={stage} onView={(view) => go(view)} onEdited={refresh} onApproved={() => {
       go("apply");
       refresh();
     }} />;
   }
   if (stage === "apply") {
-    // A newer Run replaces the Plan that was approved, and its checklist with it.
-    if (savedChecklist && savedChecklist.runId === run?.run_id) return <ChecklistView checklist={savedChecklist.checklist} />;
     if (!run?.approved) return <Locked message="Approve the Plan before Apply." action="Go to Plan" onAction={() => go("plan")} />;
-    return <div className="panel"><h2>Apply</h2><p>This Gameweek&apos;s Plan is approved. The checklist is shown right after Approval. Check your team on FPL.</p>
-      <a className="button-secondary" href="https://fantasy.premierleague.com/transfers" target="_blank" rel="noreferrer">Open the FPL transfers page</a></div>;
+    return <ApplyStage key={run.run_id} onChanged={refresh} onApprove={() => go("approval")} />;
   }
   return <>
     <p className="panel">This Gameweek&apos;s Retrospective follows once FPL has final results.</p>

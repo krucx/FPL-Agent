@@ -26,6 +26,17 @@ const pastRun = run({
   },
 });
 
+const applyState = (patch: Record<string, unknown> = {}) => ({
+  plan_id: "plan1", gameweek: 14, phase: "approved", approved_at: "2026-12-04T12:05:00Z", chip: null,
+  changes: {
+    transfers: [{ out: { id: 1, name: "Saka", price: 100 }, in: { id: 2, name: "Palmer", price: 105 } }],
+    xi: [{ id: 2, name: "Palmer" }], bench: [{ id: 4, name: "Dubravka" }],
+    captain: { id: 2, name: "Palmer" }, vice_captain: { id: 3, name: "Isak" }, hit_cost: 0, bank_after: 5,
+  },
+  checklist: { fpl_url: "https://fantasy.premierleague.com/transfers", steps: [{ n: 1, text: "Make the transfer" }], done: [] },
+  outcome: null, dry_run: true, transfers_write_verified: false, valid: true, reasons: [], ...patch,
+});
+
 beforeEach(() => {
   clearReviewMemoryCache();
   clearWorkflowMemory();
@@ -40,7 +51,8 @@ beforeEach(() => {
     "GET /api/review": () => ({ json: review }),
     "POST /api/review/revalidate": () => ({ json: { stale: false, reasons: [] } }),
     "POST /api/plans/plan1/check": () => ({ json: { valid: true, reasons: [] } }),
-    "POST /api/plans/plan1/approve": () => ({ json: { approved: true, checklist: { fpl_url: "https://fantasy.premierleague.com/transfers", steps: [{ n: 1, text: "Make the transfer" }] } } }),
+    "POST /api/plans/plan1/approve": () => ({ json: applyState() }),
+    "GET /api/apply": () => ({ json: applyState() }),
     "GET /api/retrospectives": () => ({ json: { retrospectives: [], lessons: [], auto_error: null } }),
   };
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
@@ -116,19 +128,29 @@ test("a Run for an earlier Gameweek does not complete this Gameweek's stages", a
   expect(within(map).getByRole("link", { name: /^Data/ }).getAttribute("aria-current")).toBe("step");
 });
 
-test("Approval moves on to Apply with the checklist, which stays when stages are revisited", async () => {
+test("Approval moves on to Apply, which keeps the checklist when stages are revisited", async () => {
   const user = userEvent.setup();
   open("/?stage=plan");
   await user.click(await screen.findByRole("button", { name: "Approve" }));
-  routes["GET /api/runs/latest"] = () => ({ json: run({ approved: true }) });
+  routes["GET /api/runs/latest"] = () => ({ json: run({ approved: true, apply_outcome: { plan_id: "plan1", phase: "approved" } }) });
   await user.click(await screen.findByRole("button", { name: "Confirm approval" }));
   expect(await screen.findByRole("checkbox", { name: /Make the transfer/ })).toBeTruthy();
+  expect(calls.filter((call) => call.startsWith("POST /api/apply"))).toEqual([]);
   const map = await stageMap();
   await waitFor(() => expect(within(map).getByRole("link", { name: /^Apply/ }).getAttribute("aria-current")).toBe("step"));
+  expect(within(map).getByRole("link", { name: /^Approval/ }).textContent).toContain("Done");
   await user.click(within(map).getByRole("link", { name: /^Data/ }));
   await user.click(within(map).getByRole("link", { name: /^Apply/ }));
   expect(await screen.findByRole("checkbox", { name: /Make the transfer/ })).toBeTruthy();
 });
+
+test("a verified Apply completes the Apply stage and moves on to the Retrospective", async () => {
+  routes["GET /api/runs/latest"] = () => ({ json: run({ approved: true, apply_outcome: { plan_id: "plan1", phase: "verified", status: "matched" } }) });
+  open();
+  const map = await stageMap();
+  await waitFor(() => expect(within(map).getByRole("link", { name: /^Retrospective/ }).getAttribute("aria-current")).toBe("step"));
+  expect(within(map).getByRole("link", { name: /^Apply/ }).textContent).toContain("Done");
+})
 
 test("the Gameweek selector opens a past week's saved Plan read-only", async () => {
   const user = userEvent.setup();
@@ -167,12 +189,12 @@ test("legacy links open the matching Workflow stage", async () => {
 const approve = async (user: ReturnType<typeof userEvent.setup>) => {
   open("/?stage=plan");
   await user.click(await screen.findByRole("button", { name: "Approve" }));
-  routes["GET /api/runs/latest"] = () => ({ json: run({ approved: true }) });
+  routes["GET /api/runs/latest"] = () => ({ json: run({ approved: true, apply_outcome: { plan_id: "plan1", phase: "approved" } }) });
   await user.click(await screen.findByRole("button", { name: "Confirm approval" }));
   await screen.findByRole("checkbox", { name: /Make the transfer/ });
 };
 
-test("a newer Run drops the earlier Approval's checklist", async () => {
+test("a newer Run needs its own Approval before Apply", async () => {
   const user = userEvent.setup();
   await approve(user);
   routes["GET /api/runs/latest"] = () => ({ json: run({ run_id: "newer" }) });
@@ -181,17 +203,22 @@ test("a newer Run drops the earlier Approval's checklist", async () => {
   expect(await screen.findByText(/Approve the Plan before Apply/)).toBeTruthy();
 });
 
-test("editing the Plan after Approval drops the earlier checklist", async () => {
-  routes["POST /api/plans/plan1/edit"] = () => ({ json: { ...review.plan, id: "edited" } });
+test("editing the Plan after Approval withdraws it and Apply needs a fresh Approval", async () => {
+  routes["POST /api/plans/plan1/edit"] = () => {
+    routes["GET /api/runs/latest"] = () => ({ json: run() });
+    return { json: { ...review.plan, id: "edited" } };
+  };
   const user = userEvent.setup();
   await approve(user);
   await user.click(within(await stageMap()).getByRole("link", { name: /^Plan/ }));
+  expect(await screen.findByText(/This Plan is approved\. Editing it withdraws the Approval/)).toBeTruthy();
   const proposed = await screen.findByRole("region", { name: "Proposed team" });
   await user.click(screen.getByRole("button", { name: "Pick up captain badge" }));
   await user.click(within(proposed).getByTestId("player-2"));
   await waitFor(() => expect(calls).toContain("POST /api/plans/plan1/edit"));
+  expect(await screen.findByText(/its Approval was withdrawn/)).toBeTruthy();
   await user.click(within(await stageMap()).getByRole("link", { name: /^Apply/ }));
-  expect(await screen.findByText(/checklist is shown right after Approval/)).toBeTruthy();
+  expect(await screen.findByText(/Approve the Plan before Apply/)).toBeTruthy();
 });
 
 test("the stage map says which stage is showing", async () => {

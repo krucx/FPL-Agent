@@ -17,7 +17,8 @@ flowchart LR
   B --> C[Shortlist swipe pause and resume]
   C --> D[GET /api/review and Plan edits]
   D --> E[Separate chip confirmation]
-  E --> F[Approval and isolated Apply]
+  E --> F[Approval records the Plan revision]
+  F --> O[Separate Apply confirmation and read-back]
   G[Scheduler from Snapshot deadline] --> B
   H[Finished Gameweek] --> I[Retrospective]
   I --> J[Lessons in agent.db]

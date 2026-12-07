@@ -16,9 +16,15 @@ export function runFor(run: Run | null, gameweek: number | null): Run | null {
   return run && (run.gameweek == null || gameweek == null || run.gameweek === gameweek) ? run : null;
 }
 
+// Apply is complete only when FPL was read back and matches the approved Plan.
+export function applied(run: Run | null): boolean {
+  return Boolean(run?.approved && run.apply_outcome?.phase === "verified");
+}
+
 export function currentStage(run: Run | null): StageId {
   if (!run) return "data";
-  if (run.status === "done") return run.approved ? "apply" : "plan";
+  if (run.approved) return applied(run) ? "retrospective" : "apply";
+  if (run.status === "done") return "plan";
   if (run.stage) return run.stage;
   // A Run saved before stages were recorded.
   if (run.status === "failed") return "data";

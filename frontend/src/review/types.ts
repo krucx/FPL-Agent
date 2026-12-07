@@ -84,5 +84,40 @@ export interface Review {
 export interface Checklist {
   fpl_url: string;
   steps: { n: number; text: string }[];
-  apply?: { success: boolean; message: string };
+}
+
+// Approval and Apply for the current Run's Plan (backend: fpl_agent.review.apply).
+// approved: confirmed, nothing sent; before_write: a write may have reached FPL and only a
+// read-back resolves it; incomplete: FPL still differs; verified: FPL matches the Plan.
+export type ApplyPhase = "approved" | "before_write" | "incomplete" | "verified";
+export interface ApplyPlayer { id: number; name: string }
+export interface ApplyOutcome {
+  status: "writing" | "matched" | "mismatch" | "unavailable";
+  message: string;
+  differences: string[];
+  checked_at?: string;
+  check_id?: string;
+}
+export interface ApplyState {
+  plan_id: string;
+  gameweek: number;
+  phase: ApplyPhase;
+  approved_at: string;
+  chip: { name: string; label: string } | null;
+  changes: {
+    transfers: { out: ApplyPlayer & { price: number }; in: ApplyPlayer & { price: number } }[];
+    xi: ApplyPlayer[];
+    bench: ApplyPlayer[];
+    captain: ApplyPlayer;
+    vice_captain: ApplyPlayer;
+    hit_cost: number;
+    bank_after: number;
+  };
+  checklist: Checklist & { done: number[] };
+  outcome: ApplyOutcome | null;
+  dry_run: boolean;
+  transfers_write_verified: boolean;
+  // Whether the approved revision still stands; otherwise it needs a fresh Approval.
+  valid: boolean;
+  reasons: string[];
 }

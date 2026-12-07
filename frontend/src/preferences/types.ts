@@ -21,7 +21,6 @@ export interface Preferences {
   formation: FormationBound[];
   hit_policy: { margin: number | null; max_hits: number | null };
   horizon: number;
-  auto_apply_unapproved: boolean;
 }
 
 export interface Preset {
@@ -64,6 +63,8 @@ export interface SolverRules {
 export interface Run {
   run_id: string;
   approved?: boolean;
+  // The Approval and Apply state of this Run's Plan; null before Approval.
+  apply_outcome?: { plan_id: string; phase: "approved" | "before_write" | "incomplete" | "verified"; status?: string } | null;
   status: "running" | "paused" | "done" | "failed";
   started_at: string;
   gameweek: number | null;

@@ -364,7 +364,6 @@ class RetrospectiveService:
         return job_id
 
     def _open_job(self, gameweek: int) -> tuple[str, bool]:
-        job_id = uuid.uuid4().hex[:12]
         with self._jobs_lock:
             prior = next(
                 (job for job in reversed(self._jobs.values()) if job["gameweek"] == gameweek),
@@ -372,10 +371,19 @@ class RetrospectiveService:
             )
             if prior and prior["status"] == "running":
                 return prior["job_id"], False
+            attempt = 1
+            if prior is not None and prior["status"] == "failed":
+                # Scheduled retries may repeat for a while. Reuse the Run ID and put the
+                # refreshed entry at the end so the shared view selects it as the latest.
+                job_id = prior["job_id"]
+                attempt = prior["attempt"] + 1
+                del self._jobs[job_id]
+            else:
+                job_id = uuid.uuid4().hex[:12]
             self._jobs[job_id] = {
                 "job_id": job_id,
                 "gameweek": gameweek,
-                "attempt": prior["attempt"] + 1 if prior and prior["status"] == "failed" else 1,
+                "attempt": attempt,
                 "status": "running",
                 "progress": progress_for(RETROSPECTIVE_STAGES, "fetch results", 0),
             }

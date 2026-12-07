@@ -10,7 +10,7 @@ The scheduler starts the main Run at the configured lead time (24 hours by defau
 
 ## 3. Memory and reasoning
 
-**Deterministic code** compares the old and current signatures, starts the re-check using the original rules, records milestone state in `data/schedule.json`, and produces schedule events. Urgent events appear in the backend logs. In-app notifications are tracked in [#151](https://github.com/krucx/FPL-Agent/issues/151). The scheduler may continue an overdue Swipe Run. It makes no LLM decisions itself. A re-check starts the normal Gameweek workflow and its prompts. Every FPL write requires Approval and a separate [Apply](apply.md) confirmation.
+**Deterministic code** compares the old and current signatures, starts the re-check using the original rules, records milestone state in `data/schedule.json`, and produces schedule events. Urgent events appear in the backend logs. [In-app notifications](gameweek-workflow.md#3-progress-and-recovery) cover Run outcomes and Retrospectives, not these schedule events. The scheduler may continue an overdue Swipe Run. It makes no LLM decisions itself. A re-check starts the normal Gameweek workflow and its prompts. Every FPL write requires Approval and a separate [Apply](apply.md) confirmation.
 
 ```mermaid
 flowchart LR

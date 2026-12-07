@@ -31,7 +31,7 @@ from fpl_agent.llm.router import Router
 from fpl_agent.odds_api import OddsApiSource
 from fpl_agent.plan import PlanRules, Team
 from fpl_agent.plan.cli import load_team
-from fpl_agent.retro import RETRO_NODE
+from fpl_agent.retro import RETRO_NODE, RetrospectiveService
 from fpl_agent.shadow import OddsSource
 from fpl_agent.shortlist import REASON_NODE, Reaction
 from fpl_agent.snapshot import Snapshot, SnapshotStore
@@ -131,6 +131,7 @@ class WorkflowService:
         swipe_cutoff_hours: float = 4.0,
         review_swipes: bool = True,
         review_strategy: bool = True,
+        retrospectives: RetrospectiveService | None = None,
         retry_delay_s: float = 10.0,
     ) -> None:
         self.data_dir = Path(data_dir)
@@ -155,6 +156,7 @@ class WorkflowService:
             tracer=self._tracer,
             review_swipes=review_swipes,
             review_strategy=review_strategy,
+            retrospectives=retrospectives,
             retry_delay_s=retry_delay_s,
             swipe_cutoff_hours=swipe_cutoff_hours,
             now=now,
@@ -348,6 +350,16 @@ class WorkflowService:
             waiting = self.workflow.choose_strategy(run_id, override, bypass=bypass)
             work = self.workflow.resume if waiting else self.workflow.run_started
             self._dispatch(lease, lambda: work(run_id))
+        except BaseException:
+            lease.close()
+            raise
+        return self.store.get_run(run_id).to_dict()  # type: ignore[union-attr]
+
+    def resolve_prior_retrospective(self, run_id: str, *, bypass: bool) -> dict[str, Any]:
+        lease = self.store.acquire_execution()
+        try:
+            self.workflow.resolve_prior_retrospective(run_id, bypass=bypass)
+            self._dispatch(lease, lambda: self.workflow.resume(run_id))
         except BaseException:
             lease.close()
             raise

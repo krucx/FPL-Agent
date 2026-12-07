@@ -1,6 +1,6 @@
 # Retrospective and Lessons
 
-A [Retrospective](../GLOSSARY.md#retrospective) is the review of one finished Gameweek. The next-Gameweek gate, in-app notifications and the no-transfer comparison of the [approved Gameweek Workflow](gameweek-workflow.md#5-retrospective-and-learning) are not built yet.
+A [Retrospective](../GLOSSARY.md#retrospective) is the review of one finished Gameweek. Planning the next Gameweek waits for a pending one ([Recommendation](recommendation.md#2-strategy)). A generated report appears in the [in-app notifications](gameweek-workflow.md#3-progress-and-recovery).
 
 ## 1. Information sources
 
@@ -16,11 +16,13 @@ It reads FPL's `/bootstrap-static/`, `/entry/{entry}/event/{gw}/picks/`, `/entry
 
 **Choices** are shown side by side: what the agent recommended, what the owner approved and what the FPL team did (automatic substitutions undone). The report says whether the Plan was applied, approved but never verified, never approved, or absent. The projected points are the recommended team's for that Gameweek alone, not the Horizon.
 
+**Net points against the [No-transfer baseline](../GLOSSARY.md#no-transfer-baseline).** Each Run saves its pre-Run squad and transfer state (free transfers, transfers already made, hit per extra transfer, all from FPL). The Plan compared is the approved one, else the recommendation. The baseline keeps the pre-Run squad with the Plan's captain, vice-captain, starting XI and bench order; a player the Plan bought is replaced in that role by the player sold for them, and the report states each such fallback. Bench Boost and Triple Captain carry over; a Wildcard or Free Hit baseline has no Chip. Both are scored on final results with FPL's rules: transfer hits, automatic substitutions in bench order within FPL's formation limits, captaincy passing to the vice-captain, and Chip rules. The report shows both net totals and the signed [Net points delta](../GLOSSARY.md#net-points-delta). The Plan's points are the actual FPL result only when Apply was verified and FPL still matches the Plan; otherwise they are labelled a replay. Bench Boost bench points, Triple Captain's extra captain points, Wildcard hit savings and Free Hit points against the hold team are shown beside the delta, already part of it. When the saved inputs cannot give a legal baseline (an older Run without its pre-Run squad, missing final data, a Plan that does not start from the saved squad), the comparison shows as unavailable with the reason.
+
 **Lessons** are bounded, expiring adjustments derived from the comparisons. They need no approval: a new Lesson follows the Lessons value in Settings, and one that was switched off stays off. A Lesson informs later Projections; it does not directly prescribe a transfer.
 
 ## 3. Memory and reasoning
 
-**Deterministic code** decides eligibility and computes points, projection differences, choices, captain outcome, bench points, Chip outcome and attribution signals. **LLM** adds the narrative only, using prompt: `retrospective@v1`, grounding checked. Reports with their review status are in `retrospectives.json`; Lessons and the setting are in `agent.db`.
+**Deterministic code** decides eligibility and computes points, projection differences, choices, captain outcome, bench points, Chip outcome, the no-transfer baseline and attribution signals. **LLM** adds the narrative only, using prompt: `retrospective@v1`, grounding checked. Reports with their review status are in `retrospectives.json`; Lessons and the setting are in `agent.db`.
 
 ```mermaid
 flowchart LR

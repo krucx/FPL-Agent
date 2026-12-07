@@ -4,10 +4,11 @@ import { ApiError, api } from "../api";
 import { CollapsibleSection } from "../ui/CollapsibleSection";
 import { ProgressIndicator, type ProgressInfo } from "../ui/ProgressIndicator";
 import { LoadError } from "../ui/LoadError";
+import { BaselineComparison, type BaselineDoc } from "./BaselineComparison";
 import { Decisions, type DecisionDoc } from "./Decisions";
 import "./retro.css";
 
-type Review = { gameweek: number; actual_points: number; projected_points: number | null; projection_delta: number | null; bench_points: number; captain: { chosen: number | null; best: number | null; points_lost: number | null; chosen_name?: string | null; best_name?: string | null }; hit: { cost: number; gain: number | null }; chip: { name: string; points: number | null; team_points: number; vs_projection: number | null } | null; decisions?: DecisionDoc; reviewed_at?: string | null; lessons?: Lesson[]; swipe_summary?: Record<string, number>; players?: { player_id: number; name: string; position: number | null; projected_points: number; actual_points: number; delta: number }[]; narrative: { went_well: string[]; went_wrong: string[]; improve: string[]; source: string } };
+type Review = { gameweek: number; actual_points: number; projected_points: number | null; projection_delta: number | null; bench_points: number; captain: { chosen: number | null; best: number | null; points_lost: number | null; chosen_name?: string | null; best_name?: string | null }; hit: { cost: number; gain: number | null }; chip: { name: string; points: number | null; team_points: number; vs_projection: number | null } | null; decisions?: DecisionDoc; baseline_comparison?: BaselineDoc; reviewed_at?: string | null; lessons?: Lesson[]; swipe_summary?: Record<string, number>; players?: { player_id: number; name: string; position: number | null; projected_points: number; actual_points: number; delta: number }[]; narrative: { went_well: string[]; went_wrong: string[]; improve: string[]; source: string } };
 type Lesson = { id: string; scope: string; target: number; factor: number; evidence_gws: number; expires_gw: number; enabled: boolean; note: string };
 type State = "done" | "review" | "generating" | "ready" | "not_final" | "not_eligible";
 type Status = { state: State; job_id: string | null };
@@ -139,6 +140,7 @@ export function RetrospectivePage({ gameweek, onChanged }: { gameweek: number | 
           <div><dt>Chip outcome</dt><dd>{x.chip ? `${x.decisions?.actual.chip ?? x.chip.name} · ${x.chip.team_points} team points${x.chip.points === null ? "" : ` · ${x.chip.points} chip points`}${x.chip.vs_projection === null ? "" : ` · ${x.chip.vs_projection > 0 ? "+" : ""}${x.chip.vs_projection} vs projection`}` : "No chip"}</dd></div>
         </dl>
         {x.decisions && x.decisions.plan_status !== "applied" && <p className="metric-detail">Projected is for the agent&apos;s Plan; Actual is your FPL result.</p>}
+        {x.baseline_comparison && <BaselineComparison comparison={x.baseline_comparison} />}
         <section className="owner-decisions"><h3>Choices</h3>
           {x.decisions ? <Decisions decisions={x.decisions} /> : <p>Decision comparison is not available for this Gameweek.</p>}
           {x.swipe_summary && <p>Shortlist reactions: {Object.entries(x.swipe_summary).map(([decision, count]) => `${decision} ${count}`).join(", ") || "none"}.</p>}

@@ -1,6 +1,6 @@
 # Gameweek Workflow
 
-This walkthrough describes the approved Gameweek Workflow design. Data, Strategy, Swipes and Plan are implemented (see [Recommendation](recommendation.md)), as are Approval, [Apply](apply.md) and the [Retrospective](retrospective-lessons.md); the pending-Retrospective step before Strategy, notifications and the no-transfer comparison follow. The [consolidation requirements](../requirement-spec/gameweek-workflow-v0.1.md) link to the delivery issues. The [walkthrough index](README.md) links to the existing flow.
+This walkthrough describes the approved Gameweek Workflow design. Data, Strategy, Swipes and Plan are implemented (see [Recommendation](recommendation.md)), as are Approval, [Apply](apply.md), the [Retrospective](retrospective-lessons.md) with its pending-Retrospective step before Strategy, the no-transfer comparison, and the in-app notifications. The [consolidation requirements](../requirement-spec/gameweek-workflow-v0.1.md) link to the delivery issues. The [walkthrough index](README.md) links to the existing flow.
 
 ## 1. Information sources
 
@@ -36,6 +36,8 @@ flowchart TD
 The progress view names the current stage and completed tasks. It interpolates between meaningful checkpoint updates when an estimate is available, shows no ETA, stays below 100% until success, and switches to indeterminate activity when duration cannot be estimated. If retrying repeats work, progress may decrease and the retry is labelled.
 
 One active workflow has one durable global checkpoint. Compose starting resumes it; Compose stopping suspends work and schedule checks without discarding the checkpoint. Compose is the only app runtime; there is no LaunchAgent or host notification helper, and notifications are in-app only. Starting a new Run replaces the previous checkpoint, while Run history remains. If an Apply was interrupted, the app reads the FPL team before offering a retry; a mismatch requires review of the exact differences and fresh confirmation.
+
+**Notifications.** The header's **Notifications** area lists the 20 newest: a Run that succeeded, a Run that failed and a Retrospective that is ready (`GET /api/workflow/notifications`). Each names its Gameweek (a Run that failed before reading FPL has none) and opens the Plan, Data or Retrospective stage. Following one only navigates: the current Run and its progress are untouched, and a Run that is no longer the latest opens read-only. A Run has at most one success and one failure notification, saved with the outcome, so a retry, resume or restart does not repeat it. A Retrospective notification is read from the saved report, so there is one per Gameweek however it was generated. The count shows what this browser has not opened yet. Schedule reminders are not listed; they stay in the backend logs.
 
 ## 4. Plan, Approval, and Apply
 

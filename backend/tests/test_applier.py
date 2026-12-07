@@ -425,6 +425,21 @@ def test_signed_in_my_team_supplies_bank_selling_prices_and_captain():
     assert (current.bank, current.free_transfers, captain, vice) == (8, 2, 17, 18)
 
 
+def test_signed_in_my_team_supplies_the_transfer_state_for_the_no_transfer_baseline():
+    team = SignedInTeam(
+        789,
+        {"picks": [], "transfers": {"bank": 8, "limit": 1, "made": 2, "cost": 4}},
+    )
+
+    current = team.as_review_team()[0]
+
+    assert (current.free_transfers, current.transfers_made, current.hit_points_per_transfer) == (
+        1,
+        2,
+        4,
+    )
+
+
 def test_plan_apply_saves_picks_then_reads_back_and_confirms_match():
     team_doc = {
         "picks": [

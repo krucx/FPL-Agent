@@ -29,10 +29,23 @@ function destination(notification: Notification) {
   return `/?${params}`;
 }
 
+// Which notifications this browser has already shown; a convenience, so failures are ignored.
+const SEEN_KEY = "fpl-seen-notifications";
+
+function readSeen(): string[] {
+  try {
+    const saved: unknown = JSON.parse(window.localStorage.getItem(SEEN_KEY) ?? "[]");
+    return Array.isArray(saved) ? saved as string[] : [];
+  } catch {
+    return [];
+  }
+}
+
 export function WorkflowNotifications({ onFollow }: { onFollow: () => void }) {
   const [open, setOpen] = useState(false);
   const [notifications, setNotifications] = useState<Notification[] | null>(null);
   const [offline, setOffline] = useState(false);
+  const [seen, setSeen] = useState(readSeen);
 
   useEffect(() => {
     let stopped = false;
@@ -53,7 +66,15 @@ export function WorkflowNotifications({ onFollow }: { onFollow: () => void }) {
     return () => { stopped = true; window.clearTimeout(timer); };
   }, []);
 
+  useEffect(() => {
+    if (!open || !notifications) return;
+    const ids = notifications.map((notification) => notification.id);
+    setSeen(ids);
+    try { window.localStorage.setItem(SEEN_KEY, JSON.stringify(ids)); } catch { /* the count returns next visit */ }
+  }, [open, notifications]);
+
   const newest = notifications?.[0];
+  const unseen = open ? 0 : notifications?.filter((notification) => !seen.includes(notification.id)).length ?? 0;
   return <>
     <button
       type="button"
@@ -62,8 +83,8 @@ export function WorkflowNotifications({ onFollow }: { onFollow: () => void }) {
       aria-controls="workflow-notifications"
       onClick={() => setOpen(!open)}
     >
-      Notifications
-      {newest && <span className="notification-count">{notifications.length}</span>}
+      Notifications{" "}
+      {unseen > 0 && <span className="notification-count">{unseen}<span className="sr-only"> new</span></span>}
     </button>
     <div role="status" className="sr-only">
       {newest && <span key={newest.id}>{weekLabel(newest.gameweek)}. {COPY[newest.kind].title}.</span>}

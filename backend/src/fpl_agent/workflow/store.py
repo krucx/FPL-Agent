@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import IO, Any, Literal
+from typing import IO, Any, Literal, TypedDict
 
 from fpl_agent.telemetry import trace_url
 from fpl_agent.workflow.interpret import LastGood
@@ -22,6 +22,15 @@ from fpl_agent.workflow.lessons import Lesson
 from fpl_agent.workflow.preferences import Preferences
 
 RunStatus = Literal["running", "paused", "done", "failed"]
+NotificationKind = Literal["run_succeeded", "run_failed", "retrospective_ready"]
+
+
+class WorkflowNotification(TypedDict):
+    id: str
+    kind: NotificationKind
+    gameweek: int | None
+    run_id: str | None
+    occurred_at: str
 
 
 class RunInProgress(Exception):
@@ -75,6 +84,10 @@ _SCHEMA = """
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS runs (
   run_id TEXT PRIMARY KEY, started_at TEXT NOT NULL, status TEXT NOT NULL, doc TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS run_notifications (
+  run_id TEXT NOT NULL, kind TEXT NOT NULL, gameweek INTEGER, occurred_at TEXT NOT NULL,
+  PRIMARY KEY(run_id, kind)
 );
 CREATE TABLE IF NOT EXISTS lessons (id TEXT PRIMARY KEY, doc TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS swipes (
@@ -194,6 +207,33 @@ class AgentStore:
             "started_at = excluded.started_at, status = excluded.status, doc = excluded.doc",
             (run.run_id, run.started_at, run.status, json.dumps(run.to_dict())),
         )
+        # The outcome and its notification commit together. A retry can change the
+        # summary, but saving or resuming the same outcome keeps the original notice.
+        if run.finished_at is not None and run.status in ("done", "failed"):
+            kind = "run_succeeded" if run.status == "done" else "run_failed"
+            db.execute(
+                "INSERT INTO run_notifications VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(run_id, kind) DO NOTHING",
+                (run.run_id, kind, run.gameweek, run.finished_at),
+            )
+
+    def run_notifications(self, *, limit: int) -> list[WorkflowNotification]:
+        with self._db() as db:
+            rows = db.execute(
+                "SELECT run_id, kind, gameweek, occurred_at FROM run_notifications "
+                "ORDER BY occurred_at DESC, rowid DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [
+            {
+                "id": f"{kind}:{run_id}",
+                "kind": kind,
+                "gameweek": gameweek,
+                "run_id": run_id,
+                "occurred_at": occurred_at,
+            }
+            for run_id, kind, gameweek, occurred_at in rows
+        ]
 
     def get_run(self, run_id: str) -> Run | None:
         with self._db() as db:

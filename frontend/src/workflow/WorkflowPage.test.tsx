@@ -76,6 +76,23 @@ test("Workflow and Settings are the only main areas", async () => {
   expect(within(nav).getAllByRole("link").map((link) => link.textContent)).toEqual(["Workflow", "Settings"]);
 });
 
+test("an older Run's completion opens its saved Plan even in the current Gameweek", async () => {
+  const user = userEvent.setup();
+  const saved = { ...pastRun, gameweek: 14, plan: { ...pastRun.plan, gameweek: 14 } };
+  routes["GET /api/runs?limit=500"] = () => ({ json: [run(), saved] });
+  routes["GET /api/workflow/notifications"] = () => ({ json: [{
+    id: "run_succeeded:r12", kind: "run_succeeded", gameweek: 14, run_id: "r12",
+    occurred_at: "2026-12-04T12:00:00Z",
+  }] });
+
+  open("/?stage=data");
+  await user.click(screen.getByRole("button", { name: /^Notifications/ }));
+  await user.click(await screen.findByRole("link", { name: /Run complete/ }));
+  const stage = await screen.findByRole("region", { name: "Plan stage" });
+  expect(within(stage).getAllByText("Palmer").length).toBeGreaterThan(0);
+  expect(calls).not.toContain("GET /api/review");
+});
+
 test("opens the current stage and names every stage's state in text", async () => {
   open();
   const map = await stageMap();

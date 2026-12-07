@@ -170,12 +170,28 @@ test("the Gameweek selector opens a past week's saved Plan read-only", async () 
 });
 
 test("a past week's pending Retrospective can be run", async () => {
+  routes["GET /api/retrospectives/12"] = () => ({ json: { gameweek: 12, state: "ready", job_id: null } });
   routes["POST /api/retrospectives/12"] = () => ({ status: 202, json: { job_id: "j" } });
   routes["GET /api/retrospective-jobs/j"] = () => ({ json: { status: "running", progress: { stage: "compare", context: "Comparing.", percent: 50, state: "running" } } });
   const user = userEvent.setup();
   open("/?gw=12&stage=retrospective");
   await user.click(await screen.findByRole("button", { name: "Run Retrospective for Gameweek 12" }));
   await waitFor(() => expect(calls).toContain("POST /api/retrospectives/12"));
+});
+
+test("a generated Retrospective is marked for review until Done, on the selector and the stage map", async () => {
+  let reviewedAt: string | null = null;
+  routes["GET /api/retrospectives"] = () => ({ json: { retrospectives: [{ gameweek: 12, reviewed_at: reviewedAt, actual_points: 50, projected_points: null, projection_delta: null, bench_points: 0, captain: { chosen: null, best: null, points_lost: null }, hit: { cost: 0, gain: 0 }, chip: null, narrative: { went_well: [], went_wrong: [], improve: [], source: "deterministic" } }], lessons: [], lessons_enabled: true, auto_error: null } });
+  routes["GET /api/retrospectives/12"] = () => ({ json: { gameweek: 12, state: reviewedAt ? "done" : "review", job_id: null } });
+  routes["POST /api/retrospectives/12/done"] = () => { reviewedAt = "2026-12-07T10:00:00Z"; return { json: {} }; };
+  const user = userEvent.setup();
+  open("/?gw=12&stage=retrospective");
+  const map = await stageMap();
+  await waitFor(() => expect(stageNames(map)).toContain("RetrospectiveTo review"));
+  expect(screen.getByRole("option", { name: "GW 12 · to review" })).toBeTruthy();
+  await user.click(await screen.findByRole("button", { name: "Done" }));
+  await waitFor(() => expect(stageNames(map)).toContain("RetrospectiveDone"));
+  expect(screen.getByRole("option", { name: "GW 12" })).toBeTruthy();
 });
 
 test("legacy links open the matching Workflow stage", async () => {

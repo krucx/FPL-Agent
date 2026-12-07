@@ -13,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).parent / "workflow"))
 import uvicorn
 from wf_support import NO_OPINION, reply, router_factory
 
+from e2e_retro import finished_gameweeks
 from fpl_agent.api import create_app
 from fpl_agent.applier import FplAccountReader, MissingCredentials
 from fpl_agent.shadow import DisabledOddsSource
@@ -63,19 +64,17 @@ def main(data_dir: Path, dist: Path, port: int) -> None:
             raise AssertionError("E2E must not persist credentials")
 
     reader = FplAccountReader(EmptyTokenStore())
-    uvicorn.run(
-        create_app(
-            data_dir,
-            frontend_dist=dist,
-            account_reader=reader,
-            fetch_snapshot=lambda: snapshot(players),
-            router_factory=fake_router,
-            review_swipes=False,
-            now=now,
-        ),
-        host="127.0.0.1",
-        port=port,
+    app = create_app(
+        data_dir,
+        frontend_dist=dist,
+        account_reader=reader,
+        fetch_snapshot=lambda: snapshot(players),
+        router_factory=fake_router,
+        review_swipes=False,
+        now=now,
     )
+    app.state.retrospectives = finished_gameweeks(data_dir, players)
+    uvicorn.run(app, host="127.0.0.1", port=port)
 
 
 if __name__ == "__main__":

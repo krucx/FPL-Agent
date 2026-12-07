@@ -1,12 +1,17 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { ApiError, api } from "../api";
 import { CollapsibleSection } from "../ui/CollapsibleSection";
 import { ProgressIndicator, type ProgressInfo } from "../ui/ProgressIndicator";
 import { LoadError } from "../ui/LoadError";
+import { Decisions, type DecisionDoc } from "./Decisions";
 import "./retro.css";
 
-type Review = { gameweek: number; actual_points: number; projected_points: number | null; projection_delta: number | null; bench_points: number; captain: { chosen: number | null; best: number | null; points_lost: number | null }; hit: { cost: number; gain: number | null }; chip: { name: string; points: number | null; team_points: number; vs_projection: number | null } | null; decision_comparison?: { captain: { changed: boolean } | null; transfers: { changed: boolean } }; swipe_summary?: Record<string, number>; players?: { player_id: number; name: string; position: number | null; projected_points: number; actual_points: number; delta: number }[]; narrative: { went_well: string[]; went_wrong: string[]; improve: string[]; source: string } };
+type Review = { gameweek: number; actual_points: number; projected_points: number | null; projection_delta: number | null; bench_points: number; captain: { chosen: number | null; best: number | null; points_lost: number | null; chosen_name?: string | null; best_name?: string | null }; hit: { cost: number; gain: number | null }; chip: { name: string; points: number | null; team_points: number; vs_projection: number | null } | null; decisions?: DecisionDoc; reviewed_at?: string | null; lessons?: Lesson[]; swipe_summary?: Record<string, number>; players?: { player_id: number; name: string; position: number | null; projected_points: number; actual_points: number; delta: number }[]; narrative: { went_well: string[]; went_wrong: string[]; improve: string[]; source: string } };
 type Lesson = { id: string; scope: string; target: number; factor: number; evidence_gws: number; expires_gw: number; enabled: boolean; note: string };
+type State = "done" | "review" | "generating" | "ready" | "not_final" | "not_eligible";
+type Status = { state: State; job_id: string | null };
+const STATUS_POLL_MS = 2000;
 const positionNames: Record<number, string> = { 1: "GK", 2: "DEF", 3: "MID", 4: "FWD" };
 
 function lessonTargetName(lesson: Lesson) {
@@ -14,16 +19,45 @@ function lessonTargetName(lesson: Lesson) {
 }
 
 // The Workflow's Retrospective stage for one Gameweek, with the season trend and Lessons.
-export function RetrospectivePage({ gameweek, runnable = false }: { gameweek: number | null; runnable?: boolean }) {
+export function RetrospectivePage({ gameweek, onChanged }: { gameweek: number | null; onChanged?: () => void }) {
   const [reviews, setReviews] = useState<Review[]>([]);
   const [lessons, setLessons] = useState<Lesson[]>([]);
+  const [lessonsOn, setLessonsOn] = useState(true);
+  const [status, setStatus] = useState<Status | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
   const [jobId, setJobId] = useState<string | null>(null);
   const [jobProgress, setJobProgress] = useState<ProgressInfo | null>(null);
-  const load = () => { setLoading(true); void api<{ retrospectives: Review[]; lessons: Lesson[]; auto_error: string | null }>("/retrospectives").then((x) => { setReviews(x.retrospectives); setLessons(x.lessons); setError(x.auto_error ?? ""); }).catch((e: Error) => setError(e.message)).finally(() => setLoading(false)); };
-  useEffect(() => { void load(); }, []);
+
+  const refresh = useCallback(async () => {
+    // Saved reports stay readable when FPL cannot be asked about this Gameweek.
+    let unknown = "";
+    try {
+      const [saved, next] = await Promise.all([
+        api<{ retrospectives: Review[]; lessons: Lesson[]; lessons_enabled?: boolean; auto_error: string | null }>("/retrospectives"),
+        gameweek === null ? null : api<Status>(`/retrospectives/${gameweek}`).catch((e: Error) => { unknown = e.message; return null; }),
+      ]);
+      setReviews(saved.retrospectives);
+      setLessons(saved.lessons);
+      setLessonsOn(saved.lessons_enabled ?? true);
+      setStatus(next);
+      setError(unknown || (saved.auto_error ?? ""));
+      if (next?.job_id) setJobId(next.job_id);
+    } catch (e) { setError((e as Error).message); }
+    finally { setLoading(false); }
+  }, [gameweek]);
+  const load = () => { setLoading(true); void refresh(); };
+  useEffect(() => { load(); }, [refresh]);
+
+  // Generation that started without this screen (after final results, or a restart).
+  useEffect(() => {
+    if (status?.state !== "generating" || jobId) return;
+    const timer = window.setTimeout(() => void refresh().then(() => onChanged?.()), STATUS_POLL_MS);
+    return () => window.clearTimeout(timer);
+  }, [status, jobId, refresh]);
+
   useEffect(() => {
     if (!jobId) return;
     let timer: number;
@@ -33,7 +67,7 @@ export function RetrospectivePage({ gameweek, runnable = false }: { gameweek: nu
         const job = await api<{ status: string; progress: ProgressInfo; error?: string }>(`/retrospective-jobs/${jobId}`);
         if (cancelled) return;
         setJobProgress(job.progress);
-        if (job.status === "done") { setJobId(null); setLoading(true); await load(); }
+        if (job.status === "done") { await refresh(); setJobId(null); onChanged?.(); }
         else if (job.status === "failed") { setError(job.error ?? "Retrospective failed."); setJobId(null); }
         else timer = window.setTimeout(poll, 1000);
       } catch (e) { if (!cancelled) { setError((e as Error).message); setJobId(null); } }
@@ -41,6 +75,7 @@ export function RetrospectivePage({ gameweek, runnable = false }: { gameweek: nu
     void poll();
     return () => { cancelled = true; window.clearTimeout(timer); };
   }, [jobId]);
+
   async function runRetrospective() {
     setError("");
     setNotice("");
@@ -52,23 +87,47 @@ export function RetrospectivePage({ gameweek, runnable = false }: { gameweek: nu
       // The Gameweek in play has no results yet: that is a wait, not a failure.
       const detail = e instanceof ApiError ? (e.detail as { code?: string; message?: string } | null) : null;
       if (detail?.code === "not_finished" && detail.message) setNotice(detail.message);
-      else setError((e as Error).message);
+      else setError(detail?.message ?? (e as Error).message);
     }
+  }
+  async function done() {
+    setBusy(true);
+    setError("");
+    try {
+      await api(`/retrospectives/${gameweek}/done`, { method: "POST" });
+      await refresh();
+      onChanged?.();
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
   }
   async function toggle(lesson: Lesson) {
     try {
       const updated = await api<Lesson>(`/lessons/${lesson.id}`, { method: "PUT", body: { enabled: !lesson.enabled } });
-      setLessons((current) => current.map((x) => x.id === lesson.id ? updated : x));
+      const next = lessons.map((x) => x.id === lesson.id ? updated : x);
+      setLessons(next);
+      setLessonsOn(next.every((x) => x.enabled)); // the backend keeps the Settings value this way
     } catch (e) { setError((e as Error).message); }
   }
+  const report = reviews.find((x) => x.gameweek === gameweek);
+  // A report lists the Lessons it generated; each switch shows that Lesson's current value.
+  const shownLessons = report?.lessons?.map((x) => ({ ...x, enabled: lessons.find((live) => live.id === x.id)?.enabled ?? x.enabled })) ?? lessons;
   return <section className="retro-page" aria-labelledby="retrospective-title">
     <header className="retro-heading">
       <div><p className="eyebrow">LEARN FROM THE SEASON</p><h2 id="retrospective-title">Retrospective</h2><p>See how each Gameweek compared with the projection and Plan.</p></div>
-      {runnable && !loading && !reviews.some((x) => x.gameweek === gameweek) && <button className="button-secondary retro-run" disabled={Boolean(jobId)} onClick={() => void runRetrospective()}>{jobId ? "Retrospective running…" : `Run Retrospective for Gameweek ${gameweek}`}</button>}
+      {status?.state === "ready" && <button className="button-primary retro-run" disabled={Boolean(jobId)} onClick={() => void runRetrospective()}>{jobId ? "Retrospective running…" : `Run Retrospective for Gameweek ${gameweek}`}</button>}
     </header>
     {error && <LoadError message={error} onRetry={load} label="Retrospective is unavailable" />}
     {notice && <p className="retro-notice" role="status">{notice}</p>}
     {jobProgress && <ProgressIndicator progress={jobProgress} />}
+    {status?.state === "not_final" && <p className="retro-notice" role="status">Available when Gameweek {gameweek} finishes.</p>}
+    {status?.state === "not_eligible" && <p className="panel">No choices were recorded for Gameweek {gameweek}, so there is nothing to review.</p>}
+    {status?.state === "ready" && !jobId && <p className="panel">Gameweek {gameweek} has final results. Its Retrospective is pending.</p>}
+    {status?.state === "generating" && !jobProgress && <p className="panel" role="status">Generating the Retrospective for Gameweek {gameweek}…</p>}
+    {status?.state === "review" && <div className="panel retro-review">
+      <p><strong>Pending review.</strong> Check the choices and Lessons for Gameweek {gameweek}, then select Done.</p>
+      <button type="button" className="button-primary" disabled={busy} onClick={() => void done()}>Done</button>
+    </div>}
+    {status?.state === "done" && <p className="panel" role="status">Reviewed on {report?.reviewed_at ? new Date(report.reviewed_at).toLocaleDateString() : "an earlier visit"}.</p>}
     <CollapsibleSection id="retro-season-trend" title="Season trend" summary={`${reviews.length} Gameweeks`}>
       {loading ? <p role="status">Loading retrospective…</p> : reviews.length === 0 ? <p className="retro-empty">No finished Gameweeks to review yet.</p> : <div className="retro-table-wrap" role="region" aria-label="Season trend table" tabIndex={0}><table className="retro-table"><caption className="sr-only">Season points compared with projection</caption><thead><tr><th scope="col">Gameweek</th><th scope="col">Projected</th><th scope="col">Actual</th><th scope="col">Difference</th></tr></thead><tbody>{reviews.map((x) => <tr key={x.gameweek}><th scope="row">GW {x.gameweek}</th><td>{x.projected_points ?? "—"}</td><td>{x.actual_points}</td><td className={x.projection_delta !== null && x.projection_delta >= 0 ? "delta-positive" : ""}>{x.projection_delta === null ? "—" : `${x.projection_delta > 0 ? "+" : ""}${x.projection_delta}`}</td></tr>)}</tbody></table></div>}
     </CollapsibleSection>
@@ -76,11 +135,12 @@ export function RetrospectivePage({ gameweek, runnable = false }: { gameweek: nu
       {reviews.filter((x) => x.gameweek === gameweek).map((x) => <CollapsibleSection id={`retro-gameweek-${x.gameweek}`} title={`Gameweek ${x.gameweek} · Points and decisions`} summary={`${x.actual_points} actual points`} key={x.gameweek}>
         <dl className="retro-metrics">
           <div><dt>Projected</dt><dd>{x.projected_points ?? "—"}</dd></div><div><dt>Actual</dt><dd>{x.actual_points}</dd></div><div><dt>Difference</dt><dd className={x.projection_delta !== null && x.projection_delta >= 0 ? "delta-positive" : ""}>{x.projection_delta === null ? "—" : `${x.projection_delta > 0 ? "+" : ""}${x.projection_delta}`}</dd></div>
-          <div><dt>Bench points</dt><dd>{x.bench_points}</dd></div><div><dt>Captain</dt><dd>{x.captain.chosen ?? "—"}<span className="metric-detail"> best {x.captain.best ?? "—"} · {x.captain.points_lost ?? "—"} lost</span></dd></div><div><dt>Hit cost</dt><dd>{x.hit.cost}<span className="metric-detail"> · transfer gain {x.hit.gain ?? "—"}</span></dd></div>
-          <div><dt>Chip outcome</dt><dd>{x.chip ? `${x.chip.name} · ${x.chip.team_points} team points${x.chip.points === null ? "" : ` · ${x.chip.points} chip points`}${x.chip.vs_projection === null ? "" : ` · ${x.chip.vs_projection > 0 ? "+" : ""}${x.chip.vs_projection} vs projection`}` : "No chip"}</dd></div>
+          <div><dt>Bench points</dt><dd>{x.bench_points}</dd></div><div><dt>Captain</dt><dd>{x.captain.chosen_name ?? x.captain.chosen ?? "—"}<span className="metric-detail"> best {x.captain.best_name ?? x.captain.best ?? "—"} · {x.captain.points_lost ?? "—"} lost</span></dd></div><div><dt>Hit cost</dt><dd>{x.hit.cost}<span className="metric-detail"> · transfer gain {x.hit.gain ?? "—"}</span></dd></div>
+          <div><dt>Chip outcome</dt><dd>{x.chip ? `${x.decisions?.actual.chip ?? x.chip.name} · ${x.chip.team_points} team points${x.chip.points === null ? "" : ` · ${x.chip.points} chip points`}${x.chip.vs_projection === null ? "" : ` · ${x.chip.vs_projection > 0 ? "+" : ""}${x.chip.vs_projection} vs projection`}` : "No chip"}</dd></div>
         </dl>
-        <section className="owner-decisions"><h3>What you did</h3>
-          {x.decision_comparison ? <p>Captain {x.decision_comparison.captain?.changed ? "changed from the Plan" : "matched the Plan"}; transfers {x.decision_comparison.transfers.changed ? "changed" : "matched the Plan"}.</p> : <p>Decision comparison is not available for this Gameweek.</p>}
+        {x.decisions && x.decisions.plan_status !== "applied" && <p className="metric-detail">Projected is for the agent&apos;s Plan; Actual is your FPL result.</p>}
+        <section className="owner-decisions"><h3>Choices</h3>
+          {x.decisions ? <Decisions decisions={x.decisions} /> : <p>Decision comparison is not available for this Gameweek.</p>}
           {x.swipe_summary && <p>Shortlist reactions: {Object.entries(x.swipe_summary).map(([decision, count]) => `${decision} ${count}`).join(", ") || "none"}.</p>}
         </section>
         {x.players && x.players.length > 0 && <CollapsibleSection id={`retro-players-${x.gameweek}`} title="Player projections"><div className="retro-table-wrap" role="region" aria-label="Player projections table" tabIndex={0}><table className="retro-table"><thead><tr><th scope="col">Player</th><th scope="col">Projected</th><th scope="col">Actual</th><th scope="col">Difference</th></tr></thead><tbody>{x.players.map((p) => <tr key={p.player_id}><th scope="row">{p.name}</th><td>{p.projected_points}</td><td>{p.actual_points}</td><td>{p.delta}</td></tr>)}</tbody></table></div></CollapsibleSection>}
@@ -89,8 +149,9 @@ export function RetrospectivePage({ gameweek, runnable = false }: { gameweek: nu
         </section>
       </CollapsibleSection>)}
     </div>
-    <CollapsibleSection id="retro-lessons" title="Lessons" summary={`${lessons.length} active Lesson${lessons.length === 1 ? "" : "s"}`}>
-      {lessons.length === 0 ? <p className="retro-empty panel">No Lessons have enough evidence yet.</p> : <div className="lesson-list">{lessons.map((x) => <article className="lesson-card panel" key={x.id}>
+    <CollapsibleSection id="retro-lessons" title="Lessons" summary={`${shownLessons.length} Lesson${shownLessons.length === 1 ? "" : "s"}`}>
+      <p className="retro-lessons-setting">Lessons are {lessonsOn ? "on: they adjust later Plans without individual approval." : "off: they do not change later Plans."} <Link to="/settings/ai">Change in Settings</Link></p>
+      {shownLessons.length === 0 ? <p className="retro-empty panel">No Lessons have enough evidence yet.</p> : <div className="lesson-list">{shownLessons.map((x) => <article className="lesson-card panel" key={x.id}>
         <div className="lesson-copy"><h3>{lessonTargetName(x)} <span>{(x.factor * 100).toFixed(0)}% adjustment</span></h3><p>{x.note}</p><ul><li>{x.evidence_gws} Gameweeks of evidence</li><li>Expires after Gameweek {x.expires_gw}</li></ul></div>
         <label className="lesson-toggle"><span>{x.enabled ? "On" : "Off"}</span><input type="checkbox" role="switch" aria-label="Apply Lesson" checked={x.enabled} onChange={() => void toggle(x)} /><span className="switch-track" aria-hidden="true"><span /></span></label>
       </article>)}</div>}

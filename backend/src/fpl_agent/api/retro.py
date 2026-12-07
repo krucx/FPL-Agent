@@ -8,7 +8,8 @@ from typing import Any, cast
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
-from fpl_agent.retro import GameweekNotFinishedError
+from fpl_agent.fpl_client import FplApiError
+from fpl_agent.retro import GameweekNotFinishedError, NoChoicesError
 from fpl_agent.workflow.lessons import Lesson
 
 retro_router = APIRouter()
@@ -16,12 +17,30 @@ retro_router = APIRouter()
 
 @retro_router.get("/retrospectives")
 def retrospectives(request: Request) -> dict[str, Any]:
-    lessons = request.app.state.workflow.store.load_lessons()
+    store = request.app.state.workflow.store
+    lessons = store.load_lessons()
     return {
         "retrospectives": request.app.state.retrospectives.list(),
         "lessons": [asdict(x) for x in lessons],
+        "lessons_enabled": store.get_setting("lessons_enabled", all(x.enabled for x in lessons)),
         "auto_error": request.app.state.retrospectives.auto_error(),
     }
+
+
+@retro_router.get("/retrospectives/{gameweek}")
+def retrospective_status(gameweek: int, request: Request) -> dict[str, Any]:
+    try:
+        return cast(dict[str, Any], request.app.state.retrospectives.status(gameweek))
+    except FplApiError as e:
+        raise HTTPException(502, str(e)) from e
+
+
+@retro_router.post("/retrospectives/{gameweek}/done")
+def finish_retrospective(gameweek: int, request: Request) -> dict[str, Any]:
+    try:
+        return cast(dict[str, Any], request.app.state.retrospectives.mark_done(gameweek))
+    except KeyError as e:
+        raise HTTPException(404, str(e.args[0])) from e
 
 
 @retro_router.post("/retrospectives/{gameweek}", status_code=202)
@@ -32,6 +51,10 @@ def run_retrospective(gameweek: int, request: Request) -> dict[str, Any]:
     except GameweekNotFinishedError as e:
         detail = {"code": "not_finished", "gameweek": e.gameweek, "message": e.message}
         raise HTTPException(409, detail) from e
+    except NoChoicesError as e:
+        raise HTTPException(409, {"code": "no_choices", "message": e.message}) from e
+    except FplApiError as e:
+        raise HTTPException(502, str(e)) from e
     except ValueError as e:
         raise HTTPException(409, str(e)) from e
 

@@ -12,6 +12,7 @@ const SURFACES: Record<Stage["state"], string> = {
   Bypassed: "border-[color:var(--stage-done-bg)] bg-[var(--stage-done-bg)] text-[color:var(--stage-done-fg)]",
   Stale: "border-dashed border-border bg-surface text-foreground",
   Failed: "border-[color:var(--danger)] bg-surface text-foreground",
+  "To review": "border-2 border-primary bg-surface text-foreground",
 };
 const CURRENT = SURFACES.Current;
 

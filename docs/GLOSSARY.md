@@ -131,7 +131,7 @@ Writing an approved Plan to the owner's FPL team after a separate explicit confi
 _Avoid_: Submit, push
 
 **Retrospective**:
-The review of a finished Gameweek comparing what was projected, what the agent recommended and what the owner did with what actually happened.
+The review of a finished Gameweek comparing what was projected, what the agent recommended and what the owner did with what actually happened. Each finished Gameweek with a recorded choice gets one; it is to review until the owner selects Done.
 _Avoid_: Post-mortem, report
 
 **No-transfer baseline**:

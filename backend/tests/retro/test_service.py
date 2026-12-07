@@ -101,7 +101,12 @@ def test_async_retrospective_reports_progress_through_a_retry(make_client, route
     routes["/api/entry/5/history/"] = {"current": []}
     routes["/api/entry/5/transfers/"] = []
     routes["/api/event/13/live/"] = {"elements": []}
-    service = RetrospectiveService(tmp_path, client=make_client(cache_ttl_s=0), entry_id=5)
+    service = RetrospectiveService(
+        tmp_path,
+        client=make_client(cache_ttl_s=0),
+        entry_id=5,
+        swipe_source=FakeSwipeSource(),
+    )
     app = create_app(tmp_path, frontend_dist=None)
     app.state.retrospectives = service
     client = TestClient(app, base_url="http://localhost")

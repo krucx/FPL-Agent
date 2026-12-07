@@ -431,19 +431,6 @@ def test_no_llm_call_starts_once_the_time_budget_is_nearly_spent(tmp_path: Path)
     assert run.explanation is not None and run.explanation["source"] == "deterministic"
 
 
-def test_the_cli_report_shows_the_failure_and_the_manual_fallback(tmp_path: Path) -> None:
-    from fpl_agent.workflow.cli import report
-
-    def down() -> Snapshot:
-        raise FplApiError("FPL API unreachable")
-
-    run = make_workflow(tmp_path, [], fetch_snapshot=down, sleep=lambda _s: None).run()
-    text = report(run)
-
-    assert "failed at fetch" in text
-    assert "https://fantasy.premierleague.com/transfers" in text
-
-
 def test_a_run_cut_off_before_its_first_checkpoint_fails_cleanly(tmp_path: Path) -> None:
     store = AgentStore(tmp_path / "agent.db")
     store.save_run(Run("lost", "running", "2026-12-04T12:00:00+00:00"))

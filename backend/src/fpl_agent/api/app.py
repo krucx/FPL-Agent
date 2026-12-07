@@ -34,7 +34,6 @@ from fpl_agent.applier import (
 )
 from fpl_agent.chips import UsedChip, load_used_chips
 from fpl_agent.image_cache import ImageCache
-from fpl_agent.notifications import configured_notifier
 from fpl_agent.plan import Team
 from fpl_agent.progress import IMAGE_WARMUP_STAGE, progress_for
 from fpl_agent.retro import RetrospectiveService
@@ -84,6 +83,7 @@ def create_app(
     extra_hosts = [h for h in os.getenv("FPL_ALLOWED_HOSTS", "").split(",") if h]
     image_cache = ImageCache(Path(data_dir))
     stop_warmup = threading.Event()
+    scheduler: Scheduler | None = None
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -104,6 +104,8 @@ def create_app(
                     else:
                         snap = None
                         signature = last_seen
+                    if stop_warmup.is_set():
+                        return
                     if snap is not None and (signature != last_seen or refresh_due):
                         visible_players: list[int] = []
                         try:
@@ -129,7 +131,14 @@ def create_app(
                                 (IMAGE_WARMUP_STAGE,), "image warm-up", percent
                             )
 
-                        image_cache.warm(snap, priority_players=visible_players, progress=report)
+                        image_cache.warm(
+                            snap,
+                            priority_players=visible_players,
+                            progress=report,
+                            stop=stop_warmup,
+                        )
+                        if stop_warmup.is_set():
+                            return
                         _app.state.image_warm_progress = progress_for(
                             (IMAGE_WARMUP_STAGE,), "image warm-up", 100, state="complete"
                         )
@@ -145,13 +154,27 @@ def create_app(
                     )
                 stop_warmup.wait(2)
 
-        worker = threading.Thread(target=warm_snapshots, daemon=True)
-        worker.start()
+        _app.state.workflow.resume_unfinished()
+        workers = [threading.Thread(target=warm_snapshots, name="fpl-image-warmup", daemon=True)]
+        if scheduler is not None:
+            workers.append(
+                threading.Thread(
+                    target=_scheduler_loop, args=(scheduler,), name="fpl-scheduler", daemon=True
+                )
+            )
+        if _team_id_override() is not None or schedule_enabled:
+            _app.state.retrospectives.start_auto()
+        for worker in workers:
+            worker.start()
         try:
             yield
         finally:
             stop_warmup.set()
-            worker.join(timeout=1)
+            if scheduler is not None:
+                scheduler.stopped.set()
+            _app.state.retrospectives.stop_auto()
+            for worker in workers:
+                worker.join(timeout=1)
             provider.shutdown()
             shutdown_metrics()
 
@@ -270,10 +293,6 @@ def create_app(
         entry_id_provider=lambda: account_reader.my_team(_team_id_override()).entry_id,
         router_factory=workflow.router_factory,
     )
-    if _team_id_override() is not None or schedule_enabled:
-        app.state.retrospectives.start_auto()
-        app.router.on_shutdown.append(app.state.retrospectives.stop_auto)
-    app.state.workflow.resume_unfinished()  # a Run cut off by a restart carries on
     app.include_router(workflow_router, prefix="/api")
 
     @app.get("/assets/{kind}/{image_code}.png")
@@ -309,8 +328,9 @@ def create_app(
             latest_run=workflow.latest_run,
             get_run=workflow.get_run,
             approved=lambda gw, plan: _is_approved(Path(data_dir), gw, plan),
-            notify=notify or configured_notifier(),
+            notify=notify or _log_schedule_event,
             review_url=review_url,
+            now=now,
             continue_overdue_swipes=workflow.continue_overdue_swipes,
             auto_apply_enabled=lambda: bool(
                 workflow.preferences()["preferences"]["auto_apply_unapproved"]
@@ -318,7 +338,14 @@ def create_app(
             auto_apply=lambda gameweek, _plan: app.state.review.auto_apply_unapproved(gameweek),
         )
         app.state.scheduler = scheduler
-        threading.Thread(target=_scheduler_loop, args=(scheduler,), daemon=True).start()
+
+    @app.get("/api/schedule")
+    def schedule_status() -> dict[str, int | None]:
+        return {
+            "checked_gameweek": scheduler.checked_gameweek if scheduler else None,
+            "missed_gameweek": scheduler.missed_gameweek() if scheduler else None,
+        }
+
     app.include_router(retro_router, prefix="/api")
     if os.getenv("FPL_METRICS_ENABLED") == "1":
 
@@ -364,16 +391,20 @@ def _is_approved(data_dir: Path, gameweek: int, plan: Mapping[str, Any] | None) 
 
 
 def _scheduler_loop(scheduler: Scheduler) -> None:
-    while True:
+    while not scheduler.stopped.is_set():
         try:
             scheduler.tick()
         except Exception as e:
-            # Keep the service alive; Scheduler emits owner-visible notifications for FPL and
-            # Run failures. A later tick retries after transient OS or API errors.
+            # A later tick retries after transient OS or API errors.
             logging.getLogger("fpl_agent.schedule").error(
                 "scheduler tick failed (%s)", type(e).__name__
             )
-        time.sleep(60)
+        scheduler.stopped.wait(60)
+
+
+def _log_schedule_event(event: dict[str, Any]) -> None:
+    log = logging.getLogger("fpl_agent.schedule")
+    log.log(logging.WARNING if event["urgent"] else logging.INFO, "%s", event["title"])
 
 
 def _team_id_override() -> int | None:

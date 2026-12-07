@@ -9,10 +9,10 @@ from __future__ import annotations
 import json
 import os
 import tempfile
-import time
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from threading import Event
 from typing import Any, cast
 
 from fpl_agent.chips import may_auto_apply
@@ -87,7 +87,7 @@ class Scheduler:
         | None = None,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
         continue_overdue_swipes: Callable[[datetime], object],
-        sleep: Callable[[float], None] = time.sleep,
+        sleep: Callable[[float], None] | None = None,
         fetch_attempts: int = 3,
         retry_delay_s: float = 10.0,
         auto_apply_enabled: Callable[[], bool] = lambda: False,
@@ -126,15 +126,20 @@ class Scheduler:
         self._review_url = review_url
         self._recheck = recheck or plan_stale_reasons
         self._now = now
+        self._started_at = now()
+        self.checked_gameweek: int | None = None
+        self.stopped = Event()
         self._continue_swipes = continue_overdue_swipes
-        self._sleep = sleep
+        self._sleep = sleep or self.stopped.wait
         self._fetch_attempts = fetch_attempts
         self._retry_delay = retry_delay_s
         self._auto_apply_enabled = auto_apply_enabled
         self._auto_apply = auto_apply
 
     def tick(self) -> None:
-        """Process due milestones; calling after sleep catches up any still-actionable work."""
+        """Process due milestones while the backend is running."""
+        if self.stopped.is_set():
+            return
         now = self._now()
         try:
             self._continue_swipes(now)
@@ -151,6 +156,8 @@ class Scheduler:
         for attempt in range(self._fetch_attempts):
             if attempt:
                 self._sleep(self._retry_delay)
+            if self.stopped.is_set():
+                return
             try:
                 snap = self._fetch_snapshot()
                 break
@@ -160,6 +167,8 @@ class Scheduler:
                 return
             except Exception as e:
                 last_error = e
+        if self.stopped.is_set():
+            return
         if snap is None:
             if not state.get("fetch_failure"):
                 self._send(
@@ -186,6 +195,7 @@ class Scheduler:
             self._save(state)
             return
         state.pop("deadline_failure", None)
+        now = self._now()
         self._report_previous_deadlines(state, snap, now)
         key = str(snap.gameweek)
         gw = state.setdefault(key, {})
@@ -193,22 +203,23 @@ class Scheduler:
         state["last_seen_gameweek"] = max(
             state.get("last_seen_gameweek", snap.gameweek), snap.gameweek
         )
-        if now < deadline and now >= deadline - self._main_lead and not gw.get("main_started"):
-            try:
-                gw["main_run_id"] = self._start_run()
-                gw["main_started"] = True
-                gw.pop("main_start_failure_notified", None)
-            except RunInProgress:
-                pass  # A running or paused Run owns the checkpoint. Try again next tick.
-            except Exception as e:
-                if not gw.get("main_start_failure_notified"):
-                    self._send(
-                        "failure",
-                        "The scheduled Plan could not start",
-                        f"The Run could not start ({type(e).__name__}).",
-                        urgent=True,
-                    )
-                    gw["main_start_failure_notified"] = True
+        due = deadline - self._main_lead
+        if due <= now < deadline and not gw.get("main_started"):
+            if self._started_at > due:
+                gw.setdefault("missed_start_at", due.isoformat())
+            if gw.get("missed_start_at"):
+                run = self._latest_run()
+                if (
+                    run is not None
+                    and run.get("gameweek") == snap.gameweek
+                    and run.get("started_at")
+                    and datetime.fromisoformat(run["started_at"])
+                    >= datetime.fromisoformat(gw["missed_start_at"])
+                ):
+                    gw["main_run_id"] = run["run_id"]
+                    gw["main_started"] = True
+            else:
+                self._start_main(gw)
         if gw.get("main_started") and not gw.get("plan_notified"):
             gw.setdefault("elements", _element_signatures(snap))
         self._notify_completed_plan(snap.gameweek, gw)
@@ -317,6 +328,39 @@ class Scheduler:
                     urgent=True,
                 )
         self._save(state)
+        self.checked_gameweek = snap.gameweek
+
+    def missed_gameweek(self) -> int | None:
+        """Offer an owner-started Run only while the missed Gameweek can still be planned."""
+        gameweek = self.checked_gameweek
+        if gameweek is None:
+            return None
+        state = self._load()
+        gw = state.get(str(gameweek), {})
+        if (
+            gw.get("missed_start_at")
+            and not gw.get("main_started")
+            and self._now() < datetime.fromisoformat(gw["deadline"])
+        ):
+            return gameweek
+        return None
+
+    def _start_main(self, gw: dict[str, Any]) -> None:
+        try:
+            gw["main_run_id"] = self._start_run()
+            gw["main_started"] = True
+            gw.pop("main_start_failure_notified", None)
+        except RunInProgress:
+            pass  # A running or paused Run owns the checkpoint. Try again next tick.
+        except Exception as e:
+            if not gw.get("main_start_failure_notified"):
+                self._send(
+                    "failure",
+                    "The scheduled Plan could not start",
+                    f"The Run could not start ({type(e).__name__}).",
+                    urgent=True,
+                )
+                gw["main_start_failure_notified"] = True
 
     def _notify_finished_in_play(self, snap: Snapshot, gw: dict[str, Any], now: datetime) -> None:
         """Once the Gameweek in play has final data, say a Plan made during it can be refreshed."""

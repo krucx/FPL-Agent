@@ -63,6 +63,7 @@ test("while FPL has not opened the next Gameweek the page retries instead of fai
 
 test("an expired Snapshot refreshes itself with a progress bar", async ({ page }) => {
   let started = 0;
+  await page.route("**/api/schedule", (route) => route.fulfill({ json: { checked_gameweek: 15, missed_gameweek: null } }));
   await page.route("**/api/review", (route) => route.fulfill({ status: 409, json: { detail: { code: "snapshot_expired", gameweek_in_play: 14, gameweek: 15, message: "Gameweek 14 is in play and locked. Getting FPL data for Gameweek 15." } } }));
   await page.route("**/api/runs/latest", (route) => route.fulfill({ json: runFor(14, "done") }));
   await page.route("**/api/runs", (route) => { started += 1; return route.fulfill({ status: 202, json: { run_id: "run-15" } }); });

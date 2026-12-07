@@ -29,19 +29,17 @@ Layout: `backend/` (Python), `frontend/` (React, Vite, TypeScript), `evals/`, `i
 
 ## Review page (localhost)
 
-To start, either sign in with `make fpl-login` or put your team in `data/team.json` (`bank`,
-`free_transfers`, optional `captain` and `vice_captain`, `players: [{id, selling_price}]` x15), then run `cd backend && uv run fpl-agent
---data-dir ../data serve` and, for development, `cd frontend && npm run dev` (proxies `/api`).
-`npm run build` lets `serve` host the page itself. It binds to 127.0.0.1 only. Approve checks the
-Plan again, applies it when live apply is enabled, reads the team back and shows the manual
-checklist if sign-in, apply or read-back fails. In the default dry-run mode, no FPL write is sent.
+Follow the [Docker Compose setup](infra/README.md), then run `make up` and open
+http://127.0.0.1:8080. Sign in with `make fpl-login` or put your team in `FPL_DATA_DIR/team.json`
+(`bank`, `free_transfers`, optional `captain` and `vice_captain`, and 15 `players` with `id` and
+`selling_price`). For frontend development, `cd frontend && npm run dev` proxies `/api` to
+the running Compose backend. Run `make down` when you want work and schedule checks to stop.
 
 For signed-in team reads and approved applies, run `make fpl-login` on macOS. It prints the
 FPL DevTools console command, imports the copied `oidc.user` JSON from the clipboard, verifies
 the refresh token and stores only the rotated token in the private credential file
 `~/.config/fpl-agent/refresh-token` (or `FPL_CREDENTIAL_FILE`), which it creates with a 0700
-directory and a 0600 file. It also deletes the retired Keychain item once. The native app and the
-Docker containers share that one file and its lock file (ADR 0007). The signed-in account supplies the team id
+directory and a 0600 file. It also deletes the retired Keychain item once. The login command and Compose backend share that one file and its lock file (ADR 0007). The signed-in account supplies the team id
 from `/api/me/`; `FPL_TEAM_ID` is only an optional override.
 
 The optional post-Gameweek odds shadow signal uses [The Odds API](https://the-odds-api.com/).
@@ -69,8 +67,7 @@ a Plan with a Hit or Chip.
 
 The Preferences page (`/preferences`) holds your strategy (free text and presets), Conviction
 bets (Lock or Ban, optionally until a Gameweek), formation limits, Hit policy and Horizon, saved
-in `data/agent.db`. **Run now** (or `cd backend && uv run fpl-agent --data-dir ../data run`)
-fetches the Snapshot, has the LLM turn the strategy text into solver rules (schema-checked and
+in `data/agent.db`. **Run now** fetches the Snapshot, has the LLM turn the strategy text into solver rules (schema-checked and
 grounded), applies Lessons, optimises and explains the Plan through the grounding validator.
 If the LLM fails, the run still finishes: the last good rules plus presets, or a plain summary,
 with a notice. Any other failure shows the step and the manual fallback. LLM calls go to Claude

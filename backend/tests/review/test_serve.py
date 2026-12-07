@@ -1,53 +1,19 @@
-from fpl_agent import cli
+from pathlib import Path
+
 from fpl_agent.api import serve
 from fpl_agent.api.app import _is_approved
 
 
-def test_serve_binds_to_localhost_only(tmp_path, monkeypatch):
-    seen = {}
-    monkeypatch.setattr(serve, "_run", lambda app, host, port: seen.update(host=host, port=port))
-    assert cli.main(["--data-dir", str(tmp_path), "serve", "--port", "8123"]) == 0
-    assert seen == {"host": "127.0.0.1", "port": 8123}
-
-
-def test_scheduled_serve_enables_scheduler_and_stays_on_localhost(tmp_path, monkeypatch):
+def test_container_app_factory_enables_scheduler(monkeypatch):
     seen = {}
     app = object()
     monkeypatch.setattr(
         serve,
         "create_app",
-        lambda data_dir, schedule_enabled, review_url: (
-            seen.update(enabled=schedule_enabled, review_url=review_url) or app
-        ),
+        lambda data_dir, **options: seen.update(data_dir=data_dir, **options) or app,
     )
-    monkeypatch.setattr(
-        serve, "_run", lambda actual, host, port: seen.update(app=actual, host=host, port=port)
-    )
-
-    assert cli.main(["--data-dir", str(tmp_path), "serve", "--scheduled"]) == 0
-
-    assert seen == {
-        "enabled": True,
-        "review_url": "http://127.0.0.1:8000/review",
-        "app": app,
-        "host": "127.0.0.1",
-        "port": 8000,
-    }
-
-
-def test_scheduled_serve_can_use_frontend_review_url(tmp_path, monkeypatch):
-    seen = {}
-    monkeypatch.setenv("FPL_REVIEW_URL", "http://localhost:8080/")
-    monkeypatch.setattr(
-        serve,
-        "create_app",
-        lambda data_dir, schedule_enabled, review_url: seen.update(review_url=review_url),
-    )
-    monkeypatch.setattr(serve, "_run", lambda *_args: None)
-
-    assert cli.main(["--data-dir", str(tmp_path), "serve", "--scheduled"]) == 0
-
-    assert seen["review_url"] == "http://localhost:8080/"
+    assert serve.create_runtime_app() is app
+    assert seen == {"data_dir": Path("/data"), "schedule_enabled": True, "review_url": "/"}
 
 
 def test_changed_plan_requires_an_approval_after_the_recheck(tmp_path):

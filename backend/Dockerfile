@@ -22,4 +22,4 @@ RUN useradd --uid 10001 --create-home app && mkdir -p /data && chown -R app:app 
 USER app
 EXPOSE 8000
 HEALTHCHECK --interval=15s --timeout=3s --retries=5 CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=2)"
-CMD ["fpl-agent", "--data-dir", "/data", "serve", "--scheduled", "--port", "8000"]
+CMD ["uvicorn", "fpl_agent.api.serve:create_runtime_app", "--factory", "--host", "0.0.0.0", "--port", "8000", "--log-level", "warning", "--timeout-graceful-shutdown", "5"]

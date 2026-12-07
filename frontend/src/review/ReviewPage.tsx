@@ -129,7 +129,7 @@ export function ReviewPage() {
         <header className="gw-header"><div><p className="eyebrow">NEXT GAMEWEEK</p><h1>{waiting.gameweek ? `Gameweek ${waiting.gameweek}` : "Next Gameweek"}</h1>
           <p className="gw-lock-note" role="status">{waiting.message}</p></div></header>
         {waiting.code === "snapshot_expired" && (
-          <RunPanel pollMs={2000} playerLabel={(id) => players.find((p) => p.id === id)?.web_name ?? `player ${id}`} positions={options.positions} onRunStart={() => { cachedReview = null; }} onComplete={load} showExplanation={false} runButtonVariant="secondary" autoStart />
+          <RunPanel pollMs={2000} playerLabel={(id) => players.find((p) => p.id === id)?.web_name ?? `player ${id}`} positions={options.positions} onRunStart={() => { cachedReview = null; }} onComplete={load} showExplanation={false} runButtonVariant="secondary" autoStartGameweek={waiting.gameweek} />
         )}
       </div>
     );

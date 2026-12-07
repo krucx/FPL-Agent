@@ -1,6 +1,6 @@
 # Docker Compose runtime
 
-> These commands describe the existing stack. [ADR 0009](../docs/adr/0009-single-active-gameweek-workflow.md) defines the Compose-only lifecycle planned in [#150](https://github.com/krucx/FPL-Agent/issues/150). [ADR 0010](../docs/adr/0010-phoenix-local-evaluation-profile.md) defines the opt-in Phoenix profile planned in [#155](https://github.com/krucx/FPL-Agent/issues/155).
+> These commands describe the existing stack. [ADR 0009](../docs/adr/0009-single-active-gameweek-workflow.md) defines the Compose-only lifecycle planned in [#150](https://github.com/krucx/FPL-Agent/issues/150).
 
 Four containers: `backend` (API, scheduler and the built page), `prometheus`, `grafana` and
 `tempo`. Everything binds to loopback. See [ADR 0008](../docs/adr/0008-slim-compose-stack.md).
@@ -13,6 +13,11 @@ Four containers: `backend` (API, scheduler and the built page), `prometheus`, `g
 | Tempo (API only) | http://localhost:3200 |
 
 Port 8000 stays free for a native run (`fpl-agent serve`).
+
+Maintainers can start Phoenix separately at http://127.0.0.1:6006 with
+`docker compose --profile evaluation up -d phoenix`. Its experiment store is the
+`phoenix_data` named volume. See the [evaluation guide](../evals/README.md#compare-prompt-versions)
+for launch, comparison, and cleanup.
 
 ## First run
 

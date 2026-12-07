@@ -1,4 +1,4 @@
-# The whole stack: four containers. See docs/adr/0008-slim-compose-stack.md.
+# Four default services and the opt-in evaluation profile. See ADRs 0008 and 0010.
 name: fpl-agent
 services:
   backend:
@@ -96,7 +96,21 @@ services:
       tempo:
         condition: service_healthy
 
+  phoenix:
+    image: arizephoenix/phoenix:version-22.1.0
+    profiles: ["evaluation"]
+    environment:
+      PHOENIX_WORKING_DIR: /data
+      PHOENIX_ALLOW_EXTERNAL_RESOURCES: "false"
+      PHOENIX_ENABLE_AUTH: "false" # host port is loopback-only
+      PHOENIX_AGENTS_DISABLE_BASH: "true"
+    volumes:
+      - phoenix_data:/data
+    ports:
+      - "127.0.0.1:${FPL_PHOENIX_PORT:-6006}:6006"
+
 volumes:
   prometheus_data:
   tempo_data:
   grafana_data:
+  phoenix_data:

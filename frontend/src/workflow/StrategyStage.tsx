@@ -2,12 +2,16 @@ import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../api";
 import { LoadError } from "../ui/LoadError";
-import type { Preferences, Preset } from "../preferences/types";
+import type { Preferences, Preset, Run, StrategyOverride } from "../preferences/types";
 
-// The saved Strategy defaults, read-only here: they are edited in Settings.
-export function StrategyStage() {
+// The Strategy a Run plans with: the saved default from Settings, or a Gameweek-only override.
+// Continuing unchanged keeps the default. An override never changes Settings.
+export function StrategyStage({ run, onChanged }: { run: Run | null; onChanged: (run: Run) => void }) {
   const [data, setData] = useState<{ preferences: Preferences; presets: Preset[] } | null>(null);
   const [error, setError] = useState("");
+  const [editing, setEditing] = useState<StrategyOverride | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [saveError, setSaveError] = useState("");
   const load = useCallback(() => {
     setError("");
     void api<{ preferences: Preferences; presets: Preset[] }>("/preferences").then(setData).catch((e: Error) => setError(e.message));
@@ -15,16 +19,65 @@ export function StrategyStage() {
   useEffect(load, [load]);
   if (error) return <LoadError label="Strategy could not be loaded" message={error} onRetry={load} />;
   if (!data) return <p role="status">Loading Strategy…</p>;
+
   const { preferences, presets } = data;
-  const chosen = presets.filter((preset) => preferences.presets.includes(preset.key)).map((preset) => preset.label);
+  const override = run?.strategy_override ?? null;
+  const active: StrategyOverride = override ?? { strategy: preferences.strategy, presets: preferences.presets, horizon: preferences.horizon };
+  const waiting = run?.stages?.strategy === "waiting";
+  const passed = run?.stages?.strategy === "done" || run?.stages?.strategy === "bypassed" || run?.status === "done";
+  // Approval locks the Plan's inputs; a failed or missing Run has no Strategy to set.
+  const changeable = Boolean(run) && !run?.approved && run?.status !== "failed" && run?.status !== "running" && (waiting || passed);
+  const labels = (keys: string[]) => presets.filter((preset) => keys.includes(preset.key)).map((preset) => preset.label).join(", ") || "None";
+
+  async function choose(body: { override?: StrategyOverride | null }) {
+    if (!run) return;
+    setBusy(true); setSaveError("");
+    try {
+      onChanged(await api<Run>(`/runs/${run.run_id}/strategy`, { method: "POST", body }));
+      setEditing(null);
+    } catch (e) { setSaveError((e as Error).message); }
+    finally { setBusy(false); }
+  }
+
   return <div className="panel">
-    <h2>Strategy</h2>
-    <p className="muted">A Run uses your saved defaults.</p>
-    <dl className="grid gap-3">
-      <div><dt className="font-semibold">Strategy</dt><dd className="m-0 whitespace-pre-wrap break-words">{preferences.strategy || "No Strategy written yet."}</dd></div>
-      <div><dt className="font-semibold">Presets</dt><dd className="m-0">{chosen.join(", ") || "None"}</dd></div>
-      <div><dt className="font-semibold">Horizon</dt><dd className="m-0">{preferences.horizon} Gameweeks</dd></div>
-    </dl>
-    <Link className="button-secondary mt-4" to="/settings/strategy">Edit defaults in Settings</Link>
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <h2 className="m-0">Strategy</h2>
+      <span className="rounded-full border border-border px-2 py-0.5 text-sm font-semibold">{override ? "This Gameweek only" : "Saved default"}</span>
+    </div>
+    {!run && <p className="hint">Start now in Data first. This Gameweek&apos;s Run reviews its Strategy here.</p>}
+    {run?.status === "running" && passed && <p className="hint" role="status">Recomputing the Shortlist with this Strategy…</p>}
+    {editing ? <form className="mt-3 grid gap-3" onSubmit={(event) => { event.preventDefault(); void choose({ override: editing }); }}>
+      {passed && <p className="warnings" role="status">Changing Strategy now makes Swipes and the Plan become stale. They are recomputed from this Run&apos;s data, and you review Swipes again.</p>}
+      <label className="grid gap-1 font-semibold">Strategy for this Gameweek
+        <textarea className="min-h-24 font-normal" maxLength={2000} value={editing.strategy} onChange={(event) => setEditing({ ...editing, strategy: event.target.value })} />
+      </label>
+      <fieldset className="m-0 grid gap-1 border-0 p-0"><legend className="font-semibold">Presets</legend>
+        {presets.map((preset) => <label key={preset.key} className="flex min-h-11 items-center gap-2">
+          <input type="checkbox" checked={editing.presets.includes(preset.key)} onChange={(event) => setEditing({ ...editing, presets: event.target.checked ? [...editing.presets, preset.key] : editing.presets.filter((key) => key !== preset.key) })} />
+          {preset.label}
+        </label>)}
+      </fieldset>
+      <label className="grid max-w-48 gap-1 font-semibold">Horizon (Gameweeks)
+        <input type="number" min={1} max={10} required className="min-h-11 font-normal" value={Number.isNaN(editing.horizon) ? "" : editing.horizon} onChange={(event) => setEditing({ ...editing, horizon: event.target.valueAsNumber })} />
+      </label>
+      {saveError && <p role="alert" className="error">{saveError}</p>}
+      <div className="flex flex-wrap gap-2">
+        <button type="submit" className="button-primary" disabled={busy}>Use for this Gameweek</button>
+        <button type="button" className="button-quiet" disabled={busy} onClick={() => setEditing(null)}>Cancel</button>
+      </div>
+    </form> : <>
+      <dl className="mt-3 grid gap-3">
+        <div><dt className="font-semibold">Strategy</dt><dd className="m-0 whitespace-pre-wrap break-words">{active.strategy || "No Strategy written yet."}</dd></div>
+        <div><dt className="font-semibold">Presets</dt><dd className="m-0">{labels(active.presets)}</dd></div>
+        <div><dt className="font-semibold">Horizon</dt><dd className="m-0">{active.horizon} Gameweeks</dd></div>
+      </dl>
+      {saveError && <p role="alert" className="error">{saveError}</p>}
+      <div className="mt-4 flex flex-wrap gap-2">
+        {waiting && <button type="button" className="button-primary" disabled={busy} onClick={() => void choose(override ? { override } : {})}>Continue with this Strategy</button>}
+        {changeable && <button type="button" className="button-secondary" disabled={busy} onClick={() => setEditing(active)}>Change for this Gameweek</button>}
+        {changeable && override && <button type="button" className="button-quiet" disabled={busy} onClick={() => void choose({ override: null })}>Use the saved default</button>}
+        <Link className="button-quiet" to="/settings/strategy">Edit defaults in Settings</Link>
+      </div>
+    </>}
   </div>;
 }

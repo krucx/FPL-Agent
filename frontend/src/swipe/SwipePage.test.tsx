@@ -98,3 +98,21 @@ for (const kind of ["accept", "reject", "skip", "lock"] as const) {
     expect(screen.getByText(label, { selector: ".current-reaction strong" })).toBeTruthy();
   });
 }
+
+test("continuing with unreviewed cards needs acknowledgement", async () => {
+  const user = userEvent.setup();
+  const sent: unknown[] = [];
+  const fetch = globalThis.fetch;
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === "/api/runs/run-1/continue") sent.push(JSON.parse(String(init?.body ?? "null")));
+    return fetch(url, init);
+  }));
+  render(<SwipePage />);
+  await user.click(await screen.findByRole("button", { name: "Continue with Swipes so far" }));
+  const confirm = screen.getByRole("button", { name: "Continue to Plan" }) as HTMLButtonElement;
+  expect(confirm.disabled).toBe(true);
+  expect(screen.getByText(/2 cards are not reviewed/)).toBeTruthy();
+  await user.click(screen.getByRole("checkbox", { name: /uses the agent's Shortlist/ }));
+  await user.click(confirm);
+  await waitFor(() => expect(sent).toEqual([{ acknowledged: true }]));
+});

@@ -52,7 +52,7 @@ def test_preferences_start_empty_and_list_the_presets(client: TestClient) -> Non
 
     assert body["preferences"]["strategy"] == ""
     assert body["preferences"]["conviction_bets"] == []
-    assert body["preferences"]["auto_apply_unapproved"] is False
+    assert "auto_apply_unapproved" not in body["preferences"]
     assert {p["key"] for p in body["presets"]} == {"safe", "bank_transfers", "aggressive_hits"}
 
 
@@ -64,7 +64,6 @@ def test_preferences_are_saved_and_read_back(client: TestClient) -> None:
         "formation": [{"position": 4, "min": 1, "max": 2}],
         "hit_policy": {"margin": 4.0, "max_hits": 1},
         "horizon": 5,
-        "auto_apply_unapproved": False,
     }
 
     put = client.put("/api/preferences", json=prefs)
@@ -237,7 +236,7 @@ def test_swipes_pause_can_be_continued_at_injected_cutoff(tmp_path: Path) -> Non
     assert svc.continue_overdue_swipes() == []
 
 
-def test_approved_run_rejects_reopened_swipes(tmp_path: Path) -> None:
+def test_reopened_swipes_withdraw_an_approval_unless_apply_is_unverified(tmp_path: Path) -> None:
     from datetime import UTC, datetime
 
     from fpl_agent.shortlist import Reaction
@@ -255,9 +254,15 @@ def test_approved_run_rejects_reopened_swipes(tmp_path: Path) -> None:
     )
     paused = svc.workflow.run()
     svc.workflow.submit_swipes(paused.run_id, [])
-    svc.mark_gameweek_approved(14)
-    with pytest.raises(ValueError, match="approved"):
+    svc.save_apply_checkpoint(paused.run_id, {"plan_id": "p", "phase": "before_write"})
+    with pytest.raises(ValueError, match="read the FPL team back"):
         svc.save_swipes(paused.run_id, [Reaction(18, "reject")])
+
+    svc.save_apply_checkpoint(paused.run_id, {"plan_id": "p", "phase": "incomplete"})
+    reopened = svc.save_swipes(paused.run_id, [Reaction(18, "reject")])
+
+    assert reopened["approved"] is False and reopened["apply_outcome"] is None
+    assert svc.get_apply_checkpoint(paused.run_id) is None
 
 
 def test_swipe_router_reopens_without_a_fetch_or_llm_call(tmp_path: Path) -> None:
@@ -305,7 +310,7 @@ def test_swipe_router_reopens_without_a_fetch_or_llm_call(tmp_path: Path) -> Non
     assert owned_lock not in changed["rules"]["locks"]
     assert changed["explanation"]["source"] == "deterministic"
     assert len(factory.backend.prompts) == calls_before
-    svc.mark_gameweek_approved(14)
+    svc.save_apply_checkpoint(run_id, {"plan_id": "p", "phase": "before_write"})
     assert client.put(f"/api/runs/{run_id}/swipes", json={"reactions": []}).status_code == 409
 
 
@@ -558,7 +563,11 @@ def test_apply_can_record_before_write_and_verified_outcome_in_the_current_check
 
     client = client_for(tmp_path, [reply(GOOD_EXPLANATION)])
     assert client.post("/api/runs").status_code == 202
-    assert client.get(f"/api/runs/{run_id}").json()["apply_outcome"] == verified["outcome"]
+    assert client.get(f"/api/runs/{run_id}").json()["apply_outcome"] == {
+        "plan_id": "approved-plan",
+        "phase": "verified",
+        "success": True,
+    }
 
 
 def test_a_failed_run_shows_the_failure_and_manual_fallback(tmp_path: Path) -> None:

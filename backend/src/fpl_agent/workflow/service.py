@@ -322,6 +322,13 @@ class WorkflowService:
         with self.store.acquire_execution():
             self.workflow.save_apply_checkpoint(run_id, checkpoint)
 
+    def latest_run_record(self) -> Run | None:
+        return self.store.latest_run()
+
+    def clear_apply_checkpoint(self, run_id: str) -> None:
+        with self.store.acquire_execution():
+            self.workflow.clear_apply_checkpoint(run_id)
+
     def _dispatch(self, lease: IO[bytes], work: Callable[[], Run]) -> None:
         def execute() -> None:
             with lease:
@@ -367,20 +374,13 @@ class WorkflowService:
             existing = self.store.get_run(run_id)
             if existing is None:
                 raise ValueError("unknown Run")
-            if existing.approved:
-                raise ValueError("this Plan is approved; Shortlist reactions are locked")
-            if existing.status == "done" and existing.plan:
+            unverified = (existing.apply_outcome or {}).get("phase") == "before_write"
+            if existing.plan and (existing.status == "done" or unverified):
                 run = self.workflow.reopen_swipes(run_id, reactions)
             else:
                 run = self.workflow.save_swipes(run_id, reactions)
             self.store.save_run(run)
             return run.to_dict()
-
-    def mark_gameweek_approved(self, gameweek: int) -> None:
-        run = self.store.latest_run()
-        if run and run.gameweek == gameweek:
-            run.approved = True
-            self.store.save_run(run)
 
     def continue_swipe(self, run_id: str, *, acknowledged: bool = False) -> dict[str, Any]:
         """Continue with the reactions saved so far."""

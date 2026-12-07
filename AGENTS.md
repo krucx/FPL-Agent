@@ -32,9 +32,10 @@ and domain terms.
   [ADR 0006](docs/adr/0006-container-runtime-credentials-and-notifications.md) and
   [ADR 0007](docs/adr/0007-credential-file-is-the-only-token-store.md). All FPL writes
   go through the one isolated applier module.
-- For the planned workflow, require Plan Approval and a separate explicit Apply confirmation
-  for each FPL write. Remove Auto-apply as part of [#153](https://github.com/krucx/FPL-Agent/issues/153).
-  Show the hit cost before Approval. Development and evals run in dry-run mode.
+- Require Plan Approval and a separate explicit Apply confirmation for each FPL write; there is
+  no Auto-apply. Record the attempt before writing and resolve it only by FPL read-back
+  ([Apply](docs/workflows/apply.md)). Show the hit cost before Approval. Development and evals
+  run in dry-run mode.
 
 ## Contribution workflow
 

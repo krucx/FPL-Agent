@@ -11,7 +11,7 @@ import "./preferences.css";
 
 type Status = "saved" | "error" | "saving" | null;
 type Item = { id: string; label: string; section: string };
-type AgentSettings = { reminder_minutes: number; auto_apply_unapproved: boolean; backend_order: string[]; call_cap: number; retry_cap: number; lessons_enabled: boolean; projection_minutes_from_starts: boolean; projection_team_strength: boolean; projection_strength_blend_weight: number; theme: "light" | "dark" | "system"; dry_run: boolean; confirm_live_writes: boolean; transfers_write_verified: boolean; fpl_signed_in: boolean; last_successful_fetch: string | null };
+type AgentSettings = { reminder_minutes: number; backend_order: string[]; call_cap: number; retry_cap: number; lessons_enabled: boolean; projection_minutes_from_starts: boolean; projection_team_strength: boolean; projection_strength_blend_weight: number; theme: "light" | "dark" | "system"; dry_run: boolean; confirm_live_writes: boolean; transfers_write_verified: boolean; fpl_signed_in: boolean; last_successful_fetch: string | null };
 const items: Item[] = [
   { id: "strategy", label: "Strategy and presets", section: "Preferences" },
   { id: "bets", label: "Conviction bets", section: "Preferences" },
@@ -111,7 +111,6 @@ function AgentSettingsSection({ active }: { active: string }) {
   const [settings, setSettings] = useState<AgentSettings | null>(null);
   const [error, setError] = useState("");
   const [confirmDryRun, setConfirmDryRun] = useState(false);
-  const [confirmAutoApply, setConfirmAutoApply] = useState(false);
   const [undo, setUndo] = useState<AgentSettings | null>(null);
   const [callCapDraft, setCallCapDraft] = useState("12");
   const [retryCapDraft, setRetryCapDraft] = useState("3");
@@ -137,7 +136,6 @@ function AgentSettingsSection({ active }: { active: string }) {
     {active === "reminders" && <>
       <label className="agent-setting-field">Approval reminder timing <select aria-label="Approval reminder timing" value={settings.reminder_minutes} onChange={(e) => void save({ reminder_minutes: Number(e.target.value) })}><option value={30}>30 minutes</option><option value={60}>1 hour</option><option value={120}>2 hours (default)</option><option value={240}>4 hours</option><option value={360}>6 hours</option><option value={720}>12 hours</option><option value={1440}>24 hours</option></select></label>
       <p className="hint">The main Run remains at 24 hours before the Deadline; the Plan re-check stays at 3 hours.</p>
-      {switchField("Auto-apply approved Plans", settings.auto_apply_unapproved, (v) => v ? setConfirmAutoApply(true) : void save({ auto_apply_unapproved: false }))}<p className="hint">Auto-apply never applies a Plan with a Hit or Chip. Changes apply from the next Run.</p>
     </>}
     {active === "ai" && <>
       <label className="agent-setting-field">Backend order <select aria-label="Backend order" value={settings.backend_order.join(",")} onChange={(e) => void save({ backend_order: e.target.value.split(",") })}><option value="claude,codex">Claude Code, then Codex</option><option value="codex,claude">Codex, then Claude Code</option></select></label>
@@ -156,7 +154,6 @@ function AgentSettingsSection({ active }: { active: string }) {
     </>}
     {error && <p className="inline-error" role="alert">Not saved: {error}</p>}{undo && <div className="save-toast" role="status"><span>Saved</span><button type="button" onClick={() => { void save(undo); setUndo(null); }}>Undo</button></div>}
     <Dialog.Root open={confirmDryRun} onOpenChange={setConfirmDryRun}><Dialog.Portal><Dialog.Overlay className="dialog-overlay"/><Dialog.Content className="settings-dialog"><Dialog.Title>Allow real FPL writes?</Dialog.Title><Dialog.Description>Turning off dry-run means the agent will be able to write changes to your real FPL team after you approve a Plan.</Dialog.Description><div className="dialog-actions"><Dialog.Close asChild><button type="button" className="button-secondary">Cancel</button></Dialog.Close><button type="button" className="button-primary" onClick={() => { setConfirmDryRun(false); void save({ dry_run: false, confirm_live_writes: true }); }}>Turn off dry-run</button></div></Dialog.Content></Dialog.Portal></Dialog.Root>
-    <Dialog.Root open={confirmAutoApply} onOpenChange={setConfirmAutoApply}><Dialog.Portal><Dialog.Overlay className="dialog-overlay"/><Dialog.Content className="settings-dialog"><Dialog.Title>Turn on auto-apply?</Dialog.Title><Dialog.Description>The agent will apply eligible Plans automatically. It never applies a Plan that includes a Hit or a Chip.</Dialog.Description><div className="dialog-actions"><Dialog.Close asChild><button type="button" className="button-secondary">Cancel</button></Dialog.Close><button type="button" className="button-primary" onClick={() => { setConfirmAutoApply(false); void save({ auto_apply_unapproved: true }); }}>Turn on auto-apply</button></div></Dialog.Content></Dialog.Portal></Dialog.Root>
   </section>;
 }
 

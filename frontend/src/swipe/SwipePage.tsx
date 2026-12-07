@@ -7,7 +7,7 @@ import { ProgressIndicator, type ProgressInfo } from "../ui/ProgressIndicator";
 import "./swipe.css";
 
 type Card = { player_id: number; name: string; team: string; position: number; price: number; form: number; xgi: number; availability: string; reason: string; category?: "transfer" | "bench"; photo_url?: string | null; badge_url?: string | null; fixtures: { opponent: string; difficulty: number; home: boolean }[] };
-type Run = { run_id: string; status: string; plan: unknown; approved?: boolean; shortlist: Card[]; swipes?: Swipe[] };
+type Run = { run_id: string; status: string; plan: unknown; approved?: boolean; apply_outcome?: { phase: string } | null; shortlist: Card[]; swipes?: Swipe[] };
 type Swipe = { player_id: number; kind: "accept" | "reject" | "skip" | "lock" | "start" | "no_preference" };
 type Direction = Swipe["kind"];
 type Point = { x: number; y: number };
@@ -117,9 +117,10 @@ export function SwipePage({ onRunChange, onOpenPlan }: { onRunChange?: () => voi
 
   if (error && !run) return <p role="alert">{error}</p>;
   if (!run) return <p role="status">Loading Shortlist…</p>;
-  if (run.plan && run.approved) return <section className="swipe"><h2>Shortlist locked</h2><p>This Plan is approved, so its reactions can no longer change.</p><a className="button-quiet" href="/?stage=plan" onClick={openPlan}>Return to Plan</a></section>;
+  if (run.plan && run.apply_outcome?.phase === "before_write") return <section className="swipe"><h2>Shortlist locked</h2><p>Apply is unverified. Check FPL in Apply before changing reactions.</p><a className="button-quiet" href="/?stage=plan" onClick={openPlan}>Return to Plan</a></section>;
   if (!run.shortlist?.length) return <section className="swipe"><h2>Shortlist</h2><p>{run.status === "running" ? "Preparing the Shortlist…" : "This Run has no Shortlist. Start now in Data to prepare one."}</p></section>;
-  if (!card) return <section className="swipe"><h2>Review complete</h2>{error && <p role="alert">{error}</p>}<div className="swipe-overview" aria-label="Shortlist overview">{run.shortlist.map((item, i) => { const current = swipes.find(x => x.player_id === item.player_id); return <button key={item.player_id} onClick={() => setIndex(i)}>{i + 1}<span>{current ? stamp[current.kind] : "Not reviewed"}</span></button>; })}</div>{planReady ? <a className="button-quiet" href="/?stage=plan" onClick={openPlan}>Return to Plan</a> : <button className="button-primary" disabled={busy} onClick={() => void decide("continue")}>Continue to Plan</button>}</section>;
+  const approvedNote = run.plan && run.approved ? <p className="warnings" role="note">This Plan is approved. Changing a reaction withdraws the Approval; approve and Apply the new Plan again.</p> : null;
+  if (!card) return <section className="swipe"><h2>Review complete</h2>{approvedNote}{error && <p role="alert">{error}</p>}<div className="swipe-overview" aria-label="Shortlist overview">{run.shortlist.map((item, i) => { const current = swipes.find(x => x.player_id === item.player_id); return <button key={item.player_id} onClick={() => setIndex(i)}>{i + 1}<span>{current ? stamp[current.kind] : "Not reviewed"}</span></button>; })}</div>{planReady ? <a className="button-quiet" href="/?stage=plan" onClick={openPlan}>Return to Plan</a> : <button className="button-primary" disabled={busy} onClick={() => void decide("continue")}>Continue to Plan</button>}</section>;
   const reaction = swipes.find(x => x.player_id === card.player_id);
   const visibleStamp = drag.reaction ?? reaction?.kind ?? null;
   const accent = (clubAccents as Record<string, string>)[card.team] ?? "var(--border)";

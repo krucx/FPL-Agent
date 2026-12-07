@@ -10,7 +10,7 @@ The scheduler starts the main Run at the configured lead time (24 hours by defau
 
 ## 3. Memory and reasoning
 
-**Deterministic code** compares the old and current signatures, starts the re-check using the original rules, records milestone state in `data/schedule.json`, and sends notifications. It may continue an overdue Swipe Run. This workflow makes no LLM decision itself; a re-check starts the normal Recommendation workflow and its prompts. The scheduler does not apply a Plan unless auto-apply has been explicitly enabled.
+**Deterministic code** compares the old and current signatures, starts the re-check using the original rules, records milestone state in `data/schedule.json`, and sends notifications. It may continue an overdue Swipe Run. This workflow makes no LLM decision itself; a re-check starts the normal Recommendation workflow and its prompts. The scheduler never applies a Plan: Auto-apply was removed, and every FPL write needs Approval and a separate [Apply](apply.md) confirmation.
 
 ```mermaid
 flowchart LR

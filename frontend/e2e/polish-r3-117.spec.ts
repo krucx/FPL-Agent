@@ -52,7 +52,7 @@ test("choose a chip, make an edit, return to the Plan and approve with separate 
   await page.route("**/api/plans/*/check", (route) => route.fulfill({ json: { valid: true, reasons: [] } }));
   await page.route("**/api/plans/*/approve", async (route) => {
     approveBody = route.request().postDataJSON();
-    await route.fulfill({ json: { approved: true, checklist: { fpl_url: "https://fantasy.premierleague.com/transfers", steps: [{ n: 1, text: "Open FPL" }] } } });
+    await route.fulfill({ json: { plan_id: "plan", phase: "approved" } });
   });
 
   await page.setViewportSize({ width: 1280, height: 900 });
@@ -109,11 +109,12 @@ test("choose a chip, make an edit, return to the Plan and approve with separate 
 
   await page.getByRole("button", { name: "Approve", exact: true }).click();
   await expect(page.getByText("Chip: Wildcard", { exact: false })).toBeVisible();
-  const confirmation = page.getByRole("checkbox", { name: /play Wildcard/ });
+  const confirmation = page.getByRole("checkbox", { name: /playing Wildcard/ });
   await expect(confirmation).not.toBeChecked();
+  await expect(page.getByRole("button", { name: "Confirm approval" })).toBeDisabled();
   await confirmation.check();
   await page.getByRole("button", { name: "Confirm approval" }).click();
-  await expect(page.getByRole("region", { name: "Manual checklist" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Apply stage" })).toBeVisible();
   expect(approveBody).toEqual({ play_chip: true });
 });
 

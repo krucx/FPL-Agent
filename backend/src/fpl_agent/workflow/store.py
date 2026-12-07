@@ -126,7 +126,11 @@ class AgentStore:
 
     def load_preferences(self) -> Preferences:
         raw = self._get("preferences")
-        return Preferences() if raw is None else Preferences.model_validate(raw)
+        if raw is None:
+            return Preferences()
+        # Auto-apply was removed (#153): a stored legacy value has no effect and is dropped.
+        raw.pop("auto_apply_unapproved", None)
+        return Preferences.model_validate(raw)
 
     def save_preferences(self, prefs: Preferences) -> None:
         self._put("preferences", prefs.model_dump(mode="json"))

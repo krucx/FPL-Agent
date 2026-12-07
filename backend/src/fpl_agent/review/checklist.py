@@ -15,7 +15,7 @@ def _m(tenths: int) -> str:
 
 def build_checklist(plan: dict[str, Any]) -> dict[str, Any]:
     """`plan` is the Plan as shown on the review page (see review.view.plan_view)."""
-    steps = ["Open the FPL transfers page (the link below) and sign in."]
+    steps = ["Open the FPL transfers page and sign in."]
     chip = plan.get("chip")
     if chip in TRANSFER_CHIPS:
         steps.append(f"Play the {label(chip)} chip on the transfers page before any transfer.")

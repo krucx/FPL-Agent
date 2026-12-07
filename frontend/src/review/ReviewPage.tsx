@@ -2,12 +2,11 @@ import { useCallback, useEffect, useState } from "react";
 import { ApiError, api } from "../api";
 import { ChipPanel } from "../chips/ChipPanel";
 import { ApproveScreen } from "./ApproveScreen";
-import { ChecklistView } from "./ChecklistView";
 import { FixturesSection } from "./FixturesSection";
 import { TeamComparison } from "./TeamComparison";
 import { PlanDiff } from "./PlanDiff";
 import type { EditBody } from "./PlanEditActions";
-import type { Checklist, Plan, Review } from "./types";
+import type { ApplyState, Plan, Review } from "./types";
 import type { Player as SearchPlayer } from "../players/search";
 import type { PlayersIndex, Run } from "../preferences/types";
 import type { Options } from "../preferences/types";
@@ -36,7 +35,7 @@ export function clearReviewMemoryCache() { cachedReview = null; cachedPlayers = 
 export type PlanView = "plan" | "approval";
 
 // The Plan and Approval stages. The Workflow owns which one shows; on its own it keeps track itself.
-export function ReviewPage({ view, onView, onApproved, onEdited }: { view?: PlanView; onView?: (view: PlanView) => void; onApproved?: (checklist: Checklist) => void; onEdited?: () => void } = {}) {
+export function ReviewPage({ view, onView, onApproved, onEdited }: { view?: PlanView; onView?: (view: PlanView) => void; onApproved?: (apply: ApplyState) => void; onEdited?: () => void } = {}) {
   const [review, setReview] = useState<Review | null>(cachedReview);
   const [players, setPlayers] = useState<SearchPlayer[]>(cachedPlayers);
   const [playersSnapshotTime, setPlayersSnapshotTime] = useState<string | null>(cachedPlayersSnapshotTime);
@@ -47,7 +46,8 @@ export function ReviewPage({ view, onView, onApproved, onEdited }: { view?: Plan
   const [busy, setBusy] = useState(false);
   const [undoAvailable, setUndoAvailable] = useState(false);
   const [ownView, setOwnView] = useState<PlanView>("plan");
-  const [checklist, setChecklist] = useState<Checklist | null>(null);
+  const [approvedHere, setApprovedHere] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
   const showing = view ?? ownView;
   const show = onView ?? setOwnView;
   const [options, setOptions] = useState<Options>(cachedOptions);
@@ -119,6 +119,11 @@ export function ReviewPage({ view, onView, onApproved, onEdited }: { view?: Plan
     setError(null);
     try {
       const updated = await api<Plan>(`/plans/${plan.id}/edit`, { method: "POST", body });
+      if (updated.id !== plan.id && latestRun?.approved) {
+        // A different revision withdraws the Approval; the Run summary says so once re-read.
+        setLatestRun({ ...latestRun, approved: false, apply_outcome: null });
+        setNotice("The Plan changed, so its Approval was withdrawn. Approve it again before Apply.");
+      }
       setPlan(updated);
       onEdited?.();
       if (cachedReview) cachedReview = { ...cachedReview, plan: updated };
@@ -180,7 +185,7 @@ export function ReviewPage({ view, onView, onApproved, onEdited }: { view?: Plan
       ? "Run status is unavailable. Refresh before approving this Plan."
       : "Run the recommendation before approving this Plan.";
 
-  if (checklist) return <ChecklistView checklist={checklist} />;
+  if (approvedHere) return <div className="panel"><h2>Approved</h2><p>Nothing has been changed on FPL. Apply asks for its own confirmation.</p><a className="button-primary inline-block" href="/?stage=apply">Go to Apply</a></div>;
   if (showing === "approval") {
     if (approvalDisabled) {
       return <div className="panel"><h2>Approval</h2><p>{approvalReason}</p><button type="button" className="button-secondary" onClick={() => show("plan")}>Back to Plan</button></div>;
@@ -191,10 +196,17 @@ export function ReviewPage({ view, onView, onApproved, onEdited }: { view?: Plan
         chip={review.chips.advice.find((advice) => advice.name === plan.chip) ?? null}
         dryRun={review.dry_run}
         transfersWriteVerified={review.transfers_write_verified}
-        onApproved={(result) => { cachedReview = null; (onApproved ?? setChecklist)(result); }}
+        onApproved={(result) => { if (onApproved) onApproved(result); else setApprovedHere(true); }}
         onUpdatedPlan={(updated) => {
           setPlan(updated);
           if (cachedReview) cachedReview = { ...cachedReview, plan: updated };
+          show("plan");
+        }}
+        onChipDeclined={(updated) => {
+          setPlan(updated);
+          if (cachedReview) cachedReview = { ...cachedReview, plan: updated };
+          onEdited?.();
+          setNotice("Chip declined. The Plan was recalculated without it: review it, then approve.");
           show("plan");
         }}
         onBack={() => show("plan")}
@@ -212,6 +224,8 @@ export function ReviewPage({ view, onView, onApproved, onEdited }: { view?: Plan
         <span className="run-status">{runStatus}</span></header>
       {playersSnapshotTime && <p className="muted">Prices as of {new Date(playersSnapshotTime).toLocaleString()}</p>}
       {error && <p role="alert">{error}</p>}
+      {notice && <p role="status" className="warnings">{notice}</p>}
+      {latestRun?.approved && latestRun.gameweek === review.gameweek && <p role="note" className="muted">This Plan is approved. Editing it withdraws the Approval; approve it and Apply again. A team already applied on FPL is not changed until you Apply again.</p>}
       {staleReasons.length > 0 && <p className="warnings" role="status">The Snapshot changed while this Plan was open. Review it before approval. {staleReasons.join(" ")}</p>}
       <TeamComparison current={review.current_team} proposed={plan} players={players} busy={busy} onEdit={edit} />
       <FixturesSection grid={review.fixture_grid} players={players} />

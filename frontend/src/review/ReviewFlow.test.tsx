@@ -157,7 +157,7 @@ test("a previous Run explanation is hidden when it may describe a different Plan
   expect(summary.textContent).toContain("61.3 vs 57.8 · +3.5 net");
 });
 
-test("approve opens warnings and a validity check, then shows the manual checklist", async () => {
+test("approve opens warnings and a validity check, then records Approval without applying", async () => {
   const user = userEvent.setup();
   render(<ReviewPage />);
   await user.click(await screen.findByRole("button", { name: /^Approve$/ }));
@@ -167,11 +167,10 @@ test("approve opens warnings and a validity check, then shows the manual checkli
   expect(await screen.findByText("Plan is still valid.")).toBeTruthy();
   expect(calls.some((c) => c.path === "POST /api/plans/plan1/check")).toBe(true);
 
+  expect(screen.getByText(/Nothing is changed on FPL: Apply asks for its own confirmation next/)).toBeTruthy();
   await user.click(screen.getByRole("button", { name: "Confirm approval" }));
-  const list = await screen.findByRole("region", { name: "Manual checklist" });
-  expect(within(list).getByText(/Transfer out Saka and in Palmer/)).toBeTruthy();
-  const link = within(list).getByRole("link", { name: /FPL transfers page/ });
-  expect(link.getAttribute("href")).toBe("https://fantasy.premierleague.com/transfers");
+  expect(await screen.findByRole("link", { name: "Go to Apply" })).toBeTruthy();
+  expect(calls.filter((c) => c.path.includes("/apply"))).toEqual([]);
 });
 
 test("a stale plan blocks approval and says why", async () => {

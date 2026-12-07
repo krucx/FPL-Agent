@@ -14,7 +14,7 @@ def test_settings_are_readable_and_persisted_to_existing_stores(tmp_path):
     assert initial.json()["dry_run"] is True
     assert initial.json()["call_cap"] == 12
     assert initial.json()["retry_cap"] == 3
-    assert initial.json()["auto_apply_unapproved"] is False
+    assert "auto_apply_unapproved" not in initial.json()
     assert initial.json()["projection_minutes_from_starts"] is True
     assert initial.json()["projection_team_strength"] is False
     assert initial.json()["projection_strength_blend_weight"] == 0.5
@@ -70,3 +70,25 @@ def test_settings_reject_unsafe_changes_and_protect_verification_fact(tmp_path):
     live = client.get("/api/settings").json()
     assert live["dry_run"] is False
     assert client.put("/api/settings", json={**live, "dry_run": True}).status_code == 200
+
+
+def test_auto_apply_cannot_be_turned_on_through_settings_or_preferences(tmp_path):
+    """Auto-apply is removed (#153): neither API accepts it, and a stored value is ignored."""
+    client = TestClient(create_app(tmp_path), base_url="http://localhost")
+    initial = client.get("/api/settings").json()
+    response = client.put("/api/settings", json={**initial, "auto_apply_unapproved": True})
+    assert response.status_code == 422
+    prefs = client.get("/api/preferences").json()["preferences"]
+    response = client.put("/api/preferences", json={**prefs, "auto_apply_unapproved": True})
+    assert response.status_code == 422
+
+
+def test_a_stored_legacy_auto_apply_preference_is_dropped(tmp_path):
+    from fpl_agent.workflow.store import AgentStore
+
+    store = AgentStore(tmp_path / "agent.db")
+    store._put("preferences", {"strategy": "keep it", "auto_apply_unapproved": True})
+
+    assert store.load_preferences().strategy == "keep it"
+    client = TestClient(create_app(tmp_path), base_url="http://localhost")
+    assert "auto_apply_unapproved" not in client.get("/api/preferences").json()["preferences"]

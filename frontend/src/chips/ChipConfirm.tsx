@@ -1,25 +1,37 @@
-import type { ChipAdvice } from "./types";
 import "./chips.css";
 
-// The chip's own confirmation on the Approve screen, separate from the Approval itself.
+// The Chip's own confirmation on the Approval screen, separate from the Approval itself.
+// Declining returns to the Plan, which is recalculated without the Chip before Approval.
 export function ChipConfirm({
-  chip,
+  label,
+  reason,
   checked,
+  busy,
   onChange,
+  onDecline,
 }: {
-  chip: ChipAdvice;
+  label: string;
+  reason: string | null;
   checked: boolean;
+  busy: boolean;
   onChange: (v: boolean) => void;
+  onDecline: () => void;
 }) {
   return (
     <fieldset className="chip-confirm">
       <legend>Chip</legend>
-      <p>{chip.reason}</p>
+      {reason && <p>{reason}</p>}
       <label>
-        <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} /> I also want to
-        play {chip.label} in this Gameweek
+        <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} /> I confirm
+        playing {label} in this Gameweek
       </label>
-      <p className="muted">Left unticked, the Plan is approved without the chip.</p>
+      <p className="muted">
+        This Plan is built around {label}. To approve it without the Chip, decline it: the Plan is
+        recalculated without it first.
+      </p>
+      <button type="button" className="button-secondary" disabled={busy} onClick={onDecline}>
+        Decline {label} and recalculate
+      </button>
     </fieldset>
   );
 }

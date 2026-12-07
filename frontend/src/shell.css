@@ -8,6 +8,7 @@
   --border: #d7deea; --primary: #174ea6; --primary-foreground: #ffffff; --accent: #e8effb;
   --secondary-bg: #c9daf6; --secondary-foreground: #172033; --secondary-border: #174ea6;
   --success: #17663a; --danger: #a11b1b; --radius: 0.75rem;
+  --stage-done-bg: #dde0e5; --stage-done-fg: #3d4450;
   --team-label-in-bg: #176b3a; --team-label-in-fg: #ffffff;
   --team-label-out-bg: #b42318; --team-label-out-fg: #ffffff;
   --team-label-captain-bg: #f4c542; --team-label-captain-fg: #2b2100;
@@ -15,8 +16,8 @@
   --space-1: .25rem; --space-2: .5rem; --space-4: 1rem; --space-6: 1.5rem; --space-8: 2rem;
   font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
-:root[data-theme="dark"] { color-scheme: dark; --background: #101623; --surface: #192234; --foreground: #f2f5fb; --muted: #b4bfd1; --border: #39465b; --primary: #a8c7fa; --primary-foreground: #14233d; --accent: #263853; --secondary-bg: #334f78; --secondary-foreground: #f2f5fb; --secondary-border: #a8c7fa; --success: #8ee0ac; --danger: #ffb4ab; }
-@media (prefers-color-scheme: dark) { :root[data-theme="system"] { color-scheme: dark; --background: #101623; --surface: #192234; --foreground: #f2f5fb; --muted: #b4bfd1; --border: #39465b; --primary: #a8c7fa; --primary-foreground: #14233d; --accent: #263853; --secondary-bg: #334f78; --secondary-foreground: #f2f5fb; --secondary-border: #a8c7fa; --success: #8ee0ac; --danger: #ffb4ab; } }
+:root[data-theme="dark"] { color-scheme: dark; --background: #101623; --surface: #192234; --foreground: #f2f5fb; --muted: #b4bfd1; --border: #39465b; --primary: #a8c7fa; --primary-foreground: #14233d; --accent: #263853; --secondary-bg: #334f78; --secondary-foreground: #f2f5fb; --secondary-border: #a8c7fa; --success: #8ee0ac; --danger: #ffb4ab; --stage-done-bg: #363b45; --stage-done-fg: #c6ccd6; }
+@media (prefers-color-scheme: dark) { :root[data-theme="system"] { color-scheme: dark; --background: #101623; --surface: #192234; --foreground: #f2f5fb; --muted: #b4bfd1; --border: #39465b; --primary: #a8c7fa; --primary-foreground: #14233d; --accent: #263853; --secondary-bg: #334f78; --secondary-foreground: #f2f5fb; --secondary-border: #a8c7fa; --success: #8ee0ac; --danger: #ffb4ab; --stage-done-bg: #363b45; --stage-done-fg: #c6ccd6; } }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--background); color: var(--foreground); line-height: 1.5; }
 button, select, textarea, input { font: inherit; }
@@ -33,6 +34,8 @@ button, a, select, summary { outline-offset: 3px; }
 select { background: var(--surface); color: var(--foreground); border: 1px solid var(--border); border-radius: .5rem; padding: .45rem .6rem; }
 .page-content { width: min(100% - 2rem, 1160px); margin: 2rem auto; flex: 1; }
 .page-heading { margin: 0 0 1.5rem; } h1 { font-size: clamp(1.65rem, 3vw, 2.25rem); line-height: 1.15; margin: .25rem 0 .5rem; letter-spacing: -.035em; } h2 { margin-top: 0; }
+.workflow .gw-header h2, .workflow .retro-heading h2, .workflow .history-heading h2, .workflow .swipe-heading h2, .workflow .panel > h2, .workflow section[aria-label="Approve"] > h2 { margin: 0 0 .35rem; font-size: 1.4rem; font-weight: 750; line-height: 1.2; letter-spacing: -.02em; }
+.workflow .review { padding-inline: 0; }
 .eyebrow { color: var(--muted); font-size: .72rem; font-weight: 750; letter-spacing: .11em; margin: 0; }
 .panel, .gallery > section { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 1.25rem; margin: 1rem 0; }
 .collapsible-section { margin: 1rem 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }

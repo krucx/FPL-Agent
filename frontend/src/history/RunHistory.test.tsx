@@ -26,7 +26,7 @@ test("lists run status, gameweek, outcome and trace links", async () => {
     ),
   );
 
-  render(<RunHistory />);
+  render(<RunHistory gameweek={14} />);
 
   expect(await screen.findByText("Gameweek 14")).toBeTruthy();
   expect(screen.getByText("Done", { exact: true })).toBeTruthy();
@@ -42,9 +42,9 @@ test("retries a failed run history load", async () => {
     calls += 1;
     return calls === 1 ? new Response(JSON.stringify({ detail: "temporarily unavailable" }), { status: 503 }) : Response.json([]);
   }));
-  render(<RunHistory />);
+  render(<RunHistory gameweek={14} />);
   fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
-  expect(await screen.findByText("No runs yet")).toBeTruthy();
+  expect(await screen.findByText("No Runs saved")).toBeTruthy();
   expect(calls).toBe(2);
 });
 
@@ -57,11 +57,11 @@ test("keeps the load alert visible while a retry is pending", async () => {
       ? Promise.resolve(new Response(JSON.stringify({ detail: "temporarily unavailable" }), { status: 503 }))
       : new Promise<Response>((resolve) => { release = resolve; });
   }));
-  render(<RunHistory />);
+  render(<RunHistory gameweek={14} />);
   fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
   expect(screen.getByRole("alert")).toBeTruthy();
   expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
   release(Response.json([]));
-  expect(await screen.findByText("No runs yet")).toBeTruthy();
+  expect(await screen.findByText("No Runs saved")).toBeTruthy();
   expect(screen.queryByRole("alert")).toBeNull();
 });

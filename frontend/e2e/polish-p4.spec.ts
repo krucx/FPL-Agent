@@ -66,7 +66,7 @@ test("team comparison updates after a card drag and has accessible desktop and p
     await route.fulfill({ json: plan });
   });
   await page.setViewportSize({ width: 1280, height: 1500 });
-  await page.goto("/");
+  await page.goto("/?stage=plan");
   const retry = page.getByRole("button", { name: "Retry" });
   if (await retry.isVisible().catch(() => false)) {
     await retry.click();
@@ -95,7 +95,7 @@ test("team comparison updates after a card drag and has accessible desktop and p
 test("keeps each position in one row and captures a positive one-transfer comparison", async ({ page }) => {
   mkdirSync("../docs/screenshots/ui/polish-p4", { recursive: true });
   await page.route("**/api/review", (route) => route.fulfill({ json: screenshotReview }));
-  await page.goto("/");
+  await page.goto("/?stage=plan");
   await expect(page.getByRole("heading", { name: "Gameweek 14" })).toBeVisible();
   await expect(page.locator(".plan-transfer-gain")).toContainText("+3.5 points over");
   await expect(page.getByText("No hit", { exact: true })).toBeVisible();
@@ -139,7 +139,7 @@ test("captures drag hints and aligned responsive pitches in both themes", async 
   mkdirSync("../docs/screenshots/ui/round3-100", { recursive: true });
   await page.route("**/api/review", (route) => route.fulfill({ json: screenshotReview }));
   await page.route("**/api/players", (route) => route.fulfill({ json: searchIndex }));
-  await page.goto("/");
+  await page.goto("/?stage=plan");
   for (const theme of ["light", "dark"] as const) {
     for (const width of [1280, 768, 390] as const) {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
@@ -213,7 +213,7 @@ test("replacement search sends one exact manual transfer", async ({ page }) => {
   let editBody: unknown;
   await page.route("**/api/plans/plan1/edit", async (route) => { editBody = route.request().postDataJSON(); await route.fulfill({ json: { ...screenshotReview.plan, edited_by_owner: true } }); });
   await page.setViewportSize({ width: 1280, height: 1500 });
-  await page.goto("/");
+  await page.goto("/?stage=plan");
   await page.getByRole("region", { name: "Proposed team" }).locator('[data-testid="player-115"]').dragTo(page.getByRole("region", { name: "Proposed team" }).getByRole("button", { name: "Add player to bench" }));
   const search = page.getByRole("combobox", { name: "Replace Palmer with" });
   await search.fill("Expensive MID");
@@ -231,7 +231,7 @@ test("restoring the original player is sent as an exact edit that cancels the tr
   let editBody: unknown;
   await page.route("**/api/plans/plan1/edit", async (route) => { editBody = route.request().postDataJSON(); await route.fulfill({ json: { ...screenshotReview.plan, transfers: [], edited_by_owner: true } }); });
   await page.setViewportSize({ width: 1280, height: 1500 });
-  await page.goto("/");
+  await page.goto("/?stage=plan");
   await page.getByRole("region", { name: "Proposed team" }).locator('[data-testid="player-115"]').dragTo(page.getByRole("region", { name: "Proposed team" }).getByRole("button", { name: "Add player to bench" }));
   const search = page.getByRole("combobox", { name: "Replace Palmer with" });
   await search.fill("Saka");
@@ -245,7 +245,7 @@ test("a bench player can use the Add player slot", async ({ page }) => {
   let editBody: unknown;
   await page.route("**/api/plans/plan1/edit", async (route) => { editBody = route.request().postDataJSON(); await route.fulfill({ json: { ...screenshotReview.plan, edited_by_owner: true } }); });
   await page.setViewportSize({ width: 1280, height: 1500 });
-  await page.goto("/");
+  await page.goto("/?stage=plan");
   await page.getByRole("region", { name: "Proposed team" }).locator('[data-testid="player-113"]').dragTo(page.getByRole("region", { name: "Proposed team" }).getByRole("button", { name: "Add player to bench" }));
   const search = page.getByRole("combobox", { name: "Replace Gordon with" });
   await search.fill("Bowen");
@@ -255,7 +255,7 @@ test("a bench player can use the Add player slot", async ({ page }) => {
 
 test("captain and vice badges drag to XI players but cannot select the other role holder", async ({ page }) => {
   await page.route("**/api/review", (route) => route.fulfill({ json: screenshotReview }));
-  await page.goto("/");
+  await page.goto("/?stage=plan");
   const proposed = page.getByRole("region", { name: "Proposed team" });
   let editBody: unknown;
   await page.route("**/api/plans/plan1/edit", async (route) => { editBody = route.request().postDataJSON(); await route.fulfill({ json: { ...screenshotReview.plan, edited_by_owner: true } }); });
@@ -273,7 +273,7 @@ test("keyboard pickup and drop announces targets and Escape cancels", async ({ p
   await page.route("**/api/review", (route) => route.fulfill({ json: screenshotReview }));
   let editBody: unknown;
   await page.route("**/api/plans/plan1/edit", async (route) => { editBody = route.request().postDataJSON(); await route.fulfill({ json: { ...screenshotReview.plan, edited_by_owner: true } }); });
-  await page.goto("/");
+  await page.goto("/?stage=plan");
   const proposed = page.getByRole("region", { name: "Proposed team" });
   const rice = proposed.locator('[data-testid="player-107"] .card-action');
   await rice.focus();
@@ -304,7 +304,7 @@ test("touch pickup then touch target uses the same manual edit action", async ({
   await touchPage.route("**/api/review", (route) => route.fulfill({ json: screenshotReview }));
   let editBody: unknown;
   await touchPage.route("**/api/plans/plan1/edit", async (route) => { editBody = route.request().postDataJSON(); await route.fulfill({ json: { ...screenshotReview.plan, edited_by_owner: true } }); });
-  await touchPage.goto(`http://127.0.0.1:${process.env.FPL_E2E_PORT ?? "8765"}/`);
+  await touchPage.goto(`http://127.0.0.1:${process.env.FPL_E2E_PORT ?? "8765"}/?stage=plan`);
   const proposed = touchPage.getByRole("region", { name: "Proposed team" });
   await proposed.locator('[data-testid="player-107"]').tap();
   await proposed.locator('[data-testid="player-113"]').tap();
@@ -317,7 +317,7 @@ test("bench-to-bench drag reorders with the exact bench edit", async ({ page }) 
   let editBody: unknown;
   await page.route("**/api/plans/plan1/edit", async (route) => { editBody = route.request().postDataJSON(); await route.fulfill({ json: { ...screenshotReview.plan, edited_by_owner: true } }); });
   await page.setViewportSize({ width: 1280, height: 1500 });
-  await page.goto("/");
+  await page.goto("/?stage=plan");
   const proposed = page.getByRole("region", { name: "Proposed team" });
   await proposed.locator('[data-testid="player-114"]').dragTo(proposed.locator('[data-testid="player-112"]'));
   await expect.poll(() => editBody).toEqual({ bench: [111, 114, 113, 112] });
@@ -327,7 +327,7 @@ test("illegal lineup drop is highlighted with its reason and makes no edit", asy
   await page.route("**/api/review", (route) => route.fulfill({ json: screenshotReview }));
   let editCalled = false;
   await page.route("**/api/plans/plan1/edit", async (route) => { editCalled = true; await route.fulfill({ json: screenshotReview.plan }); });
-  await page.goto("/");
+  await page.goto("/?stage=plan");
   const proposed = page.getByRole("region", { name: "Proposed team" });
   await proposed.locator('[data-testid="player-110"]').dragTo(proposed.locator('[data-testid="player-111"]'));
   await expect(proposed.locator('[aria-live="polite"]')).toContainText("GK players in the XI must be between 1 and 1");

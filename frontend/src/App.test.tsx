@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, expect, test, vi } from "vitest";
 import { App } from "./App";
@@ -7,16 +7,13 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-test("renders three areas and routes legacy links into their areas", async () => {
+test("links the two main areas and keeps the component gallery out of the navigation", () => {
   vi.stubGlobal("fetch", vi.fn(() => new Promise(() => {})));
   render(<MemoryRouter initialEntries={["/"]}><App /></MemoryRouter>);
-  expect(screen.getByRole("link", { name: "This Gameweek" }).getAttribute("href")).toBe("/");
-  expect(screen.getByRole("link", { name: "History" }).getAttribute("href")).toBe("/history");
+  expect(screen.getByRole("link", { name: "Workflow" }).getAttribute("href")).toBe("/");
   expect(screen.getByRole("link", { name: "Settings" }).getAttribute("href")).toBe("/settings");
+  expect(screen.queryByRole("link", { name: "History" })).toBeNull();
   expect(screen.queryByRole("link", { name: "UI components" })).toBeNull();
-  cleanup();
-  render(<MemoryRouter initialEntries={["/retrospective"]}><App /></MemoryRouter>);
-  expect(await screen.findByRole("heading", { name: "Retrospective" })).toBeTruthy();
 });
 
 test("supports Light, Dark and System theme selection persisted in local storage", () => {

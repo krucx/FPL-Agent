@@ -40,7 +40,11 @@ test("during the live Gameweek the Plan is for the next one and the locked one i
     await route.fulfill({ json: { ...real, gameweek: 15, deadline: "2026-12-12T13:30:00Z", gameweek_in_play: 14, plan: { ...real.plan, gameweek: 15 } } });
   });
   await page.route("**/api/runs/latest", (route) => route.fulfill({ json: runFor(15, "done") }));
-  await page.goto("/");
+  await page.route("**/api/preferences/options", async (route) => {
+    const real = await (await route.fetch()).json();
+    await route.fulfill({ json: { ...real, gameweek: 15 } });
+  });
+  await page.goto("/?stage=plan");
   await eachLayout(page, "live", async () => {
     await expect(page.getByRole("heading", { name: "Gameweek 15" })).toBeVisible();
     await expect(page.getByText("Gameweek 14 is in play and locked. This Plan is for Gameweek 15.")).toBeVisible();
@@ -54,7 +58,7 @@ test("during the live Gameweek the Plan is for the next one and the locked one i
 
 test("while FPL has not opened the next Gameweek the page retries instead of failing", async ({ page }) => {
   await page.route("**/api/review", (route) => route.fulfill({ status: 503, json: { detail: { code: "gameweek_not_open", gameweek: 15, message: "FPL has not opened Gameweek 15 yet, retrying." } } }));
-  await page.goto("/");
+  await page.goto("/?stage=plan");
   await eachLayout(page, "lagging", async () => {
     await expect(page.getByRole("status").filter({ hasText: "FPL has not opened Gameweek 15 yet, retrying." })).toBeVisible();
     await expect(page.getByRole("alert")).toHaveCount(0);
@@ -67,7 +71,7 @@ test("an expired Snapshot refreshes itself with a progress bar", async ({ page }
   await page.route("**/api/runs/latest", (route) => route.fulfill({ json: runFor(14, "done") }));
   await page.route("**/api/runs", (route) => { started += 1; return route.fulfill({ status: 202, json: { run_id: "run-15" } }); });
   await page.route("**/api/runs/run-15", (route) => route.fulfill({ json: runFor(15, "running") }));
-  await page.goto("/");
+  await page.goto("/?stage=plan");
   await expect.poll(() => started).toBe(1);
   await eachLayout(page, "refresh", async () => {
     await expect(page.getByText("Gameweek 14 is in play and locked. Getting FPL data for Gameweek 15.")).toBeVisible();

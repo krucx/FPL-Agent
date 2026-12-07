@@ -16,7 +16,7 @@ test("button hierarchy stays visible, accessible, and responsive in both themes"
   const expectAtMostOnePrimary = async (screen: import("@playwright/test").Locator) => {
     expect(await screen.locator(".button-primary:visible").count()).toBeLessThanOrEqual(1);
   };
-  await page.goto("/");
+  await page.goto("/?stage=plan");
   await expect(page.getByRole("heading", { name: "Gameweek 14" })).toBeVisible();
   await expectAtMostOnePrimary(page.locator("main"));
 
@@ -28,7 +28,7 @@ test("button hierarchy stays visible, accessible, and responsive in both themes"
   await expect(page.getByRole("heading", { name: "Shortlist" })).toBeVisible();
   await expectAtMostOnePrimary(page.locator("main"));
 
-  for (const path of ["/history", "/retrospective", "/settings/strategy", "/settings/bets", "/run"]) {
+  for (const path of ["/?stage=data", "/?stage=retrospective", "/?gw=12&stage=runs", "/settings/strategy", "/settings/bets"]) {
     await page.goto(path);
     await expect(page.locator(".page-content")).toBeVisible();
     await expectAtMostOnePrimary(page.locator(".page-content"));
@@ -38,7 +38,7 @@ test("button hierarchy stays visible, accessible, and responsive in both themes"
   const dialog = page.getByRole("dialog", { name: "Add a Conviction bet" });
   await expect(dialog).toBeVisible();
   await expectAtMostOnePrimary(dialog);
-  await page.goto("/");
+  await page.goto("/?stage=plan");
   await expect(page.getByRole("heading", { name: "Gameweek 14" })).toBeVisible();
 
   for (const theme of ["light", "dark"] as const) {

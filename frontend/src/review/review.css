@@ -1,12 +1,8 @@
 .review { max-width: 1120px; margin: 0 auto; padding: 0 16px 48px; }
 .gw-header { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:.5rem 1rem; }
 .gw-header > div:first-child { flex:1 1 18rem; min-width:0; }
-.gw-header h1 { margin:.1rem 0; }
+.gw-header h2 { margin:.1rem 0; }
 .run-status { border:1px solid var(--border); border-radius:999px; padding:.35rem .7rem; background:var(--surface); }
-.gw-steps { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:.5rem; margin:1rem 0 1.5rem; }
-.gw-steps button, .gw-steps a { display:flex; gap:.55rem; align-items:center; text-align:left; min-height:44px; padding:.55rem .75rem; border:1px solid var(--border); border-radius:.65rem; background:var(--surface); color:var(--foreground); text-decoration:none; }
-.gw-steps button[aria-current=step] { border-color:var(--primary); box-shadow:inset 0 -3px var(--primary); font-weight:700; }
-.gw-steps button:first-child { cursor:pointer; }
 .chip-advice { margin:1rem 0; border:1px solid var(--border); border-radius:.65rem; padding:.7rem .9rem; background:var(--surface); }
 .chip-advice summary { cursor:pointer; font-weight:650; }
 .chip-advice section h2 { display:none; }
@@ -135,7 +131,7 @@
 .ok { color: var(--success); }
 button.primary, a.primary { border-radius: .6rem; padding: .55rem 1rem; text-decoration: none; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; font-weight: 650; }
 .run-panel { margin:1rem 0; padding:1rem; border:1px solid var(--border); border-radius:.75rem; background:var(--surface); }
-@media (max-width:520px) { .review { padding-inline:12px; } .gw-header { align-items:flex-start; } .gw-steps button, .gw-steps a { gap:.35rem; padding:.5rem .35rem; font-size:.85rem; } .pitch { padding:6px; gap:4px; } .line { min-height:72px; gap:4px; } .card { font-size:.72rem; padding:4px; width:24%; } .player-title { flex-direction:column; align-items:center; gap:3px; } .player-title strong { display:block; width:100%; min-width:0; text-align:center; white-space:normal; overflow-wrap:normal; word-break:normal; line-height:1.05; } .change-label { font-size:.58rem; } .bench { gap:4px; } .bench-comparison { grid-template-columns:minmax(0,1fr); } .plan-transfer { gap:.3rem; padding:.55rem; } .plan-player { align-items:flex-start; gap:.35rem; } .plan-player .player-avatar { width:2.2rem; height:2.2rem; } .plan-player-copy { font-size:.84rem; } .plan-player-copy > span { font-size:.75rem; } .plan-captains, .plan-stats { grid-template-columns:1fr; } .facts { grid-template-columns:1fr; gap:0; } .facts dd { margin-bottom:.45rem; } .approve-summary { grid-template-columns:1fr; } .fixture-scroll-hint { display:block; } }
+@media (max-width:520px) { .review { padding-inline:12px; } .gw-header { align-items:flex-start; } .pitch { padding:6px; gap:4px; } .line { min-height:72px; gap:4px; } .card { font-size:.72rem; padding:4px; width:24%; } .player-title { flex-direction:column; align-items:center; gap:3px; } .player-title strong { display:block; width:100%; min-width:0; text-align:center; white-space:normal; overflow-wrap:normal; word-break:normal; line-height:1.05; } .change-label { font-size:.58rem; } .bench { gap:4px; } .bench-comparison { grid-template-columns:minmax(0,1fr); } .plan-transfer { gap:.3rem; padding:.55rem; } .plan-player { align-items:flex-start; gap:.35rem; } .plan-player .player-avatar { width:2.2rem; height:2.2rem; } .plan-player-copy { font-size:.84rem; } .plan-player-copy > span { font-size:.75rem; } .plan-captains, .plan-stats { grid-template-columns:1fr; } .facts { grid-template-columns:1fr; gap:0; } .facts dd { margin-bottom:.45rem; } .approve-summary { grid-template-columns:1fr; } .fixture-scroll-hint { display:block; } }
 .edit { margin: 12px 0; }
 .edit label { display: block; margin: 6px 0; }
 @media (max-width:520px) { .plan-transfer { gap:.3rem; padding:.55rem; } .plan-player { align-items:flex-start; gap:.35rem; } .plan-player .player-avatar { width:2.2rem; height:2.2rem; } .plan-player-copy { font-size:.84rem; } .plan-player-copy > span { font-size:.75rem; } .plan-captains, .plan-stats { grid-template-columns:1fr; } .fixture-scroll-hint { display:block; } }

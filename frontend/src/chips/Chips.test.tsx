@@ -96,7 +96,7 @@ test("chip helpers are exclusive and close on outside click or Escape with focus
   expect(document.activeElement).toBe(second);
 
   await user.click(first);
-  await user.click(screen.getByRole("heading", { name: "Gameweek 14" }));
+  await user.click(screen.getByRole("heading", { name: "Plan" }));
   expect(first.getAttribute("aria-expanded")).toBe("false");
   expect(document.activeElement).toBe(first);
 });

@@ -21,11 +21,9 @@ const completedRun = {
 
 test("first-run Plan stays provisional until a Run and stale Approval remains explicit", async ({ page }) => {
   await page.route("**/api/runs/latest", (route) => route.fulfill({ status: 404, json: { detail: "no Run yet" } }));
-  await page.goto("/");
+  await page.goto("/?stage=plan");
   await expect(page.getByText("Provisional Plan · no Run yet")).toBeVisible();
-  await expect(page.getByText("No run yet. Save your preferences, then run.")).toBeVisible();
   await expect(page.getByRole("button", { name: /^Approve$/ })).toBeDisabled();
-  await expect(page.getByRole("button", { name: /3.*Approve/ })).toBeDisabled();
   await expect(page.getByText("Run the recommendation before approving this Plan.")).toBeVisible();
 
   for (const theme of ["light", "dark"] as const) {
@@ -46,7 +44,6 @@ test("first-run Plan stays provisional until a Run and stale Approval remains ex
   }));
   await page.reload();
   await expect(page.getByText(/Plan produced by Run · Dec 4, 2026/)).toBeVisible();
-  await expect(page.getByText(/This Plan was produced by a Run at/)).toBeVisible();
   await expect(page.getByRole("button", { name: /^Approve$/ })).toBeEnabled();
 
   mkdirSync("../docs/screenshots/ui/round3-102", { recursive: true });

@@ -99,7 +99,7 @@ export function PreferencesPage() {
     return <AgentSettingsSection active={active} />;
   };
 
-  return <div className="settings-page"><header className="page-heading"><p className="eyebrow">SETTINGS</p><h1>Settings</h1><p>Shape how each recommendation Run fits your approach.</p><Link className="run-link" to="/run">Start a Run →</Link></header>
+  return <div className="settings-page"><header className="page-heading"><p className="eyebrow">SETTINGS</p><h1>Settings</h1><p>Shape how each recommendation Run fits your approach.</p><Link className="run-link" to="/?stage=data">Start a Run →</Link></header>
     <div className="settings-layout"><aside className="settings-nav" aria-label="Settings sections">{["Preferences", "Agent and app"].map((group) => <details key={group} open><summary>{group}</summary><nav aria-label={group}>{items.filter((item) => item.section === group).map((item) => <NavLink key={item.id} to={`/settings/${item.id}`} aria-current={active === item.id ? "page" : undefined}>{item.label}</NavLink>)}</nav></details>)}</aside>
       <main className="settings-content"><p className="applies-note">Each change applies from the next Run.</p>{error && !error.startsWith("Could not load") && <p className="inline-error" role="alert">Not saved: {error}. Your previous value is still in place.</p>}{body()}{active === "strategy" && <p className="strategy-footer">Preferences always take precedence over the strategy interpretation.</p>}</main>
     </div>{status === "saved" && <div className="save-toast" role="status"><span>Saved</span>{undoValue && <button type="button" onClick={undo}>Undo</button>}</div>}{status === "saving" && <p className="save-indicator" role="status">Saving…</p>}

@@ -29,7 +29,7 @@ test("chip icons show all states, open advice by keyboard, pass axe, and fit des
     body.plan.chip = "bboost";
     await route.fulfill({ response, json: body });
   });
-  await page.goto("/");
+  await page.goto("/?stage=plan");
   await expect(page.getByText("Play Bench Boost")).toBeVisible();
   await page.getByRole("button", { name: "Chip status" }).click();
   const panel = page.getByRole("region", { name: "Chips" });

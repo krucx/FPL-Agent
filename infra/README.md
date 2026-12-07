@@ -49,7 +49,7 @@ The app defaults to dry-run; real FPL writes need the Settings confirmation.
 - **Traces:** the backend sends OTLP/HTTP to `tempo:4318`. LLM calls are `llm.call` spans with
   `llm.model`, `llm.prompt_name`, `llm.prompt_version`, token counts, `llm.cost` and
   `llm.latency_s`. In Grafana open Explore, pick Tempo and search for service `fpl-agent`, or use a
-  Run's Trace link in History. Prompts, responses, credentials and player data are never attached.
+  Run's Trace link in the Workflow's saved Runs. Prompts, responses, credentials and player data are never attached.
 - **Upgrade:** `git pull`, then `make up` rebuilds the image. `/data` survives.
 - **Backup:** `make down`, then archive `FPL_DATA_DIR`. Prometheus, Tempo and Grafana data live in
   named volumes and can be dropped safely; they only hold telemetry.

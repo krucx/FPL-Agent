@@ -2,16 +2,16 @@ import { useCallback, useEffect, useState } from "react";
 import { ApiError, api } from "../api";
 import { ChipPanel } from "../chips/ChipPanel";
 import { ApproveScreen } from "./ApproveScreen";
+import { ChecklistView } from "./ChecklistView";
 import { FixturesSection } from "./FixturesSection";
 import { TeamComparison } from "./TeamComparison";
 import { PlanDiff } from "./PlanDiff";
 import type { EditBody } from "./PlanEditActions";
-import type { Plan, Review } from "./types";
+import type { Checklist, Plan, Review } from "./types";
 import type { Player as SearchPlayer } from "../players/search";
 import type { PlayersIndex, Run } from "../preferences/types";
 import type { Options } from "../preferences/types";
 import { RunPanel } from "../preferences/RunPanel";
-import { ImageWarmupStatus } from "../ui/ImageWarmupStatus";
 import { CollapsibleSection } from "../ui/CollapsibleSection";
 import "./review.css";
 
@@ -33,7 +33,10 @@ let cachedPlayersSnapshotTime: string | null = null;
 let cachedOptions: Options = { gameweek: null, positions: [] };
 export function clearReviewMemoryCache() { cachedReview = null; cachedPlayers = []; cachedPlayersSnapshotTime = null; cachedOptions = { gameweek: null, positions: [] }; }
 
-export function ReviewPage() {
+export type PlanView = "plan" | "approval";
+
+// The Plan and Approval stages. The Workflow owns which one shows; on its own it keeps track itself.
+export function ReviewPage({ view, onView, onApproved, onEdited }: { view?: PlanView; onView?: (view: PlanView) => void; onApproved?: (checklist: Checklist) => void; onEdited?: () => void } = {}) {
   const [review, setReview] = useState<Review | null>(cachedReview);
   const [players, setPlayers] = useState<SearchPlayer[]>(cachedPlayers);
   const [playersSnapshotTime, setPlayersSnapshotTime] = useState<string | null>(cachedPlayersSnapshotTime);
@@ -43,7 +46,10 @@ export function ReviewPage() {
   const [staleReasons, setStaleReasons] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [undoAvailable, setUndoAvailable] = useState(false);
-  const [approving, setApproving] = useState(false);
+  const [ownView, setOwnView] = useState<PlanView>("plan");
+  const [checklist, setChecklist] = useState<Checklist | null>(null);
+  const showing = view ?? ownView;
+  const show = onView ?? setOwnView;
   const [options, setOptions] = useState<Options>(cachedOptions);
   const [latestRun, setLatestRun] = useState<Run | null>(null);
   const [latestRunState, setLatestRunState] = useState<"checking" | "missing" | "available" | "unavailable">("checking");
@@ -114,6 +120,7 @@ export function ReviewPage() {
     try {
       const updated = await api<Plan>(`/plans/${plan.id}/edit`, { method: "POST", body });
       setPlan(updated);
+      onEdited?.();
       if (cachedReview) cachedReview = { ...cachedReview, plan: updated };
       setUndoAvailable(!("reset" in body) && !("undo" in body));
     } catch (e) {
@@ -126,7 +133,7 @@ export function ReviewPage() {
   if (waiting && !review) {
     return (
       <div className="review">
-        <header className="gw-header"><div><p className="eyebrow">NEXT GAMEWEEK</p><h1>{waiting.gameweek ? `Gameweek ${waiting.gameweek}` : "Next Gameweek"}</h1>
+        <header className="gw-header"><div><p className="eyebrow">NEXT GAMEWEEK</p><h2>{waiting.gameweek ? `Gameweek ${waiting.gameweek}` : "Next Gameweek"}</h2>
           <p className="gw-lock-note" role="status">{waiting.message}</p></div></header>
         {waiting.code === "snapshot_expired" && (
           <RunPanel pollMs={2000} playerLabel={(id) => players.find((p) => p.id === id)?.web_name ?? `player ${id}`} positions={options.positions} onRunStart={() => { cachedReview = null; }} onComplete={load} showExplanation={false} runButtonVariant="secondary" autoStart />
@@ -173,38 +180,36 @@ export function ReviewPage() {
       ? "Run status is unavailable. Refresh before approving this Plan."
       : "Run the recommendation before approving this Plan.";
 
-  if (approving) {
+  if (checklist) return <ChecklistView checklist={checklist} />;
+  if (showing === "approval") {
+    if (approvalDisabled) {
+      return <div className="panel"><h2>Approval</h2><p>{approvalReason}</p><button type="button" className="button-secondary" onClick={() => show("plan")}>Back to Plan</button></div>;
+    }
     return (
       <ApproveScreen
         plan={plan}
         chip={review.chips.advice.find((advice) => advice.name === plan.chip) ?? null}
         dryRun={review.dry_run}
         transfersWriteVerified={review.transfers_write_verified}
-        onApproved={() => { cachedReview = null; }}
+        onApproved={(result) => { cachedReview = null; (onApproved ?? setChecklist)(result); }}
         onUpdatedPlan={(updated) => {
           setPlan(updated);
-          setApproving(false);
+          if (cachedReview) cachedReview = { ...cachedReview, plan: updated };
+          show("plan");
         }}
-        onBack={() => setApproving(false)}
+        onBack={() => show("plan")}
       />
     );
   }
   return (
     <div className="review">
-      <header className="gw-header"><div><p className="eyebrow">{lockedGameweek ? "NEXT GAMEWEEK" : "THIS GAMEWEEK"}</p><h1>Gameweek {review.gameweek}</h1>
+      <header className="gw-header"><div><p className="eyebrow">{lockedGameweek ? "NEXT GAMEWEEK" : "THIS GAMEWEEK"}</p><h2>Plan</h2>
         {review.deadline && <p className="muted">Deadline {new Date(review.deadline).toLocaleString()}</p>}
         {lockedGameweek && <>
           <p className="gw-lock-note">Gameweek {lockedGameweek} is in play and locked. This Plan is for Gameweek {review.gameweek}.</p>
           <p className="muted">Projections use the statistics FPL has published so far; Gameweek {lockedGameweek} is not finished, so its results are not final.</p>
         </>}</div>
         <span className="run-status">{runStatus}</span></header>
-      <nav className="gw-steps" aria-label="Gameweek steps">
-        <a href="/swipe">1 <span>Shortlist</span></a>
-        <button type="button" className="button-quiet" aria-current="step">2 <span>Plan</span></button>
-        <button type="button" className="button-quiet" onClick={() => setApproving(true)} disabled={approvalDisabled} aria-describedby={approvalDisabled ? "approval-run-reason" : undefined}>3 <span>Approve</span></button>
-      </nav>
-      <ImageWarmupStatus />
-      <RunPanel pollMs={2000} playerLabel={(id) => players.find((p) => p.id === id)?.web_name ?? `player ${id}`} positions={options.positions} onRunStart={() => { cachedReview = null; setLatestRunState("checking"); }} onComplete={load} showExplanation={false} runButtonVariant="secondary" planGameweek={review.gameweek} />
       {playersSnapshotTime && <p className="muted">Prices as of {new Date(playersSnapshotTime).toLocaleString()}</p>}
       {error && <p role="alert">{error}</p>}
       {staleReasons.length > 0 && <p className="warnings" role="status">The Snapshot changed while this Plan was open. Review it before approval. {staleReasons.join(" ")}</p>}
@@ -216,10 +221,10 @@ export function ReviewPage() {
       <CollapsibleSection id="chip-advice" title="Chip status" defaultOpen={false}>
         <ChipPanel chips={review.chips} showWarnings={false} />
       </CollapsibleSection>
-      {!latestRun?.approved && <a className="button-secondary back-shortlist" href="/swipe">Back to Shortlist</a>}
+      {!latestRun?.approved && <a className="button-secondary back-shortlist" href="/?stage=swipes">Back to Shortlist</a>}
       {approvalDisabled && <p id="approval-run-reason" className="muted">{approvalReason}</p>}
       <p>
-        <button type="button" className="button-primary" onClick={() => setApproving(true)} disabled={approvalDisabled} aria-describedby={approvalDisabled ? "approval-run-reason" : undefined}>
+        <button type="button" className="button-primary" onClick={() => show("approval")} disabled={approvalDisabled} aria-describedby={approvalDisabled ? "approval-run-reason" : undefined}>
           Approve
         </button>
       </p>

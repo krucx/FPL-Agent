@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test";
 import { readFileSync } from "node:fs";
 
 test("run, review, and dry-run approve a grounded Recommendation", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/?stage=data");
   const started = page.waitForResponse((response) => response.url().endsWith("/api/runs") && response.request().method() === "POST");
   await page.getByRole("button", { name: "Run now" }).click();
   const startResponse = await started;
@@ -12,6 +12,7 @@ test("run, review, and dry-run approve a grounded Recommendation", async ({ page
   await expect(page.getByText(/^Finished · Gameweek 14/)).toBeVisible();
 
   await expect(page.getByRole("heading", { name: "Gameweek 14" })).toBeVisible();
+  await page.getByRole("navigation", { name: "Gameweek stages" }).getByRole("link", { name: /^Plan/ }).click();
 
   const plan = page.getByRole("region", { name: "Proposed Plan" });
   await expect(plan.getByRole("group", { name: "Plan summary" }).getByRole("group", { name: /Transfer: out P87, in P99/ })).toBeVisible();

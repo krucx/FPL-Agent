@@ -41,7 +41,7 @@ afterEach(() => {
 
 test("labels the locked Gameweek in play and the Gameweek the Plan is for", async () => {
   render(<ReviewPage />);
-  expect(await screen.findByRole("heading", { name: "Gameweek 15" })).toBeTruthy();
+  expect(await screen.findByRole("heading", { name: "Plan" })).toBeTruthy();
   expect(screen.getByText("Gameweek 14 is in play and locked. This Plan is for Gameweek 15.")).toBeTruthy();
   expect(screen.getByText(/Projections use the statistics FPL has published so far/)).toBeTruthy();
   expect(screen.getByText("NEXT GAMEWEEK")).toBeTruthy();
@@ -77,7 +77,7 @@ test("while FPL has not opened the next Gameweek the page says it is retrying an
   expect(screen.queryByRole("alert")).toBeNull();
   routes["GET /api/review"] = () => ({ json: live });
   vi.advanceTimersByTime(PAST_DEADLINE_RETRY_MS);
-  expect(await screen.findByRole("heading", { name: "Gameweek 15" })).toBeTruthy();
+  expect(await screen.findByRole("heading", { name: "Plan" })).toBeTruthy();
 });
 
 test("Approve says why when FPL does not allow it yet", async () => {
@@ -92,13 +92,13 @@ test("a review already open in the tab refreshes itself once its Deadline has pa
   routes["GET /api/review"] = () => ({ json: review });
   routes["GET /api/runs/latest"] = () => ({ json: run(14) });
   const first = render(<ReviewPage />);
-  await screen.findByRole("heading", { name: "Gameweek 14" });
+  await screen.findByRole("heading", { name: "Plan" });
   first.unmount();
   routes["POST /api/review/revalidate"] = () => ({ status: 409, json: { detail: { code: "snapshot_expired", gameweek_in_play: 14, gameweek: 15, message: "Gameweek 14 is in play and locked. Getting FPL data for Gameweek 15." } } });
   routes["POST /api/runs"] = () => ({ status: 202, json: { run_id: "refresh" } });
   routes["GET /api/runs/refresh"] = () => ({ json: { ...run(15, "running"), run_id: "refresh" } });
   render(<ReviewPage />);
   expect(await screen.findByText("Gameweek 14 is in play and locked. Getting FPL data for Gameweek 15.")).toBeTruthy();
-  expect(screen.queryByRole("heading", { name: "Gameweek 14" })).toBeNull();
+  expect(screen.queryByRole("heading", { name: "Plan" })).toBeNull();
   await waitFor(() => expect(calls).toContain("POST /api/runs"));
 });

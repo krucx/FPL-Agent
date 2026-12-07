@@ -1,8 +1,8 @@
-.retro-page { display: grid; gap: 1.25rem; }
+.retro-page { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.25rem; }
 .retro-heading, .section-heading, .retro-card-heading { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
 .retro-heading { align-items: end; }
 .retro-heading > div > p:last-child { color: var(--muted); margin: 0; }
-.retro-heading h1, .section-heading h2, .retro-card-heading h2 { margin-bottom: 0; }
+.retro-heading h2, .section-heading h2, .retro-card-heading h2 { margin-bottom: 0; }
 .retro-run { white-space: nowrap; }
 .retro-page .panel { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 1.25rem; margin: 0; }
 .retro-trend { display: grid; gap: 1rem; }
@@ -15,7 +15,7 @@
 .retro-table tbody tr:last-child > * { border-bottom: 0; }
 .retro-table tbody th { font-weight: 650; }
 .delta-positive { color: var(--success); font-weight: 700; }
-.retro-reviews, .lesson-list { display: grid; gap: 1rem; }
+.retro-reviews, .lesson-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; }
 .retro-card { display: grid; gap: 1rem; }
 .retro-card-heading { padding-bottom: .85rem; border-bottom: 1px solid var(--border); }
 .retro-card-heading h2 { font-size: 1.15rem; }

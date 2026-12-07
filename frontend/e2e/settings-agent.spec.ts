@@ -81,7 +81,7 @@ test("header theme choice stays selected in Appearance and after reload", async 
   for (const theme of ["light", "dark"] as const) {
     for (const width of [1280, 768, 390] as const) {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
-      await page.goto("/");
+      await page.goto("/?stage=plan");
       await saveSetting(page, () => page.getByRole("combobox", { name: "Theme" }).selectOption(theme));
       await page.getByRole("link", { name: "Settings" }).click();
       await page.getByRole("link", { name: "Appearance and connection" }).click();

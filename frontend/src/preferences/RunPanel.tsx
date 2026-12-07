@@ -105,7 +105,7 @@ export function RunPanel({ pollMs, playerLabel, positions, onComplete, onRunStar
         <p className="hint">The latest Run was for Gameweek {run.gameweek ?? "unknown"}. Run again for Gameweek {planGameweek} before approving this Plan.</p>
        )}
       {run?.failure && <div role="alert" className="failure"><strong>The run failed at the {run.failure.stage} step.</strong><p>{run.failure.message}</p><p>{run.failure.manual_fallback.text} <a href={run.failure.manual_fallback.url} target="_blank" rel="noreferrer">Open FPL transfers</a></p></div>}
-      {run?.status === "done" && <a className="button-secondary" href="/">Open the proposed Plan</a>}
+      {run?.status === "done" && <a className="button-secondary" href="/?stage=plan">Open the proposed Plan</a>}
       {run && <CollapsibleSection id="run-panel-details" title="Run details" defaultOpen={false}>
         <RunDetails run={run} playerLabel={playerLabel} positions={positions} showExplanation={showExplanation} />
       </CollapsibleSection>}

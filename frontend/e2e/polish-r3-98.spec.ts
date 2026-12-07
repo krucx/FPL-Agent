@@ -12,7 +12,7 @@ test("phone team switch keeps Proposed editable, reveals Current, and remembers 
     await route.fulfill({ json: { ...review.plan, xi: review.plan.xi.map((player) => player.id === 2 ? review.plan.bench[1]! : player), bench: [review.plan.bench[0]!, review.plan.xi[1]!], edited_by_owner: true } });
   });
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto("/");
+  await page.goto("/?stage=plan");
   const retry = page.getByRole("button", { name: "Retry" });
   if (await retry.isVisible().catch(() => false)) await retry.click();
 
@@ -40,7 +40,7 @@ test("phone team switch keeps Proposed editable, reveals Current, and remembers 
 test("captures the team comparison at supported widths in light and dark themes", async ({ page }) => {
   mkdirSync("../docs/screenshots/ui/round3-98", { recursive: true });
   await page.route("**/api/review", (route) => route.fulfill({ json: review }));
-  await page.goto("/");
+  await page.goto("/?stage=plan");
   await expect(page.getByRole("heading", { name: "Gameweek 14" })).toBeVisible();
   for (const theme of ["light", "dark"] as const) {
     await page.getByRole("combobox", { name: "Theme" }).selectOption(theme);

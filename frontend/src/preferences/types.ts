@@ -68,6 +68,7 @@ export interface Run {
   started_at: string;
   gameweek: number | null;
   plan: Record<string, unknown> | null;
+  shortlist?: unknown[];
   rules: SolverRules | null;
   explanation: { summary: string; risks: string[]; source: "llm" | "deterministic" } | null;
   notices: string[];

@@ -3,6 +3,7 @@ import { ApiError, api } from "../api";
 import { CollapsibleSection } from "../ui/CollapsibleSection";
 import { ProgressIndicator } from "../ui/ProgressIndicator";
 import type { Position, Run, SolverRules } from "./types";
+import { useSchedule } from "./useSchedule";
 
 interface Props {
   pollMs: number;
@@ -13,14 +14,15 @@ interface Props {
   showExplanation?: boolean;
   runButtonVariant?: "primary" | "secondary";
   planGameweek?: number | null;
-  // Start a Run as soon as the panel opens unless one is already running (an expired Snapshot).
-  autoStart?: boolean;
+  // An expired Snapshot can refresh automatically after the scheduler checks its Gameweek.
+  autoStartGameweek?: number | null;
 }
 
 // Start a Run on demand and show where the latest one stands: its explanation, the solver rules
 // the Preferences became, any notices, or the failure with the manual fallback.
-export function RunPanel({ pollMs, playerLabel, positions, onComplete, onRunStart, showExplanation = true, runButtonVariant = "primary", planGameweek, autoStart = false }: Props) {
-  const [run, setRun] = useState<Run | null>(null);
+export function RunPanel({ pollMs, playerLabel, positions, onComplete, onRunStart, showExplanation = true, runButtonVariant = "primary", planGameweek, autoStartGameweek }: Props) {
+  const [run, setRun] = useState<Run | null>();
+  const schedule = useSchedule();
   const [error, setError] = useState<string | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeRunId = useRef<string | null>(null);
@@ -44,18 +46,17 @@ export function RunPanel({ pollMs, playerLabel, positions, onComplete, onRunStar
         if (r.status === "running") activeRunId.current = r.run_id;
         setRun(r);
         if (r.status === "running") follow(r.run_id);
-        else if (autoStart) void startOnce();
       })
       .catch((e) => {
         if (e instanceof ApiError && e.status === 404) {
-          if (autoStart) void startOnce();
+          setRun(null);
         } else setError((e as Error).message);
       });
     return () => {
       if (timer.current) clearTimeout(timer.current);
     };
-    // autoStart is read once when the panel opens; startOnce guards against a second start.
   }, [follow]);
+
   useEffect(() => {
     if (run?.status === "done" && run.run_id === activeRunId.current) {
       activeRunId.current = null;
@@ -63,13 +64,8 @@ export function RunPanel({ pollMs, playerLabel, positions, onComplete, onRunStar
     }
   }, [run?.run_id, run?.status, onComplete]);
 
-  const startOnce = async () => {
-    if (autoStarted.current) return;
+  const start = useCallback(async () => {
     autoStarted.current = true;
-    await start();
-  };
-
-  async function start() {
     setError(null);
     try {
       const { run_id } = await api<{ run_id: string }>("/runs", { method: "POST" });
@@ -80,15 +76,29 @@ export function RunPanel({ pollMs, playerLabel, positions, onComplete, onRunStar
     } catch (e) {
       setError((e as Error).message);
     }
-  }
+  }, [follow, onRunStart]);
+
+  useEffect(() => {
+    if (schedule?.missed_gameweek === autoStartGameweek && autoStartGameweek != null) {
+      autoStarted.current = true;
+    }
+    if (
+      !autoStarted.current && autoStartGameweek != null &&
+      schedule?.checked_gameweek === autoStartGameweek && schedule.missed_gameweek === null &&
+      run !== undefined && run?.gameweek !== autoStartGameweek &&
+      run?.status !== "running" && run?.status !== "paused"
+    ) void start();
+  }, [autoStartGameweek, run, schedule, start]);
 
   const running = run?.status === "running";
+  const missedGameweek = schedule?.missed_gameweek;
+  const offerStart = missedGameweek != null && run?.status !== "paused" && !running;
   return (
     <section className="run-panel" aria-labelledby="run-heading">
       <div className="run-head">
         <h2 id="run-heading">Recommendation run</h2>
         <button type="button" className={`button-${runButtonVariant}`} onClick={() => void start()} disabled={running}>
-          {running ? "Running…" : run?.status === "failed" ? "Retry run" : "Run now"}
+          {running ? "Running…" : offerStart ? "Start now" : run?.status === "failed" ? "Retry run" : "Run now"}
         </button>
       </div>
       {error && (
@@ -96,7 +106,8 @@ export function RunPanel({ pollMs, playerLabel, positions, onComplete, onRunStar
           {error}
         </p>
       )}
-      {!run && !error && <p className="hint">No run yet. Save your preferences, then run.</p>}
+      {offerStart && <p role="status">The scheduled Run for Gameweek {missedGameweek} was missed while the app was stopped.</p>}
+      {!run && !error && !offerStart && <p className="hint">No run yet. Save your preferences, then run.</p>}
       {running && run.progress && <ProgressIndicator progress={run.progress} />}
       {run?.status === "done" && run.gameweek === planGameweek && (
         <p className="hint">This Plan was produced by a Run at <time dateTime={run.started_at}>{formatRunTime(run.started_at)}</time>.</p>

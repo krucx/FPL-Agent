@@ -81,7 +81,7 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - run: npm run e2e
 
-  # infra/test.sh lints launchd plists with `plutil`, which only exists on macOS.
+  # Check infrastructure scripts on the owner's platform.
   infra:
     name: infra
     runs-on: macos-latest

@@ -6,18 +6,20 @@ The backend scheduler reads the next [Deadline](../GLOSSARY.md#deadline) from th
 
 ## 2. Strategy
 
-The scheduler starts the main Run at the configured lead time (24 hours by default), notifies when its Plan is ready, checks for changed status among planned players and a target price rising above its planned buy price at Deadline minus three hours, then reminds before Deadline if there is no Approval. After a Deadline passes, the scheduler moves to the next Gameweek's Deadline as FPL lists it. While FPL is still rolling over, it retries quietly. It reports only the existing "missed its Deadline" note for the expired Gameweek (see [Past a Deadline](past-deadline.md)). A re-check only runs when those specific changes are detected. For example, a target whose price rose above the Plan's buy price triggers a new Run; an unrelated player's status change does not.
+The scheduler starts the main Run at the configured lead time (24 hours by default), notifies when its Plan is ready, checks for changed status among planned players and a target price rising above its planned buy price at Deadline minus three hours, then reminds before Deadline if there is no Approval. After a Deadline passes, the scheduler moves to the next Gameweek's Deadline as FPL lists it. While FPL is still rolling over, it retries quietly. It reports only the existing "missed its Deadline" note for the expired Gameweek (see [Past a Deadline](past-deadline.md)). If Compose starts after the scheduled recommendation time and the Gameweek is still open, the app offers **Start now**. A re-check only runs when those specific changes are detected. For example, a target whose price rose above the Plan's buy price triggers a new Run; an unrelated player's status change does not.
 
 ## 3. Memory and reasoning
 
-**Deterministic code** compares the old and current signatures, starts the re-check using the original rules, records milestone state in `data/schedule.json`, and sends notifications. It may continue an overdue Swipe Run. This workflow makes no LLM decision itself; a re-check starts the normal Recommendation workflow and its prompts. The scheduler never applies a Plan: Auto-apply was removed, and every FPL write needs Approval and a separate [Apply](apply.md) confirmation.
+**Deterministic code** compares the old and current signatures, starts the re-check using the original rules, records milestone state in `data/schedule.json`, and produces schedule events. Urgent events appear in the backend logs. In-app notifications are tracked in [#151](https://github.com/krucx/FPL-Agent/issues/151). The scheduler may continue an overdue Swipe Run. It makes no LLM decisions itself. A re-check starts the normal Gameweek workflow and its prompts. Every FPL write requires Approval and a separate [Apply](apply.md) confirmation.
 
 ```mermaid
 flowchart LR
   A[Scheduler tick] --> B[Fetch Snapshot and next Deadline]
   B --> C[data/schedule.json milestone state]
   C --> D{Deadline minus configured lead}
-  D -->|due| E[Start main POST /api/runs workflow]
+  D -->|due while running| E[Start main Run]
+  D -->|missed while stopped| S[Offer Start now]
+  S -->|owner clicks| E
   E --> F[Notify when Plan is ready]
   F --> G{Deadline minus 3h: planned status or target price changed?}
   G -->|yes| H[Start re-check Run with original rules]

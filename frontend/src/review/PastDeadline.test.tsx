@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { clearReviewMemoryCache, PAST_DEADLINE_RETRY_MS, ReviewPage } from "./ReviewPage";
 import { review } from "./fixtures";
@@ -20,6 +20,7 @@ beforeEach(() => {
   clearReviewMemoryCache();
   calls = [];
   routes = {
+    "GET /api/schedule": () => ({ json: { checked_gameweek: 15, missed_gameweek: null } }),
     "GET /api/review": () => ({ json: live }),
     "GET /api/runs/latest": () => ({ json: run(15) }),
     "POST /api/review/revalidate": () => ({ json: { stale: false, reasons: [] } }),
@@ -58,6 +59,21 @@ test("an expired Snapshot starts a refresh Run with progress instead of an error
   await waitFor(() => expect(calls).toContain("POST /api/runs"));
   expect(await screen.findByRole("progressbar")).toBeTruthy();
   expect(screen.queryByRole("alert")).toBeNull();
+});
+
+test("a missed scheduled Run waits for Start now even when the Snapshot expired", async () => {
+  routes["GET /api/schedule"] = () => ({ json: { checked_gameweek: 15, missed_gameweek: 15 } });
+  routes["GET /api/review"] = () => ({ status: 409, json: { detail: { code: "snapshot_expired", gameweek: 15, message: "Getting FPL data for Gameweek 15." } } });
+  routes["GET /api/runs/latest"] = () => ({ json: run(14) });
+  routes["POST /api/runs"] = () => ({ status: 202, json: { run_id: "refresh" } });
+  routes["GET /api/runs/refresh"] = () => ({ json: { ...run(15, "running"), run_id: "refresh" } });
+
+  render(<ReviewPage />);
+  const start = await screen.findByRole("button", { name: "Start now" });
+  expect(calls).not.toContain("POST /api/runs");
+  fireEvent.click(start);
+  expect(await screen.findByRole("progressbar")).toBeTruthy();
+  expect(calls.filter((call) => call === "POST /api/runs")).toHaveLength(1);
 });
 
 test("an expired Snapshot follows a Run already in progress rather than starting another", async () => {

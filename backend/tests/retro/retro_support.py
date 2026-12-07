@@ -42,16 +42,41 @@ def picks(
     }
 
 
+# A legal squad for the no-transfer baseline: a 3-4-3 XI, the reserve goalkeeper first on the
+# bench, and 16 and 17 midfielders like 15.
+POSITIONS = dict(enumerate([1, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 1, 2, 2, 3, 3, 3], start=1))
+RECORDED_BOOTSTRAP = Path(__file__).parents[1] / "fixtures" / "bootstrap-static.json"
+PRE_RUN_TEAM = {
+    "player_ids": list(range(1, 16)),
+    "free_transfers": 0,
+    "transfers_made": 0,
+    "hit_points_per_transfer": 4,
+}
+
+
 def final_gameweek(
-    routes: dict[str, Any], *, gameweek: int = GW, final: bool = True, **chosen: Any
+    routes: dict[str, Any],
+    *,
+    gameweek: int = GW,
+    final: bool = True,
+    rules: bool = False,
+    **chosen: Any,
 ) -> None:
+    """`rules` adds FPL's recorded squad rules and real positions, for the baseline comparison."""
+    recorded = json.loads(RECORDED_BOOTSTRAP.read_text())
     routes["/api/bootstrap-static/"] = {
         "events": [{"id": gameweek, "finished": True, "data_checked": final}],
         "elements": [
-            {"id": pid, "web_name": name, "element_type": 3, "team": 1}
+            {
+                "id": pid,
+                "web_name": name,
+                "element_type": POSITIONS[pid] if rules else 3,
+                "team": 1,
+            }
             for pid, name in NAMES.items()
         ],
         "teams": [],
+        **({k: recorded[k] for k in ("element_types", "game_settings")} if rules else {}),
     }
     routes[f"/api/entry/{ENTRY}/event/{gameweek}/picks/"] = picks(**chosen)
     routes[f"/api/entry/{ENTRY}/history/"] = {"current": [{"event": gameweek, "points": 52}]}
@@ -63,7 +88,12 @@ def final_gameweek(
 
 
 def save_run(
-    data_dir: Path, *, gameweek: int = GW, run_id: str = "run-13", **plan: Any
+    data_dir: Path,
+    *,
+    gameweek: int = GW,
+    run_id: str = "run-13",
+    pre_run_team: dict[str, Any] | None = None,
+    **plan: Any,
 ) -> AgentStore:
     """The agent's recommendation: sell 15, buy 16, captain 2, vice 3."""
     store = AgentStore(data_dir / "agent.db")
@@ -83,6 +113,7 @@ def save_run(
                 **plan,
             },
             projections={str(pid): {"by_gameweek": {str(gameweek): 4.0}} for pid in NAMES},
+            pre_run_team=pre_run_team,
         )
     )
     return store

@@ -12,16 +12,22 @@ import httpx
 from fpl_agent.fpl_client import FplClient
 from fpl_agent.retro import RetrospectiveService
 from fpl_agent.workflow.store import AgentStore, Run
-from plan_helpers import OWNED_IDS
+from plan_helpers import OWNED_IDS, snapshot
 
 ENTRY = 1
 FINISHED = (11, 12, 13)
+# The owner's 15 as a legal 3-4-3 with the reserve goalkeeper first on the bench.
+PRE_RUN_XI = [10, 11, 21, 31, 14, 24, 34, 44, 67, 77, 87]
+PRE_RUN_BENCH = [20, 41, 51, 54]
+# Each Plan sells midfielder 54 for 64 and starts 64 instead of 44.
+SOLD, BOUGHT = 54, 64
+PLAN_XI = [10, 11, 21, 31, 14, 24, 34, BOUGHT, 67, 77, 87]
+PLAN_BENCH = [20, 41, 51, 44]
 
 
 def finished_gameweeks(data_dir: Path, players: list[dict[str, Any]]) -> RetrospectiveService:
-    xi, bench = OWNED_IDS[:11], OWNED_IDS[11:]
-    captain, vice, chosen = xi[4], xi[5], xi[7]
-    bought = next(p["id"] for p in players if p["id"] not in OWNED_IDS)
+    assert sorted([*PRE_RUN_XI, *PRE_RUN_BENCH]) == sorted(OWNED_IDS)
+    captain, vice, chosen = 31, 21, 14
     store = AgentStore(data_dir / "agent.db")
     for gw in FINISHED:
         store.save_run(
@@ -31,13 +37,19 @@ def finished_gameweeks(data_dir: Path, players: list[dict[str, Any]]) -> Retrosp
                 started_at=f"2026-09-{gw:02d}T10:00:00+00:00",
                 gameweek=gw,
                 plan={
-                    "transfers": [{"out_id": bench[-1], "in_id": bought}],
-                    "starting_xi": xi,
-                    "bench": bench,
+                    "transfers": [{"out_id": SOLD, "in_id": BOUGHT}],
+                    "starting_xi": PLAN_XI,
+                    "bench": PLAN_BENCH,
                     "captain": captain,
                     "vice_captain": vice,
                 },
                 projections={str(p["id"]): {"by_gameweek": {str(gw): 4.0}} for p in players},
+                pre_run_team={
+                    "player_ids": OWNED_IDS,
+                    "free_transfers": 1,
+                    "transfers_made": 0,
+                    "hit_points_per_transfer": 4,
+                },
             )
         )
 
@@ -53,9 +65,10 @@ def finished_gameweeks(data_dir: Path, players: list[dict[str, Any]]) -> Retrosp
                 "is_captain": pid == chosen,
                 "is_vice_captain": pid == vice,
             }
-            for position, pid in enumerate(OWNED_IDS, start=1)
+            for position, pid in enumerate([*PRE_RUN_XI, *PRE_RUN_BENCH], start=1)
         ],
     }
+    rules = snapshot(players).bootstrap
     routes: dict[str, Any] = {
         "/api/bootstrap-static/": {
             "events": [
@@ -64,6 +77,7 @@ def finished_gameweeks(data_dir: Path, players: list[dict[str, Any]]) -> Retrosp
             ],
             "elements": players,
             "teams": [],
+            **{k: rules[k] for k in ("element_types", "game_settings")},
         },
         "/api/fixtures/": [],
         f"/api/entry/{ENTRY}/history/": {"current": [{"event": g, "points": 52} for g in FINISHED]},
@@ -72,7 +86,13 @@ def finished_gameweeks(data_dir: Path, players: list[dict[str, Any]]) -> Retrosp
     for gw in FINISHED:
         routes[f"/api/entry/{ENTRY}/event/{gw}/picks/"] = picks
         routes[f"/api/event/{gw}/live/"] = {
-            "elements": [{"id": p["id"], "stats": {"total_points": 3}} for p in players]
+            "elements": [
+                {
+                    "id": p["id"],
+                    "stats": {"total_points": 8 if p["id"] == BOUGHT else 3, "minutes": 90},
+                }
+                for p in players
+            ]
         }
     transport = httpx.MockTransport(
         lambda request: (

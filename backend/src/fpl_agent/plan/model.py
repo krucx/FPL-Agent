@@ -18,6 +18,8 @@ class Team:
     players: tuple[OwnedPlayer, ...]
     bank: int
     free_transfers: int
+    transfers_made: int | None = None
+    hit_points_per_transfer: int | None = None
 
 
 @dataclass(frozen=True)

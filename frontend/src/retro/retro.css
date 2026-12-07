@@ -27,9 +27,11 @@
 .retro-metrics dt { color: var(--muted); font-size: .8rem; }
 .retro-metrics dd { margin: 0; font-size: 1.05rem; font-weight: 700; }
 .metric-detail { color: var(--muted); font-size: .78rem; font-weight: 500; }
-.owner-decisions, .retro-narrative { padding-top: .9rem; border-top: 1px solid var(--border); }
-.owner-decisions h3, .retro-narrative h3 { margin: 0 0 .4rem; font-size: .96rem; }
-.owner-decisions p, .retro-narrative p { margin: .3rem 0; }
+.owner-decisions, .retro-narrative, .baseline-comparison { padding-top: .9rem; border-top: 1px solid var(--border); }
+.owner-decisions h3, .retro-narrative h3, .baseline-comparison h3 { margin: 0 0 .4rem; font-size: .96rem; }
+.owner-decisions p, .retro-narrative p, .baseline-comparison p { margin: .3rem 0; }
+.baseline-comparison .retro-metrics { margin: .5rem 0; }
+.baseline-fallbacks { margin: .3rem 0; padding-left: 1.2rem; }
 .retro-narrative strong { margin-right: .25rem; }
 .retro-review { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; }
 .retro-review p { margin: 0; }

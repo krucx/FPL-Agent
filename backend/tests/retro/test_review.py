@@ -4,7 +4,16 @@ import threading
 
 import pytest
 from fastapi.testclient import TestClient
-from retro_support import ENTRY, GW, NAMES, applied, approve, final_gameweek, save_run
+from retro_support import (
+    ENTRY,
+    GW,
+    NAMES,
+    PRE_RUN_TEAM,
+    applied,
+    approve,
+    final_gameweek,
+    save_run,
+)
 
 from fpl_agent.api import create_app
 from fpl_agent.retro import RetrospectiveService
@@ -66,6 +75,61 @@ def test_a_plan_that_was_never_approved_is_still_reviewed(api, service, routes, 
     assert decisions["approved"] is None
     assert decisions["recommended"]["captain"] == NAMES[2]
     assert decisions["actual"]["captain"] == NAMES[2]
+
+
+# ---- Net points against the no-transfer baseline (#158) -------------------------------------
+
+
+def test_an_unplayed_plan_is_replayed_against_the_no_transfer_baseline(
+    api, service, routes, tmp_path
+):
+    final_gameweek(routes, rules=True)
+    save_run(tmp_path, pre_run_team=PRE_RUN_TEAM)
+
+    service.run_finalized()
+
+    doc = report(api)
+    assert doc["actual_net_points"] == 52
+    # Both score 11 x 2 + captain 2; only the Plan pays the 4-point hit for selling 15.
+    assert doc["baseline_comparison"] == {
+        "available": True,
+        "plan": {"net_points": 20, "source": "replay", "hit_cost": 4, "chip": None},
+        "baseline": {"net_points": 24, "source": "replay", "hit_cost": 0, "chip": None},
+        "delta": -4,
+        "result": "loss",
+        "chip_effect": None,
+        "fallbacks": [f"{NAMES[15]} replaces {NAMES[16]} at bench position 4."],
+    }
+
+
+def test_an_applied_plan_that_fpl_still_matches_uses_the_fpl_result(api, service, routes, tmp_path):
+    final_gameweek(routes, rules=True, bench=[12, 13, 14, 16])
+    routes[f"/api/entry/{ENTRY}/transfers/"] = [{"event": GW, "element_out": 15, "element_in": 16}]
+    routes[f"/api/entry/{ENTRY}/event/{GW}/picks/"]["entry_history"]["event_transfers_cost"] = 4
+    save_run(tmp_path, pre_run_team=PRE_RUN_TEAM)
+    approve(tmp_path, captain=2)
+    applied(tmp_path)
+
+    service.run_finalized()
+
+    comparison = report(api)["baseline_comparison"]
+    # FPL's 52 points less its 4-point hit, against the baseline's 24.
+    assert comparison["plan"] == {"net_points": 48, "source": "fpl", "hit_cost": 4, "chip": None}
+    assert (comparison["delta"], comparison["result"]) == (24, "win")
+
+
+def test_a_run_without_its_pre_run_team_shows_the_comparison_as_unavailable(
+    api, service, routes, tmp_path
+):
+    final_gameweek(routes, rules=True)
+    save_run(tmp_path)
+
+    service.run_finalized()
+
+    assert report(api)["baseline_comparison"] == {
+        "available": False,
+        "reason": "The pre-Run squad and transfer state were not saved.",
+    }
 
 
 # ---- The owner's decisions against the agent's recommendation -------------------------------

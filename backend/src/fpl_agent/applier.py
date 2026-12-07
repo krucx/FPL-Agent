@@ -440,6 +440,8 @@ class SignedInTeam:
                 tuple(OwnedPlayer(int(p["element"]), int(p["selling_price"])) for p in picks),
                 int(transfers["bank"]),
                 int(transfers["limit"]),
+                transfers_made=transfers.get("made"),
+                hit_points_per_transfer=transfers.get("cost"),
             ),
             next((int(p["element"]) for p in picks if p.get("is_captain")), None),
             next((int(p["element"]) for p in picks if p.get("is_vice_captain")), None),

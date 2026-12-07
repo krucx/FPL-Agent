@@ -64,6 +64,8 @@ class Run:
     sources: list[dict[str, Any]] = field(default_factory=list)
     # A Gameweek-only Strategy override; None means the saved default applies.
     strategy_override: dict[str, Any] | None = None
+    # The squad and transfer state the Run started from, for the no-transfer baseline.
+    pre_run_team: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         doc = asdict(self)

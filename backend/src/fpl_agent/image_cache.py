@@ -180,6 +180,7 @@ class ImageCache:
         *,
         priority_players: list[int] | None = None,
         progress: Callable[[int, int], None] | None = None,
+        stop: threading.Event | None = None,
     ) -> WarmResult:
         boot = snapshot.bootstrap
         player_prefix = player_photo_prefix(snapshot)
@@ -220,13 +221,17 @@ class ImageCache:
         completed = present + known_missing
         if progress:
             progress(completed, total)
+        results: list[tuple[tuple[str, str], bool]] = []
         with ThreadPoolExecutor(max_workers=self._workers) as pool:
             futures = {
                 pool.submit(self.fetch, *asset, player_prefix=player_prefix): asset
                 for asset in eligible
+                if stop is None or not stop.is_set()
             }
-            results: list[tuple[tuple[str, str], bool]] = []
             for future in as_completed(futures):
+                if stop is not None and stop.is_set():
+                    pool.shutdown(cancel_futures=True)
+                    break
                 asset = futures[future]
                 results.append((asset, future.result()))
                 completed += 1

@@ -7,8 +7,6 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
-from fpl_agent.api.serve import add_parser as add_serve_parser
-from fpl_agent.api.serve import run as run_serve
 from fpl_agent.fpl_client import FplApiError, FplClient
 from fpl_agent.health import scan
 from fpl_agent.image_cache import ImageCache
@@ -18,8 +16,6 @@ from fpl_agent.shadow_cli import add_parser as add_shadow_parser
 from fpl_agent.shadow_cli import run as run_shadow_report
 from fpl_agent.snapshot import SnapshotStore, StaleSnapshotError, build_snapshot, validate
 from fpl_agent.telemetry import setup_tracing
-from fpl_agent.workflow.cli import add_parser as add_run_parser
-from fpl_agent.workflow.cli import run as run_workflow
 
 
 def main(
@@ -42,19 +38,13 @@ def main(
         "--data-dir", type=Path, default=argparse.SUPPRESS
     )
     add_plan_parser(sub)
-    add_run_parser(sub)
     add_shadow_parser(sub)
-    add_serve_parser(sub)
     # allow --data-dir after the subcommand too
     for s in (snapshot_parser, sub.choices["health"]):
         s.add_argument("--data-dir", type=Path, default=argparse.SUPPRESS)
     args = p.parse_args(argv)
     if args.cmd == "plan":
         return run_plan(args)
-    if args.cmd == "run":
-        return run_workflow(args)
-    if args.cmd == "serve":
-        return run_serve(args)
     if args.cmd == "shadow-report":
         return run_shadow_report(args, client=client or FplClient())
     if args.cmd in {"warm-images", "image-status"}:

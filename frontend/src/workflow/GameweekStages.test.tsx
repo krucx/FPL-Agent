@@ -83,6 +83,22 @@ test("with no Run, Data offers a single Start now action that begins at Data", a
   expect(await screen.findByRole("table", { name: "Data sources" })).toBeTruthy();
 });
 
+test("a missed schedule in Data waits for the owner to start the Run", async () => {
+  const user = userEvent.setup();
+  routes["GET /api/schedule"] = () => ({ json: { checked_gameweek: 14, missed_gameweek: 14 } });
+  routes["GET /api/runs/latest"] = () => ({ status: 404, json: { detail: "no Run yet" } });
+  routes["GET /api/runs?limit=500"] = () => ({ json: [] });
+  routes["POST /api/runs"] = () => ({ json: { run_id: "r14" } });
+
+  open("/?stage=data");
+  await screen.findByText("The scheduled Run for Gameweek 14 was missed while the app was stopped.");
+  expect(calls).not.toContain("POST /api/runs");
+  routes["GET /api/runs/latest"] = () => ({ json: atStrategy() });
+  await user.click(screen.getByRole("button", { name: "Start now" }));
+  expect(await screen.findByRole("link", { name: "Continue to Strategy" })).toBeTruthy();
+  expect(calls.filter((call) => call === "POST /api/runs")).toHaveLength(1);
+});
+
 test("Data shows each source's status and freshness, and warns about optional sources", async () => {
   routes["GET /api/runs/latest"] = () => ({ json: atStrategy() });
   open("/?stage=data");

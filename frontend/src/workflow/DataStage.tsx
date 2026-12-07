@@ -4,6 +4,7 @@ import { api } from "../api";
 import { RunHistory } from "../history/RunHistory";
 import { RunDetails } from "../preferences/RunPanel";
 import type { DataSource, PlayersIndex, Position, Run } from "../preferences/types";
+import { useSchedule } from "../preferences/useSchedule";
 import { CollapsibleSection } from "../ui/CollapsibleSection";
 import { ImageWarmupStatus } from "../ui/ImageWarmupStatus";
 import { ProgressIndicator } from "../ui/ProgressIndicator";
@@ -16,12 +17,14 @@ export function DataStage({ gameweek, run, positions, onStarted, onChanged }: {
   gameweek: number | null; run: Run | null; positions: Position[]; onStarted: () => void; onChanged: () => void;
 }) {
   const [players, setPlayers] = useState<PlayersIndex | null>(null);
+  const schedule = useSchedule();
   useEffect(() => { void api<PlayersIndex>("/players").then(setPlayers).catch(() => undefined); }, []);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const label = (id: number) => players?.players.find((player) => player.id === id)?.web_name ?? `player ${id}`;
   const active = run?.status === "running" || run?.status === "paused";
   const dataFailed = run?.status === "failed" && (run.stages?.data === "failed" || run.failure?.stage === "fetch");
+  const missedSchedule = gameweek !== null && schedule?.missed_gameweek === gameweek && !active && !dataFailed;
 
   async function act(path: string, after: () => void) {
     setBusy(true); setError("");
@@ -41,7 +44,8 @@ export function DataStage({ gameweek, run, positions, onStarted, onChanged }: {
       </div>
       <p className="muted">A Run starts here, whether you start it now or the schedule does. It fetches current FPL data and your squad, then waits for your Strategy.</p>
       {error && <p role="alert" className="error">{error}</p>}
-      {!run && <p className="hint">No Run for this Gameweek yet.</p>}
+      {missedSchedule && <p role="status">The scheduled Run for Gameweek {gameweek} was missed while the app was stopped.</p>}
+      {!run && !missedSchedule && <p className="hint">No Run for this Gameweek yet.</p>}
       {run?.status === "running" && run.progress && run.stages?.data !== "done" && <ProgressIndicator progress={run.progress} />}
       {run?.status === "failed" && run.failure && <div role="alert" className="failure">
         <strong>{dataFailed ? "Required data is unavailable, so the Plan cannot be prepared." : `The Run failed at the ${run.failure.stage} step.`}</strong>

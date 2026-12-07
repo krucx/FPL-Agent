@@ -41,4 +41,4 @@ up:
 	docker compose -f compose.yaml up --build -d --remove-orphans
 
 down:
-	docker compose -f compose.yaml down --remove-orphans
+	docker compose -f compose.yaml --profile evaluation down --remove-orphans

@@ -2,15 +2,15 @@ import type { Run, WorkflowStage } from "../preferences/types";
 
 // The stage map's one source of truth. A Run reports its own stage and each stage's status
 // (backend: fpl_agent.workflow.stages); the later stages follow Approval.
-export type StageId = "data" | "strategy" | "swipes" | "plan" | "approval" | "apply" | "retrospective" | "runs";
+export type StageId = "data" | "prior_retrospective" | "strategy" | "swipes" | "plan" | "approval" | "apply" | "retrospective" | "runs";
 export type StageState = "Done" | "Current" | "Upcoming" | "Saved" | "Pending" | "Empty" | "Bypassed" | "Stale" | "Failed" | "To review";
 // A generated Retrospective is pending review until the owner selects Done.
 export type RetroState = "review" | "done";
 export interface Stage { id: StageId; label: string; state: StageState; current?: boolean }
 
-const LABELS: Record<StageId, string> = { data: "Data", strategy: "Strategy", swipes: "Swipes", plan: "Plan", approval: "Approval", apply: "Apply", retrospective: "Retrospective", runs: "Runs" };
-const CURRENT_WEEK: StageId[] = ["data", "strategy", "swipes", "plan", "approval", "apply", "retrospective"];
-const RUN_STAGES: WorkflowStage[] = ["data", "strategy", "swipes", "plan"];
+export const LABELS: Record<StageId, string> = { data: "Data", prior_retrospective: "Prior Retrospective", strategy: "Strategy", swipes: "Swipes", plan: "Plan", approval: "Approval", apply: "Apply", retrospective: "Retrospective", runs: "Runs" };
+const CURRENT_WEEK: StageId[] = ["data", "prior_retrospective", "strategy", "swipes", "plan", "approval", "apply", "retrospective"];
+const RUN_STAGES: WorkflowStage[] = ["data", "prior_retrospective", "strategy", "swipes", "plan"];
 
 // The latest Run only counts for the Gameweek it was started for. A Run that has not
 // read FPL yet has no Gameweek and counts for the current one.
@@ -35,8 +35,10 @@ export function currentStage(run: Run | null): StageId {
 }
 
 export function currentWeekStages(run: Run | null, retrospective?: RetroState): Stage[] {
-  const current = CURRENT_WEEK.indexOf(currentStage(run));
-  return CURRENT_WEEK.map((id, index) => {
+  // The prior Retrospective appears only for a Run that showed it.
+  const ids = CURRENT_WEEK.filter((id) => id !== "prior_retrospective" || run?.stages?.prior_retrospective);
+  const current = ids.indexOf(currentStage(run));
+  return ids.map((id, index) => {
     const status = RUN_STAGES.includes(id as WorkflowStage) ? run?.stages?.[id as WorkflowStage] : undefined;
     const state: StageState = id === "retrospective" && retrospective ? retrospectiveState(retrospective)
       : status === "failed" ? "Failed"

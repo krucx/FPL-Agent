@@ -8,11 +8,12 @@ import { RunHistory } from "../history/RunHistory";
 import type { Run } from "../preferences/types";
 import { ApplyStage } from "./ApplyStage";
 import { DataStage } from "./DataStage";
+import { PriorRetrospectiveStage } from "./PriorRetrospectiveStage";
 import { SavedPlan } from "./SavedPlan";
 import { StageMap } from "./StageMap";
 import { StrategyStage } from "./StrategyStage";
 import { WorkflowProgress } from "./WorkflowProgress";
-import { currentStage, currentWeekStages, pastWeekStages, runFor, type StageId } from "./stages";
+import { currentStage, currentWeekStages, LABELS, pastWeekStages, runFor, type RetroState, type StageId } from "./stages";
 import { clearWorkflowCache, useWorkflow, type RunRecord } from "./useWorkflow";
 
 export function clearWorkflowMemory() { clearWorkflowCache(); }
@@ -62,7 +63,7 @@ export function WorkflowPage() {
       <section className="workflow-stage-content" aria-label={`${stages.find((stage) => stage.id === selected)!.label} stage`}>
         {past
           ? <PastStage stage={selected} gameweek={gameweek!} savedRun={savedRun} loading={runs === null} onReviewChanged={refreshRetrospectives} />
-          : <CurrentStage stage={selected} gameweek={current} run={run} positions={options.positions} finished={finished} go={go} refresh={refresh} onReviewChanged={refreshRetrospectives} />}
+          : <CurrentStage stage={selected} gameweek={current} run={run} retrospectives={retrospectives} positions={options.positions} finished={finished} go={go} refresh={refresh} onReviewChanged={refreshRetrospectives} />}
       </section>
     }
   </div>;
@@ -76,12 +77,19 @@ function PastStage({ stage, gameweek, savedRun, loading, onReviewChanged }: { st
   return <SavedPlan plan={savedRun.plan} startedAt={savedRun.started_at} approved={Boolean(savedRun.approved)} />;
 }
 
-function CurrentStage({ stage, gameweek, run, positions, finished, go, refresh, onReviewChanged }: {
-  stage: StageId; gameweek: number | null; run: Run | null;
+function CurrentStage({ stage, gameweek, run, retrospectives, positions, finished, go, refresh, onReviewChanged }: {
+  stage: StageId; gameweek: number | null; run: Run | null; retrospectives: Record<number, RetroState>;
   positions: Parameters<typeof DataStage>[0]["positions"]; finished: number;
   go: (stage: StageId) => void; refresh: () => void; onReviewChanged: () => void;
 }) {
   if (stage === "data") return <DataStage gameweek={gameweek} run={run} positions={positions} onStarted={() => { clearReviewMemoryCache(); refresh(); }} onChanged={() => { clearReviewMemoryCache(); refresh(); }} />;
+  if (stage === "prior_retrospective" && run?.prior_retrospective_gameweek) {
+    return <PriorRetrospectiveStage key={run.run_id} run={run} reviewed={retrospectives[run.prior_retrospective_gameweek] === "done"} onReviewChanged={onReviewChanged}
+      onContinued={() => { clearReviewMemoryCache(); go("strategy"); refresh(); }} />;
+  }
+  if ((stage === "strategy" || stage === "swipes") && run?.stages?.prior_retrospective === "waiting") {
+    return <Locked message={`Review Gameweek ${run.prior_retrospective_gameweek}'s Retrospective first, or acknowledge continuing without it.`} action="Go to Prior Retrospective" onAction={() => go("prior_retrospective")} />;
+  }
   if (stage === "strategy") return <StrategyStage run={run} onChanged={() => { clearReviewMemoryCache(); refresh(); }} />;
   if (stage === "swipes") {
     if (!run) return <Locked message="Start a Run in Data first. It prepares the Shortlist." action="Go to Data" onAction={() => go("data")} />;
@@ -112,7 +120,7 @@ function PlanNotReady({ run, go }: { run: Run | null; go: (stage: StageId) => vo
   if (run.stages?.plan === "stale") return <Locked message="This Plan is stale: an earlier input changed after it was generated. It is generated again after you review Swipes or continue." action="Go to Swipes" onAction={() => go("swipes")} />;
   if (run.stages?.plan === "running") return <p className="panel" role="status">Preparing the Plan…</p>;
   const next = currentStage(run);
-  return <Locked message="The Plan is generated after Swipes or an acknowledged Continue." action={`Go to ${next === "strategy" ? "Strategy" : next === "data" ? "Data" : "Swipes"}`} onAction={() => go(next)} />;
+  return <Locked message="The Plan is generated after Swipes or an acknowledged Continue." action={`Go to ${LABELS[next === "plan" ? "swipes" : next]}`} onAction={() => go(next === "plan" ? "swipes" : next)} />;
 }
 
 // Moving past an unreviewed Strategy needs the owner's acknowledgement; the saved Strategy applies.

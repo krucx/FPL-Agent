@@ -10,9 +10,11 @@ The Run takes a [Snapshot](../GLOSSARY.md#snapshot) from FPL's `/bootstrap-stati
 
 Preferences contain the owner's [Strategy](../GLOSSARY.md#strategy), preset, [Conviction bets](../GLOSSARY.md#conviction-bet), formation, [Hit](../GLOSSARY.md#hit) policy, and [Horizon](../GLOSSARY.md#horizon). The preset provides default rules; Strategy text and other preferences are interpreted into bounded planning rules. A [Lock](../GLOSSARY.md#lock) requires a player in the squad (or prevents selling an owned player); a [Ban](../GLOSSARY.md#ban) requires the player out. The optimiser applies those rules when choosing the [Plan](../GLOSSARY.md#plan). For example, a two-player outgoing transfer is considered against its hit and projected gain over the Horizon, subject to squad legality from the Snapshot.
 
-After Data the Run waits at Strategy. `POST /api/runs/{run_id}/strategy` with no body continues with the saved default; `{"override": {"strategy", "presets", "horizon"}}` applies a Gameweek-only override that never changes Settings; `{"bypass": true}` records an acknowledged Bypass of the Strategy review. Revisiting Strategy after Swipes or the Plan reruns the Run from Strategy on the same Snapshot and marks Swipes and the Plan stale until they are recomputed. An approved Plan locks its Strategy. A recheck Run, which reuses earlier rules, does not wait at Strategy.
+After Data, the Run checks the previous Gameweek's [Retrospective](retrospective-lessons.md). When that Gameweek has final results and its report is not reviewed, the Run waits at `prior_retrospective` before Strategy, and generates the report if there is none yet. `POST /api/runs/{run_id}/prior-retrospective` with `{"action": "reviewed"}` continues after Done; `{"action": "bypass", "acknowledged": true}` continues without it. Gameweek 1, provisional results, a Gameweek with no recorded choices and an already reviewed report go straight to Strategy. This Run uses that Gameweek's Lessons only when its report was reviewed before the Run continued; a Bypass, provisional results or a later Done do not change that.
 
-The Run summary carries `stage` (the stage that needs attention) and `stages` (`data`, `strategy`, `swipes` and `plan`, each `pending`, `running`, `waiting`, `done`, `bypassed`, `stale` or `failed`). The stage map and progress display read these.
+Then the Run waits at Strategy. `POST /api/runs/{run_id}/strategy` with no body continues with the saved default; `{"override": {"strategy", "presets", "horizon"}}` applies a Gameweek-only override that never changes Settings; `{"bypass": true}` records an acknowledged Bypass of the Strategy review. Revisiting Strategy after Swipes or the Plan reruns the Run from Strategy on the same Snapshot and marks Swipes and the Plan stale until they are recomputed. An approved Plan locks its Strategy. A recheck Run, which reuses earlier rules, waits at neither the prior Retrospective nor Strategy.
+
+The Run summary carries `stage` (the stage that needs attention) and `stages` (`data`, `prior_retrospective` when the Run waited there, `strategy`, `swipes` and `plan`, each `pending`, `running`, `waiting`, `done`, `bypassed`, `stale` or `failed`). The stage map and progress display read these.
 
 ## 3. Memory and reasoning
 
@@ -22,7 +24,7 @@ In the Data stage, the optional odds adapter requests EPL 1X2 and, where listed,
 
 Manual and scheduled starts share one active Run. `agent.db` keeps the current checkpoint at
 task boundaries and Swipe waits, including after the Run finishes or fails. On startup the
-app resumes interrupted work and restores Strategy and Swipe waits. If the Swipe wait is still open at the Swipe cutoff before the Deadline, the Run continues with Swipes bypassed and the agent's Shortlist. A Strategy wait never continues on its own. `POST /api/runs/{run_id}/retry` retries
+app resumes interrupted work and restores prior Retrospective, Strategy and Swipe waits. If the Swipe wait is still open at the Swipe cutoff before the Deadline, the Run continues with Swipes bypassed and the agent's Shortlist. A prior Retrospective or Strategy wait never continues on its own. `POST /api/runs/{run_id}/retry` retries
 the current failed Run from its checkpoint. Starting another Run replaces the checkpoint and
 preserves Run history. On upgrade, the latest Run's checkpoint is kept and earlier interrupted
 Runs are marked as superseded in history.
@@ -31,7 +33,8 @@ Runs are marked as superseded in history.
 flowchart LR
   A[POST /api/runs] --> B[fetch: FPL Snapshot, team and optional sources]
   B --> C[data/snapshots plus agent.db checkpoint]
-  C --> S[Strategy pause; default, override or acknowledged bypass]
+  C --> R[prior Retrospective pause when final and unreviewed]
+  R --> S[Strategy pause; default, override or acknowledged bypass]
   S --> D[interpret Preferences with LLM]
   D --> E[project points and apply Lessons]
   E --> F[shortlist candidates and optional grounded reasons]

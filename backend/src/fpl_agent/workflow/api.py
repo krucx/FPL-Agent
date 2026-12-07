@@ -34,6 +34,23 @@ class ContinueBody(BaseModel):
     acknowledged: bool = False
 
 
+class PriorRetrospectiveBody(ContinueBody):
+    action: Literal["reviewed", "bypass"]
+
+
+@workflow_router.post("/runs/{run_id}/prior-retrospective")
+def resolve_prior_retrospective(
+    run_id: str, body: PriorRetrospectiveBody, request: Request
+) -> dict[str, Any]:
+    bypass = body.action == "bypass"
+    if bypass and not body.acknowledged:
+        raise HTTPException(409, "acknowledge continuing without the Retrospective")
+    try:
+        return _svc(request).resolve_prior_retrospective(run_id, bypass=bypass)
+    except (ValueError, RunInProgress) as e:
+        raise HTTPException(409, str(e)) from e
+
+
 @workflow_router.put("/runs/{run_id}/swipes")
 def save_swipes(run_id: str, body: SwipeBody, request: Request) -> dict[str, Any]:
     try:

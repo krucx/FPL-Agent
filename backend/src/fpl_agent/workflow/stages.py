@@ -13,9 +13,8 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any, Literal
 
-StageId = Literal["data", "strategy", "swipes", "plan"]
+StageId = Literal["data", "prior_retrospective", "strategy", "swipes", "plan"]
 StageStatus = Literal["pending", "running", "waiting", "done", "bypassed", "stale", "failed"]
-STAGES: tuple[StageId, ...] = ("data", "strategy", "swipes", "plan")
 PASSED = ("done", "bypassed")
 # How the owner left a review stage; empty before the stage is reached.
 Review = Literal["", "waiting", "done", "bypassed"]
@@ -27,7 +26,12 @@ def stage_view(
     stale = set(values.get("stale") or ())
     status: dict[StageId, StageStatus] = {}
     status["data"] = "done" if values.get("snapshot_path") else "running"
-    status["strategy"] = _review(values.get("strategy_review"), status["data"])
+    prior = values.get("prior_retrospective_review")
+    if prior:
+        status["prior_retrospective"] = _review(prior, status["data"])
+    status["strategy"] = _review(
+        values.get("strategy_review"), status.get("prior_retrospective", status["data"])
+    )
     status["swipes"] = (
         "stale" if "swipes" in stale else _review(values.get("swipes_review"), status["strategy"])
     )
@@ -37,7 +41,7 @@ def stage_view(
         status["plan"] = "done"
     else:
         status["plan"] = "running" if status["swipes"] in PASSED else "pending"
-    current: StageId = next((s for s in STAGES if status[s] not in PASSED), "plan")
+    current: StageId = next((s for s in status if status[s] not in PASSED), "plan")
     if values.get("failure"):
         status[current] = "failed"
     return current, status

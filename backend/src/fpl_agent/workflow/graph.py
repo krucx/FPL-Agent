@@ -19,7 +19,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Annotated, Any, TypedDict, cast
+from typing import TYPE_CHECKING, Annotated, Any, TypedDict, cast
 
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
@@ -78,6 +78,10 @@ from fpl_agent.workflow.preferences import (
 from fpl_agent.workflow.stages import Review, StageId, stage_view
 from fpl_agent.workflow.store import AgentStore, Run
 
+if TYPE_CHECKING:
+    from fpl_agent.retro import RetrospectiveService
+
+
 FPL_TRANSFERS_URL = "https://fantasy.premierleague.com/transfers"
 MANUAL_FALLBACK = {
     "text": (
@@ -91,6 +95,8 @@ LLM_RESERVE_S = 120.0  # no LLM call starts later than this before the budget en
 OPTIMISE_DURATIONS = "workflow:optimise_durations"
 NODES = (
     "fetch",
+    "prior_retrospective",
+    "strategy_review",
     "interpret",
     "project",
     "lessons",
@@ -102,7 +108,15 @@ NODES = (
 )
 # Pause between long tasks so exiting each segment commits its completed work.
 # Projection and Lessons are deterministic steps within the same segment.
-RESUME_BEFORE = ("interpret", "project", "swipe", "chips", "explain")
+RESUME_BEFORE = (
+    "prior_retrospective",
+    "strategy_review",
+    "interpret",
+    "project",
+    "swipe",
+    "chips",
+    "explain",
+)
 
 
 class State(TypedDict, total=False):
@@ -123,6 +137,8 @@ class State(TypedDict, total=False):
     reactions: list[dict[str, Any]]
     waiting_for_swipes: bool
     waiting_for_strategy: bool
+    prior_retrospective_review: Review
+    exclude_prior_retrospective: bool
     # How the owner left each review stage: waiting, done or bypassed (workflow.stages).
     strategy_review: Review
     swipes_review: Review
@@ -214,6 +230,7 @@ class RecommendationWorkflow:
         prompt_versions: Mapping[str, str] | None = None,
         review_swipes: bool = False,
         review_strategy: bool = False,
+        retrospectives: RetrospectiveService | None = None,
         swipe_cutoff_hours: float = 4.0,
     ) -> None:
         self.store, self.snapshots = store, snapshots
@@ -233,6 +250,7 @@ class RecommendationWorkflow:
         self._swipe_cutoff_hours = swipe_cutoff_hours
         self._review_swipes = review_swipes
         self._review_strategy = review_strategy
+        self._retrospectives = retrospectives
         self._routers: dict[str, Router] = {}
         self._snaps: dict[str, Snapshot] = {}
         self._progress_done: dict[str, set[str]] = {}
@@ -319,6 +337,10 @@ class RecommendationWorkflow:
             values = state.values
             problems = []
             expired = None
+            leaving_prior_review = "strategy_review" in state.next and values.get(
+                "prior_retrospective_review"
+            ) in ("done", "bypassed")
+            owner_wait = _owner_wait(values) or leaving_prior_review
             if (
                 state.next
                 and "fetch" not in state.next  # A retry at Data replaces the previous Snapshot.
@@ -328,7 +350,7 @@ class RecommendationWorkflow:
                 snap = self._snap(values)
                 if gameweek_window(snap.bootstrap, now=self._now()).opening:
                     expired = values.get("gameweek", snap.gameweek)
-                elif _owner_wait(values):
+                elif owner_wait:
                     deadline = snap.rules.next_deadline
                     if deadline is not None and deadline <= self._now():
                         problems = [f"Deadline for Gameweek {values['gameweek']} has passed"]
@@ -346,7 +368,7 @@ class RecommendationWorkflow:
                     + "); start a new Run.",
                 )
             else:
-                if _owner_wait(values):
+                if owner_wait:
                     now = self._now()
                     paused_at = datetime.fromisoformat(values.get("paused_at", now.isoformat()))
                     segment_start = datetime.fromisoformat(
@@ -370,6 +392,7 @@ class RecommendationWorkflow:
                                 else {}
                             ),
                         },
+                        as_node="prior_retrospective" if leaving_prior_review else None,
                     )
                 run = self._drive(run_id)
             context = span.get_span_context()
@@ -495,9 +518,34 @@ class RecommendationWorkflow:
                 "budget_started_at": self._now().isoformat(),
                 "budget_elapsed_s": 0.0,
             },
-            as_node="fetch",
+            as_node="strategy_review",
         )
         return False
+
+    def resolve_prior_retrospective(self, run_id: str, *, bypass: bool) -> None:
+        cfg: Any = {"configurable": {"thread_id": run_id}}
+        values = self.graph.get_state(cfg).values
+        run = self.store.get_run(run_id)
+        if (
+            run is None
+            or values.get("prior_retrospective_review") != "waiting"
+            or self._retrospectives is None
+        ):
+            raise ValueError("this Run is not waiting for a prior Retrospective")
+        if not bypass and not self._retrospectives.is_reviewed(values["gameweek"] - 1):
+            raise ValueError("select Done in the Retrospective before continuing")
+        run.status = "running"
+        cfg["configurable"]["update_run"] = run.to_dict()
+        # The decision and the next graph step survive a restart together.
+        self.graph.update_state(
+            cfg,
+            {
+                "prior_retrospective_review": "bypassed" if bypass else "done",
+                # Bypass keeps this Run off its Lessons, also after a later Done or a revisit.
+                "exclude_prior_retrospective": bypass,
+            },
+            as_node="prior_retrospective",
+        )
 
     def submit_swipes(self, run_id: str, reactions: list[Reaction]) -> Run:
         """Continue to the Plan; unreviewed Shortlist cards make it a bypass."""
@@ -734,6 +782,9 @@ class RecommendationWorkflow:
             },
             chip_report=s.get("chip_report"),
             sources=list(s.get("sources", [])),
+            prior_retrospective_gameweek=(
+                s["gameweek"] - 1 if s.get("prior_retrospective_review") else None
+            ),
             strategy_override=s.get("strategy_override"),
             pre_run_team=_pre_run_team(s.get("team")),
         )
@@ -764,6 +815,8 @@ class RecommendationWorkflow:
         g = StateGraph(State)
         steps: dict[str, Callable[[State], State]] = {
             "fetch": self._fetch,
+            "prior_retrospective": self._prior_retrospective,
+            "strategy_review": self._strategy_review,
             "interpret": self._interpret,
             "project": self._project,
             "lessons": self._lessons,
@@ -900,9 +953,6 @@ class RecommendationWorkflow:
         path = self.snapshots.save(snap)
         self._snaps[str(path)] = snap
         odds, odds_source, notices = self._fetch_odds(snap)
-        review: Review = (
-            "waiting" if self._review_strategy and not s.get("rules_override") else "done"
-        )
         return {
             "snapshot_path": str(path),
             "gameweek": snap.gameweek,
@@ -910,11 +960,35 @@ class RecommendationWorkflow:
             "sources": [*sources, priors, odds_source],
             "odds": odds,
             "notices": notices,
-            "strategy_review": review,
-            "waiting_for_strategy": review == "waiting",
+            "prior_retrospective_review": "",
+            "exclude_prior_retrospective": False,
+            "strategy_review": "",
+            "waiting_for_strategy": False,
             "swipes_review": "",
             "stale": [],
             "paused_at": self._now().isoformat(),
+        }
+
+    def _prior_retrospective(self, s: State) -> State:
+        if self._retrospectives is None or s["gameweek"] == 1:
+            return {}
+        prior = self._retrospectives.start_prior_review(self._snap(s))
+        # A re-check reuses earlier rules and waits for no review.
+        waits = prior == "pending" and not s.get("rules_override")
+        return {
+            "prior_retrospective_review": "waiting" if waits else "",
+            "exclude_prior_retrospective": prior != "done",
+            "paused_at": self._iso(),
+        }
+
+    def _strategy_review(self, s: State) -> State:
+        review: Review = (
+            "waiting" if self._review_strategy and not s.get("rules_override") else "done"
+        )
+        return {
+            "strategy_review": review,
+            "waiting_for_strategy": review == "waiting",
+            "paused_at": self._iso(),
         }
 
     def _iso(self) -> str:
@@ -1046,9 +1120,15 @@ class RecommendationWorkflow:
         return {"projections": _proj_doc(proj)}
 
     def _lessons(self, s: State) -> State:
+        lessons = []
+        if self.store.get_setting("lessons_enabled", True):
+            if self._retrospectives is not None and s.get("exclude_prior_retrospective"):
+                lessons = self._retrospectives.lessons_excluding(self.store, s["gameweek"] - 1)
+            else:
+                lessons = self.store.load_lessons()
         proj, used = apply_lessons(
             _proj_from(s["projections"]),
-            self.store.load_lessons() if self.store.get_setting("lessons_enabled", True) else [],
+            lessons,
             self._snap(s),
         )
         return {"projections": _proj_doc(proj), "lessons_applied": used}
@@ -1244,7 +1324,11 @@ def _gameweek_fixtures(snap: Snapshot) -> list[dict[str, Any]]:
 
 
 def _owner_wait(values: Mapping[str, Any]) -> bool:
-    return bool(values.get("waiting_for_strategy") or values.get("waiting_for_swipes"))
+    return bool(
+        values.get("prior_retrospective_review") == "waiting"
+        or values.get("waiting_for_strategy")
+        or values.get("waiting_for_swipes")
+    )
 
 
 def _calls(router: Router | None) -> int:

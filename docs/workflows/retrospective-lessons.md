@@ -1,6 +1,6 @@
 # Retrospective and Lessons
 
-A [Retrospective](../GLOSSARY.md#retrospective) is the review of one finished Gameweek. The next-Gameweek gate and in-app notifications of the [approved Gameweek Workflow](gameweek-workflow.md#5-retrospective-and-learning) are not built yet.
+A [Retrospective](../GLOSSARY.md#retrospective) is the review of one finished Gameweek. Planning the next Gameweek waits for a pending one ([Recommendation](recommendation.md#2-strategy)). The in-app notifications of the [approved Gameweek Workflow](gameweek-workflow.md#5-retrospective-and-learning) are not built yet.
 
 ## 1. Information sources
 

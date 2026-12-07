@@ -246,8 +246,9 @@ def create_app(
             return team, captain, vice, load_used_chips(Path(data_dir) / "team.json")
 
     def latest_run_id() -> str | None:
+        # A Run recomputes its Plan after a revisited Strategy or Swipes: that is a new Plan.
         run = workflow.store.latest_run()
-        return run.run_id if run is not None else None
+        return f"{run.run_id}:{run.finished_at}" if run is not None else None
 
     app.state.review = ReviewService(
         Path(data_dir),

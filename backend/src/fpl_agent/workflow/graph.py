@@ -68,7 +68,9 @@ from fpl_agent.workflow.preferences import (
     HIT_EVIDENCE_SETTING,
     to_plan_rules,
     with_hit_evidence,
+    with_strategy,
 )
+from fpl_agent.workflow.stages import stage_view
 from fpl_agent.workflow.store import AgentStore, Run
 
 FPL_TRANSFERS_URL = "https://fantasy.premierleague.com/transfers"
@@ -114,6 +116,15 @@ class State(TypedDict, total=False):
     shortlist: list[dict[str, Any]]
     reactions: list[dict[str, Any]]
     waiting_for_swipes: bool
+    waiting_for_strategy: bool
+    # How the owner left each review stage: waiting, done or bypassed (workflow.stages).
+    strategy_review: str
+    swipes_review: str
+    strategy_override: dict[str, Any] | None
+    # Later stages whose outputs predate a changed earlier input, until recomputed.
+    stale: list[str]
+    sources: list[dict[str, Any]]
+    odds: dict[str, Any]
     plan: dict[str, Any]
     explanation: dict[str, Any]
     notices: Annotated[list[str], operator.add]
@@ -196,6 +207,7 @@ class RecommendationWorkflow:
         prompt_version: str | None = None,
         prompt_versions: Mapping[str, str] | None = None,
         review_swipes: bool = False,
+        review_strategy: bool = False,
         swipe_cutoff_hours: float = 4.0,
     ) -> None:
         self.store, self.snapshots = store, snapshots
@@ -214,6 +226,7 @@ class RecommendationWorkflow:
         self._prompt_versions = dict(prompt_versions) if prompt_versions is not None else None
         self._swipe_cutoff_hours = swipe_cutoff_hours
         self._review_swipes = review_swipes
+        self._review_strategy = review_strategy
         self._routers: dict[str, Router] = {}
         self._snaps: dict[str, Snapshot] = {}
         self._progress_done: dict[str, set[str]] = {}
@@ -223,7 +236,7 @@ class RecommendationWorkflow:
         self._checkpoint.migrate(
             failure_state("resume", "A newer Run replaced this Run's checkpoint.")
         )
-        self._user_waits = (*interrupt_before, *(("swipe",) if review_swipes else ()))
+        self._user_waits = tuple(interrupt_before)
         self.graph = self._build()
 
     def close(self) -> None:
@@ -304,7 +317,7 @@ class RecommendationWorkflow:
                 snap = self._snap(values)
                 if gameweek_window(snap.bootstrap, now=self._now()).opening:
                     expired = values.get("gameweek", snap.gameweek)
-                elif values.get("waiting_for_swipes"):
+                elif _owner_wait(values):
                     deadline = snap.rules.next_deadline
                     if deadline is not None and deadline <= self._now():
                         problems = [f"Deadline for Gameweek {values['gameweek']} has passed"]
@@ -322,7 +335,7 @@ class RecommendationWorkflow:
                     + "); start a new Run.",
                 )
             else:
-                if values.get("waiting_for_swipes"):
+                if _owner_wait(values):
                     now = self._now()
                     paused_at = datetime.fromisoformat(values.get("paused_at", now.isoformat()))
                     segment_start = datetime.fromisoformat(
@@ -338,6 +351,13 @@ class RecommendationWorkflow:
                             + (paused_at - segment_start).total_seconds(),
                             "budget_started_at": now.isoformat(),
                             "waiting_for_swipes": False,
+                            "waiting_for_strategy": False,
+                            # Left without owner input (the Swipe cutoff): continue as bypassed.
+                            **{
+                                key: "bypassed"
+                                for key in ("strategy_review", "swipes_review")
+                                if values.get(key) == "waiting"
+                            },
                         },
                     )
                 run = self._drive(run_id)
@@ -395,6 +415,10 @@ class RecommendationWorkflow:
             "reactions": [],
             "shortlist": [],
             "waiting_for_swipes": False,
+            "waiting_for_strategy": False,
+            # A Strategy override is for one Gameweek; the new Gameweek starts from the default.
+            "strategy_override": None,
+            "stale": [],
             "notices": [
                 f"Gameweek {gameweek}'s Deadline passed while this Run was paused, so it started "
                 "again on fresh FPL data."
@@ -405,9 +429,62 @@ class RecommendationWorkflow:
         self.graph.update_state({"configurable": {"thread_id": run_id}}, inp, as_node=START)
         return self._drive(run_id)
 
+    def choose_strategy(
+        self, run_id: str, override: dict[str, Any] | None, *, bypass: bool = False
+    ) -> bool:
+        """Record this Gameweek's Strategy; the caller then drives the Run on.
+
+        At the Strategy wait this answers it (True: continue with `resume`). Revisiting it
+        later reruns the Run from Strategy on the same Snapshot, and marks Swipes and any Plan
+        stale until they are recomputed (False: continue with `run_started`).
+        """
+        cfg: Any = {"configurable": {"thread_id": run_id}}
+        values = self.graph.get_state(cfg).values
+        run = self.store.get_run(run_id)
+        if run is None or not values or values.get("failure"):
+            raise ValueError("this Run has no Strategy to change")
+        if run.approved:
+            raise ValueError("this Plan is approved; its Strategy is locked")
+        review = "bypassed" if bypass else "done"
+        run.status = "running"
+        cfg["configurable"]["update_run"] = run.to_dict()
+        if values.get("waiting_for_strategy"):
+            self.graph.update_state(cfg, {"strategy_override": override, "strategy_review": review})
+            return True
+        if values.get("strategy_review") not in ("done", "bypassed") or not (
+            values.get("waiting_for_swipes") or values.get("plan")
+        ):
+            raise ValueError("this Run is still working; change the Strategy when it pauses")
+        deadline = self._snap(values).rules.next_deadline
+        if deadline is not None and deadline <= self._now():
+            raise ValueError(f"Gameweek {values['gameweek']}'s Deadline has passed")
+        self._progress_done[run_id] = {"fetch data"}
+        self.graph.update_state(
+            cfg,
+            {
+                "strategy_override": override,
+                "strategy_review": review,
+                "rules_override": None,
+                "waiting_for_swipes": False,
+                "stale": ["swipes", *(["plan"] if values.get("plan") else [])],
+                "budget_started_at": self._now().isoformat(),
+                "budget_elapsed_s": 0.0,
+            },
+            as_node="fetch",
+        )
+        return False
+
     def submit_swipes(self, run_id: str, reactions: list[Reaction]) -> Run:
+        """Continue to the Plan; unreviewed Shortlist cards make it a bypass."""
         self.save_swipes(run_id, reactions)
+        review = "bypassed" if self.unreviewed_cards(run_id) else "done"
+        self.graph.update_state({"configurable": {"thread_id": run_id}}, {"swipes_review": review})
         return self.resume(run_id)
+
+    def unreviewed_cards(self, run_id: str) -> int:
+        values = self.graph.get_state({"configurable": {"thread_id": run_id}}).values
+        reviewed = {r["player_id"] for r in values.get("reactions", [])}
+        return sum(int(str(c["player_id"])) not in reviewed for c in values.get("shortlist", []))
 
     def save_swipes(self, run_id: str, reactions: list[Reaction]) -> Run:
         cfg: Any = {"configurable": {"thread_id": run_id}}
@@ -472,7 +549,7 @@ class RecommendationWorkflow:
     def swipe_cutoff(self, run_id: str) -> datetime | None:
         cfg: Any = {"configurable": {"thread_id": run_id}}
         state = self.graph.get_state(cfg)
-        if state.next != ("swipe",) or not state.values.get("waiting_for_swipes"):
+        if not _owner_wait(state.values):
             return None
         deadline = self._snap(state.values).rules.next_deadline
         return None if deadline is None else deadline - timedelta(hours=self._swipe_cutoff_hours)
@@ -483,7 +560,7 @@ class RecommendationWorkflow:
         apply = state.values.get("apply_checkpoint")
         if apply is not None and apply["phase"] == "before_write":
             return True
-        if state.next != ("swipe",) or not state.values.get("waiting_for_swipes"):
+        if not _owner_wait(state.values):
             return False
         self.store.save_run(self._to_run(state.values, finished=False))
         return True
@@ -531,7 +608,9 @@ class RecommendationWorkflow:
                 while snapshot.next:
                     self.graph.invoke(None, cfg, interrupt_before=boundaries, durability="exit")
                     snapshot = self.graph.get_state(cfg)
-                    if any(node in self._user_waits for node in snapshot.next):
+                    if _owner_wait(snapshot.values) or any(
+                        node in self._user_waits for node in snapshot.next
+                    ):
                         break
             except Exception as e:  # outside any step (e.g. the checkpointer): still owner-visible
                 known = self.store.get_run(run_id)
@@ -576,7 +655,7 @@ class RecommendationWorkflow:
                 "failed"
                 if failure
                 else "paused"
-                if s.get("waiting_for_swipes")
+                if _owner_wait(s)
                 else "done"
                 if finished
                 else "running"
@@ -587,7 +666,8 @@ class RecommendationWorkflow:
             projections=s.get("projections"),
             rules=s.get("rules"),
             explanation=s.get("explanation"),
-            notices=list(s.get("notices", [])),
+            # A recomputed stage repeats its notices; show each once.
+            notices=list(dict.fromkeys(s.get("notices", []))),
             lessons_applied=list(s.get("lessons_applied", [])),
             shortlist=list(s.get("shortlist", [])),
             swipes=list(s.get("reactions", [])),
@@ -601,7 +681,11 @@ class RecommendationWorkflow:
             apply_outcome=previous.apply_outcome if previous else None,
             progress=progress,
             chip_report=s.get("chip_report"),
+            sources=list(s.get("sources", [])),
+            strategy_override=s.get("strategy_override"),
         )
+        run.stage, stages = stage_view(s, finished=finished)
+        run.stages = {str(k): str(v) for k, v in stages.items()}
         if run.status in ("done", "failed"):
             end = self._now()
             run.finished_at = end.isoformat()
@@ -723,23 +807,95 @@ class RecommendationWorkflow:
                 last = e
                 failures += 1
                 if failures >= self._attempts:
-                    raise _Failure(
+                    message = (
                         f"Could not get current FPL data after {self._attempts} tries: "
                         f"{redact(str(last))}"
+                    )
+                    raise _Failure(
+                        message,
+                        {"sources": [_source("fpl", "failed", message), *_unreached("team")]},
                     ) from e
                 self._sleep(self._delay)
-        team = self._fetch_team(snap)
-        snap = self._with_priors(s, snap, team)
+        fpl_time = min(r.fetched_at for r in snap.responses.values()).isoformat()
+        fpl = _source("fpl", "ok", f"Gameweek {snap.gameweek}", fpl_time)
+        team = self._fetch_team_with_retries(snap, fpl)
+        sources = [fpl, _source("team", "ok", f"{len(team.players)} players", self._iso())]
+        snap, priors = self._with_priors(s, snap, team)
         path = self.snapshots.save(snap)
         self._snaps[str(path)] = snap
-        return {"snapshot_path": str(path), "gameweek": snap.gameweek, "team": _team_doc(team)}
+        odds, odds_source, notices = self._fetch_odds(snap)
+        review = "waiting" if self._review_strategy and not s.get("rules_override") else "done"
+        return {
+            "snapshot_path": str(path),
+            "gameweek": snap.gameweek,
+            "team": _team_doc(team),
+            "sources": [*sources, priors, odds_source],
+            "odds": odds,
+            "notices": notices,
+            "strategy_review": review,
+            "waiting_for_strategy": review == "waiting",
+            "swipes_review": "",
+            "stale": [],
+            "paused_at": self._now().isoformat(),
+        }
 
-    def _with_priors(self, s: State, snap: Snapshot, team: Team) -> Snapshot:
+    def _iso(self) -> str:
+        return self._now().isoformat()
+
+    def _fetch_team_with_retries(self, snap: Snapshot, fpl: dict[str, Any]) -> Team:
+        """The owner's squad is required: retry it like FPL data, then block the Plan."""
+        failures = 0
+        while True:
+            try:
+                return self._fetch_team(snap)
+            except Exception as e:  # noqa: BLE001 - every cause leaves the squad unavailable
+                failures += 1
+                if failures >= self._attempts:
+                    message = (
+                        f"Could not get your FPL team after {self._attempts} tries: "
+                        f"{redact(str(e))}"
+                    )
+                    raise _Failure(
+                        message, {"sources": [fpl, _source("team", "failed", message)]}
+                    ) from e
+                self._sleep(self._delay)
+
+    def _fetch_odds(self, snap: Snapshot) -> tuple[dict[str, Any], dict[str, Any], list[str]]:
+        """Optional betting odds for the shadow signal: a failure is a warning, never a block."""
+        try:
+            fetched = self._odds_source.fetch(_gameweek_fixtures(snap))
+        except MissingOddsApiKey:
+            return (
+                {},
+                _source("odds", "disabled", "No The Odds API key saved."),
+                [
+                    "Betting odds disabled: add the The Odds API key to "
+                    "~/.config/fpl-agent/odds-api-key to enable the shadow signal."
+                ],
+            )
+        except Exception as error:  # noqa: BLE001 - optional source
+            message = f"Betting odds unavailable; the Run continued ({type(error).__name__})."
+            return {}, _source("odds", "warning", message), [message]
+        fixture_odds = getattr(fetched, "fixture_odds", fetched)
+        usage: dict[str, int | None] = {}
+        if getattr(fetched, "credits_used", None) is not None:
+            usage = {
+                "credits_used": getattr(fetched, "credits_used", None),
+                "credits_remaining": getattr(fetched, "credits_remaining", None),
+            }
+        detail = f"{len(fixture_odds)} fixtures" if fixture_odds else "No odds for this Gameweek"
+        return (
+            {"fixture_odds": {str(k): dict(v) for k, v in fixture_odds.items()}, "usage": usage},
+            _source("odds", "ok", detail, self._iso()),
+            [],
+        )
+
+    def _with_priors(self, s: State, snap: Snapshot, team: Team) -> tuple[Snapshot, dict[str, Any]]:
         """Add the early-season prior; any failure leaves the Snapshot as it was."""
         if self._fetch_priors is None or not self.store.get_setting(
             PRIOR_SETTING, PRIOR_DEFAULT_ON
         ):
-            return snap
+            return snap, _source("priors", "disabled", "Off")
 
         def progress(done: int, total: int) -> None:
             self._show_waiting(
@@ -750,19 +906,26 @@ class RecommendationWorkflow:
 
         try:
             squad = {o.player_id for o in team.players}
-            return snap.with_priors(self._fetch_priors(snap, squad, progress))
+            priors = self._fetch_priors(snap, squad, progress)
+            return snap.with_priors(priors), _source(
+                "priors", "ok", f"{len(priors)} players", self._iso()
+            )
         except Exception:  # noqa: BLE001 - the prior is an improvement, never a reason to fail
             logging.getLogger(__name__).warning("early-season prior unavailable", exc_info=True)
-            return snap
+            return snap, _source(
+                "priors",
+                "warning",
+                "Last season's history is unavailable; projections use this season only.",
+            )
 
     def _interpret(self, s: State) -> State:
-        if "rules_override" in s:
+        if s.get("rules_override") is not None:
             return {"rules": s["rules_override"], "notices": [], "llm_calls": 0}
         snap = self._snap(s)
         router = self._router(s)
         before = _calls(router)
         record_before = len(router.records) if router else 0
-        prefs = self.store.load_preferences()
+        prefs = with_strategy(self.store.load_preferences(), s.get("strategy_override"))
         result = interpret_preferences(
             prefs,
             snap,
@@ -874,52 +1037,14 @@ class RecommendationWorkflow:
             team = _team_from(s["team"])
             projections = _proj_from(s["projections"])
             horizon = to_plan_rules(s["rules"]).horizon
-            fixtures = [
-                {
-                    **fixture,
-                    "team_h_name": next(
-                        (
-                            str(t["name"])
-                            for t in snap.bootstrap["teams"]
-                            if t["id"] == fixture["team_h"]
-                        ),
-                        "",
-                    ),
-                    "team_a_name": next(
-                        (
-                            str(t["name"])
-                            for t in snap.bootstrap["teams"]
-                            if t["id"] == fixture["team_a"]
-                        ),
-                        "",
-                    ),
-                }
-                for fixture in snap.fixtures
-                if fixture.get("event") == snap.gameweek
-            ]
-            odds_usage: dict[str, int | None] = {}
+            fixtures = _gameweek_fixtures(snap)
+            # Fetched in the Data stage, so the owner sees the optional source's status there.
+            odds = s.get("odds") or {}
+            fixture_odds = {int(k): v for k, v in (odds.get("fixture_odds") or {}).items()}
+            odds_usage: dict[str, int | None] = dict(odds.get("usage") or {})
             clean_sheet_terms = _clean_sheet_terms(
                 snap, projections, fixtures, to_plan_rules(s["rules"]).risk_aversion
             )
-            try:
-                fetched = self._odds_source.fetch(fixtures)
-                fixture_odds = getattr(fetched, "fixture_odds", fetched)
-                if getattr(fetched, "credits_used", None) is not None:
-                    odds_usage = {
-                        "credits_used": getattr(fetched, "credits_used", None),
-                        "credits_remaining": getattr(fetched, "credits_remaining", None),
-                    }
-            except MissingOddsApiKey:
-                fixture_odds = {}
-                run_notices.append(
-                    "Betting odds disabled: add the The Odds API key to "
-                    "~/.config/fpl-agent/odds-api-key to enable the shadow signal."
-                )
-            except Exception as error:
-                fixture_odds = {}
-                run_notices.append(
-                    f"Betting odds unavailable; the Run continued ({type(error).__name__})."
-                )
             ShadowLog(self.store.path.parent).append(
                 make_run_records(
                     run_id=s["run_id"],
@@ -941,9 +1066,14 @@ class RecommendationWorkflow:
             )
         except OSError as error:
             run_notices.append(f"shadow signal log could not be written ({type(error).__name__})")
+        shortlisted = {int(str(card["player_id"])) for card in cards}
         return {
             "shortlist": cards,
+            # After a Strategy change, keep the reactions to players still on the Shortlist.
+            "reactions": [r for r in s.get("reactions", []) if r["player_id"] in shortlisted],
             "waiting_for_swipes": self._review_swipes,
+            "swipes_review": "waiting" if self._review_swipes else "done",
+            "stale": [stage for stage in s.get("stale", []) if stage != "swipes"],
             "paused_at": self._now().isoformat(),
             "notices": run_notices,
             "llm_calls": _calls(router) - before,
@@ -979,6 +1109,7 @@ class RecommendationWorkflow:
         )
         latency, rejections = _router_metrics(router, record_before)
         return {
+            "stale": [stage for stage in s.get("stale", []) if stage != "plan"],
             "explanation": explanation,
             "notices": [notice] if notice else [],
             "llm_calls": _calls(router) - before,
@@ -1021,6 +1152,23 @@ class RecommendationWorkflow:
         return self._prompt_version
 
 
+def _gameweek_fixtures(snap: Snapshot) -> list[dict[str, Any]]:
+    names = {t["id"]: str(t["name"]) for t in snap.bootstrap["teams"]}
+    return [
+        {
+            **fixture,
+            "team_h_name": names.get(fixture["team_h"], ""),
+            "team_a_name": names.get(fixture["team_a"], ""),
+        }
+        for fixture in snap.fixtures
+        if fixture.get("event") == snap.gameweek
+    ]
+
+
+def _owner_wait(values: Mapping[str, Any]) -> bool:
+    return bool(values.get("waiting_for_strategy") or values.get("waiting_for_swipes"))
+
+
 def _calls(router: Router | None) -> int:
     return len(router.records) if router else 0
 
@@ -1042,7 +1190,38 @@ def new_run_id() -> str:
 
 
 class _Failure(Exception):
-    """A failure with a message already fit for the owner."""
+    """A failure with a message already fit for the owner, and any state worth keeping."""
+
+    def __init__(self, message: str, state: State | None = None) -> None:
+        super().__init__(message)
+        self.state: State = state or {}
+
+
+SOURCES: dict[str, tuple[str, bool]] = {
+    "fpl": ("FPL data (players, prices, fixtures)", True),
+    "team": ("Your FPL team", True),
+    "priors": ("Last season's history", False),
+    "odds": ("Betting odds", False),
+}
+
+
+def _source(
+    source_id: str, status: str, detail: str, fetched_at: str | None = None
+) -> dict[str, Any]:
+    """One Data-stage row: ok, warning, failed, disabled or pending, with its freshness."""
+    label, required = SOURCES[source_id]
+    return {
+        "id": source_id,
+        "label": label,
+        "required": required,
+        "status": status,
+        "detail": detail,
+        "fetched_at": fetched_at,
+    }
+
+
+def _unreached(*ids: str) -> list[dict[str, Any]]:
+    return [_source(i, "pending", "Not reached") for i in ids]
 
 
 def _guarded(
@@ -1069,9 +1248,11 @@ def _guarded(
                 return result
             except _Failure as e:
                 message, failure_type = str(e), type(e).__name__
+                kept = e.state
             except Exception as e:  # every failure becomes an owner-visible state
                 message = f"The {stage} step failed: {type(e).__name__}: {redact(str(e))}"
                 failure_type = type(e).__name__
+                kept = {}
             span.set_attribute("node.status", "failed")
             span.set_attribute("node.failure", failure_type)
             if progress:
@@ -1083,7 +1264,7 @@ def _guarded(
                 metrics.get_meter("fpl_agent.workflow").create_counter(
                     "fpl_workflow_stage_failures_total"
                 ).add(1, {"stage": stage})
-            return {"failure": failure_state(stage, message)}
+            return {**kept, "failure": failure_state(stage, message)}
 
     return node
 

@@ -130,6 +130,8 @@ class WorkflowService:
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
         swipe_cutoff_hours: float = 4.0,
         review_swipes: bool = True,
+        review_strategy: bool = True,
+        retry_delay_s: float = 10.0,
     ) -> None:
         self.data_dir = Path(data_dir)
         self._tracer = tracer or trace.get_tracer("fpl_agent.workflow")
@@ -152,6 +154,8 @@ class WorkflowService:
             router_factory=self.router_factory,
             tracer=self._tracer,
             review_swipes=review_swipes,
+            review_strategy=review_strategy,
+            retry_delay_s=retry_delay_s,
             swipe_cutoff_hours=swipe_cutoff_hours,
             now=now,
         )
@@ -328,8 +332,34 @@ class WorkflowService:
         else:
             execute()
 
-    def submit_swipes(self, run_id: str, reactions: list[Reaction]) -> dict[str, Any]:
+    def choose_strategy(
+        self, run_id: str, override: dict[str, Any] | None, *, bypass: bool = False
+    ) -> dict[str, Any]:
+        """Answer the Strategy wait, or revisit Strategy and recompute Swipes and the Plan."""
+        lease = self.store.acquire_execution()
+        try:
+            waiting = self.workflow.choose_strategy(run_id, override, bypass=bypass)
+            work = self.workflow.resume if waiting else self.workflow.run_started
+            self._dispatch(lease, lambda: work(run_id))
+        except BaseException:
+            lease.close()
+            raise
+        return self.store.get_run(run_id).to_dict()  # type: ignore[union-attr]
+
+    def submit_swipes(
+        self, run_id: str, reactions: list[Reaction], *, acknowledged: bool = False
+    ) -> dict[str, Any]:
+        """Continue to the Plan. Leaving cards unreviewed needs the owner's acknowledgement;
+        the Plan then uses the agent's Shortlist for them."""
         with self.store.acquire_execution():
+            if not acknowledged:
+                self.workflow.save_swipes(run_id, reactions)
+                left = self.workflow.unreviewed_cards(run_id)
+                if left:
+                    raise ValueError(
+                        f"{left} Shortlist cards are not reviewed; acknowledge continuing "
+                        "without them"
+                    )
             return self.workflow.submit_swipes(run_id, reactions).to_dict()
 
     def save_swipes(self, run_id: str, reactions: list[Reaction]) -> dict[str, Any]:
@@ -352,8 +382,11 @@ class WorkflowService:
             run.approved = True
             self.store.save_run(run)
 
-    def continue_swipe(self, run_id: str) -> dict[str, Any]:
-        return self.submit_swipes(run_id, [])
+    def continue_swipe(self, run_id: str, *, acknowledged: bool = False) -> dict[str, Any]:
+        """Continue with the reactions saved so far."""
+        run = self.store.get_run(run_id)
+        saved = [Reaction(**r) for r in (run.swipes if run else [])]
+        return self.submit_swipes(run_id, saved, acknowledged=acknowledged)
 
     def continue_overdue_swipes(self, now: datetime | None = None) -> list[str]:
         """Resume Swipe Runs past their Snapshot-based cutoff; safe to call repeatedly."""

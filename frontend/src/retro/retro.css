@@ -31,6 +31,17 @@
 .owner-decisions h3, .retro-narrative h3 { margin: 0 0 .4rem; font-size: .96rem; }
 .owner-decisions p, .retro-narrative p { margin: .3rem 0; }
 .retro-narrative strong { margin-right: .25rem; }
+.retro-review { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; }
+.retro-review p { margin: 0; }
+.retro-lessons-setting { color: var(--muted); }
+.retro-lessons-setting a { display: inline-block; padding: .2rem 0; text-decoration: underline; }
+.choice { margin: 0 0 .65rem; padding: .8rem; border: 0; border-radius: .65rem; background: var(--background); min-width: 0; }
+.choice h4 { margin: 0 0 .4rem; font-size: .9rem; }
+.choice dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: .6rem; margin: 0; }
+.choice dl > div { min-width: 0; }
+.choice dt { color: var(--muted); font-size: .8rem; }
+.choice dd { margin: 0; overflow-wrap: anywhere; }
+.choice-changed { display: block; font-size: .8rem; font-weight: 700; }
 .narrative-source { margin: 0 0 .5rem !important; }
 .player-projections { border-top: 1px solid var(--border); padding-top: .8rem; }
 .player-projections summary { padding: .15rem 0 .6rem; }

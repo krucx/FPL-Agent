@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, api } from "../api";
 import { clearReviewMemoryCache } from "../review/ReviewPage";
 import type { Options, Run } from "../preferences/types";
+import type { RetroState } from "./stages";
 
 export interface RunRecord extends Run {
   outcome?: { actual_points?: number } | null;
@@ -19,7 +20,7 @@ export function useWorkflow(refreshKey: string) {
   const [options, setOptions] = useState<Options>(cachedOptions ?? NO_OPTIONS);
   const [latest, setLatest] = useState<Run | null>(null);
   const [runs, setRuns] = useState<RunRecord[] | null>(null);
-  const [reviewed, setReviewed] = useState<number[]>([]);
+  const [retrospectives, setRetrospectives] = useState<Record<number, RetroState>>({});
   const [ready, setReady] = useState({ options: cachedOptions !== null, latest: false });
   // Bumped when a Run finishes, so the open Plan is read again.
   const [finished, setFinished] = useState(0);
@@ -40,19 +41,25 @@ export function useWorkflow(refreshKey: string) {
       .finally(() => setReady((value) => ({ ...value, latest: true })));
   }, []);
 
+  const refreshRetrospectives = useCallback(() => {
+    void api<{ retrospectives: { gameweek: number; reviewed_at?: string | null }[] }>("/retrospectives")
+      .then((value) => setRetrospectives(Object.fromEntries(value.retrospectives.map((item) => [item.gameweek, item.reviewed_at ? "done" : "review"]))))
+      .catch(() => undefined);
+  }, []);
+
   useEffect(() => {
     void api<Options>("/preferences/options").then((value) => { cachedOptions = value; setOptions(value); }).catch(() => undefined).finally(() => setReady((value) => ({ ...value, options: true })));
   }, []);
   useEffect(() => {
     refresh();
     void api<RunRecord[]>("/runs?limit=500").then(setRuns).catch(() => setRuns([]));
-    void api<{ retrospectives: { gameweek: number }[] }>("/retrospectives").then((value) => setReviewed(value.retrospectives.map((item) => item.gameweek))).catch(() => undefined);
-  }, [refresh, refreshKey]);
+    refreshRetrospectives();
+  }, [refresh, refreshRetrospectives, refreshKey]);
   useEffect(() => {
     if (latest?.status !== "running") return;
     const timer = window.setTimeout(refresh, POLL_MS);
     return () => window.clearTimeout(timer);
   }, [latest, refresh]);
 
-  return { options, latest, runs, reviewed, finished, refresh, ready: ready.options && ready.latest };
+  return { options, latest, runs, retrospectives, refreshRetrospectives, finished, refresh, ready: ready.options && ready.latest };
 }

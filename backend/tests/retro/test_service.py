@@ -95,7 +95,9 @@ def test_async_retrospective_reports_weighted_stages(make_client, routes, tmp_pa
     routes["/api/entry/5/history/"] = {"current": [{"event": 13, "points": 22}]}
     routes["/api/entry/5/transfers/"] = []
     routes["/api/event/13/live/"] = {"elements": []}
-    service = RetrospectiveService(tmp_path, client=make_client(), entry_id=5)
+    service = RetrospectiveService(
+        tmp_path, client=make_client(), entry_id=5, swipe_source=FakeSwipeSource()
+    )
     job_id = service.start_run(13)
     job = service.job_status(job_id)
     assert job is not None

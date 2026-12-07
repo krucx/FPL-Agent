@@ -21,7 +21,7 @@ export function WorkflowPage() {
   const [params] = useSearchParams();
   const navigate = useNavigate();
   const requestedStage = params.get("stage") as StageId | null;
-  const { options, latest, runs, reviewed, finished, refresh, ready } = useWorkflow(requestedStage ?? "");
+  const { options, latest, runs, retrospectives, refreshRetrospectives, finished, refresh, ready } = useWorkflow(requestedStage ?? "");
   const current = options.gameweek ?? latest?.gameweek ?? null;
   const requestedWeek = Number(params.get("gw")) || null;
   const past = requestedWeek !== null && current !== null && requestedWeek < current;
@@ -35,8 +35,8 @@ export function WorkflowPage() {
   // The Plan to show for a past week: the approved one, otherwise the newest.
   const savedRun = weekRuns.find((item) => item.approved && item.plan) ?? weekRuns.find((item) => item.plan);
   const stages = past
-    ? pastWeekStages({ runs: weekRuns.length > 0, plan: Boolean(savedRun), retrospective: reviewed.includes(gameweek!) })
-    : currentWeekStages(run);
+    ? pastWeekStages({ runs: weekRuns.length > 0, plan: Boolean(savedRun), retrospective: retrospectives[gameweek!] })
+    : currentWeekStages(run, current === null ? undefined : retrospectives[current]);
   const fallback = past ? "plan" : currentStage(run);
   const selected = stages.some((stage) => stage.id === requestedStage) ? requestedStage! : fallback;
 
@@ -51,7 +51,7 @@ export function WorkflowPage() {
       <div><p className="eyebrow">{past ? "PAST GAMEWEEK" : "GAMEWEEK WORKFLOW"}</p><h1>{gameweek === null ? "This Gameweek" : `Gameweek ${gameweek}`}</h1></div>
       {weeks.length > 0 && <label className="flex items-center gap-2 text-sm font-semibold">Gameweek
         <select className="min-h-11" value={gameweek ?? ""} onChange={(event) => { const week = Number(event.target.value); navigate(week === current ? "/" : `/?gw=${week}`); }}>
-          {weeks.map((week) => <option key={week} value={week}>{week === current ? `GW ${week} (current)` : `GW ${week}`}</option>)}
+          {weeks.map((week) => <option key={week} value={week}>{`GW ${week}${week === current ? " (current)" : ""}${retrospectives[week] === "review" ? " · to review" : ""}`}</option>)}
         </select>
       </label>}
     </header>
@@ -59,25 +59,25 @@ export function WorkflowPage() {
       <StageMap stages={stages} selected={selected} href={(stage) => href(stage)} />
       <section aria-label={`${stages.find((stage) => stage.id === selected)!.label} stage`}>
         {past
-          ? <PastStage stage={selected} gameweek={gameweek!} savedRun={savedRun} loading={runs === null} />
-          : <CurrentStage stage={selected} gameweek={current} run={run} positions={options.positions} finished={finished} go={go} refresh={refresh} />}
+          ? <PastStage stage={selected} gameweek={gameweek!} savedRun={savedRun} loading={runs === null} onReviewChanged={refreshRetrospectives} />
+          : <CurrentStage stage={selected} gameweek={current} run={run} positions={options.positions} finished={finished} go={go} refresh={refresh} onReviewChanged={refreshRetrospectives} />}
       </section>
     </>}
   </div>;
 }
 
-function PastStage({ stage, gameweek, savedRun, loading }: { stage: StageId; gameweek: number; savedRun: RunRecord | undefined; loading: boolean }) {
+function PastStage({ stage, gameweek, savedRun, loading, onReviewChanged }: { stage: StageId; gameweek: number; savedRun: RunRecord | undefined; loading: boolean; onReviewChanged: () => void }) {
   if (stage === "runs") return <RunHistory key={gameweek} gameweek={gameweek} />;
-  if (stage === "retrospective") return <RetrospectivePage key={gameweek} gameweek={gameweek} runnable />;
+  if (stage === "retrospective") return <RetrospectivePage key={gameweek} gameweek={gameweek} onChanged={onReviewChanged} />;
   if (loading) return <p role="status">Loading saved Plan…</p>;
   if (!savedRun?.plan) return <p className="panel">No Plan was saved for Gameweek {gameweek}.</p>;
   return <SavedPlan plan={savedRun.plan} startedAt={savedRun.started_at} approved={Boolean(savedRun.approved)} />;
 }
 
-function CurrentStage({ stage, gameweek, run, positions, finished, go, refresh }: {
+function CurrentStage({ stage, gameweek, run, positions, finished, go, refresh, onReviewChanged }: {
   stage: StageId; gameweek: number | null; run: Run | null;
   positions: Parameters<typeof DataStage>[0]["positions"]; finished: number;
-  go: (stage: StageId) => void; refresh: () => void;
+  go: (stage: StageId) => void; refresh: () => void; onReviewChanged: () => void;
 }) {
   if (stage === "data") return <DataStage gameweek={gameweek} run={run} positions={positions} onStarted={() => { clearReviewMemoryCache(); refresh(); }} onChanged={() => { clearReviewMemoryCache(); refresh(); }} />;
   if (stage === "strategy") return <StrategyStage run={run} onChanged={() => { clearReviewMemoryCache(); refresh(); }} />;
@@ -101,10 +101,7 @@ function CurrentStage({ stage, gameweek, run, positions, finished, go, refresh }
     if (!run?.approved) return <Locked message="Approve the Plan before Apply." action="Go to Plan" onAction={() => go("plan")} />;
     return <ApplyStage key={run.run_id} onChanged={refresh} onApprove={() => go("approval")} />;
   }
-  return <>
-    <p className="panel">This Gameweek&apos;s Retrospective follows once FPL has final results.</p>
-    <RetrospectivePage gameweek={gameweek} />
-  </>;
+  return <RetrospectivePage key={gameweek} gameweek={gameweek} onChanged={onReviewChanged} />;
 }
 
 function PlanNotReady({ run, go }: { run: Run | null; go: (stage: StageId) => void }) {

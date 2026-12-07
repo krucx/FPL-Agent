@@ -1,6 +1,6 @@
 # Gameweek Workflow
 
-This walkthrough describes the approved Gameweek Workflow design. Data, Strategy, Swipes and Plan are implemented (see [Recommendation](recommendation.md)), as are Approval and [Apply](apply.md); the Retrospective stages follow. The [consolidation requirements](../requirement-spec/gameweek-workflow-v0.1.md) link to the delivery issues. The [walkthrough index](README.md) links to the existing flow.
+This walkthrough describes the approved Gameweek Workflow design. Data, Strategy, Swipes and Plan are implemented (see [Recommendation](recommendation.md)), as are Approval, [Apply](apply.md) and the [Retrospective](retrospective-lessons.md); the pending-Retrospective step before Strategy, notifications and the no-transfer comparison follow. The [consolidation requirements](../requirement-spec/gameweek-workflow-v0.1.md) link to the delivery issues. The [walkthrough index](README.md) links to the existing flow.
 
 ## 1. Information sources
 

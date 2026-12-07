@@ -1148,6 +1148,8 @@ class ReviewService:
             "captain": view["captain"]["id"],
             "vice_captain": view["vice_captain"]["id"],
             "chip": view["chip"],
+            "starting_xi": list(rec.plan.starting_xi),
+            "bench": list(rec.plan.bench),
         }
         with (self._dir / "approvals.jsonl").open("a") as f:
             f.write(json.dumps(entry) + "\n")

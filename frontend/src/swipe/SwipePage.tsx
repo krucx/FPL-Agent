@@ -36,7 +36,7 @@ export function SwipePage({ onRunChange, onOpenPlan }: { onRunChange?: () => voi
   const undoFrame = useRef<{ index: number; swipes: Swipe[] } | null>(null);
   const load = useCallback(() => api<Run>("/runs/latest").then(r => {
     setRun(r); const initial = r.swipes ?? []; setSwipes(initial); saved.current = initial;
-    const done = new Set(initial.map(x => x.player_id)); setIndex(r.plan && !r.approved ? 0 : r.shortlist.findIndex(x => !done.has(x.player_id)) < 0 ? r.shortlist.length : r.shortlist.findIndex(x => !done.has(x.player_id)));
+    const done = new Set(initial.map(x => x.player_id)); setIndex(r.status === "done" && r.plan && !r.approved ? 0 : r.shortlist.findIndex(x => !done.has(x.player_id)) < 0 ? r.shortlist.length : r.shortlist.findIndex(x => !done.has(x.player_id)));
   }).catch((e: Error) => setError(e.message)), []);
   useEffect(() => { void load(); }, [load]);
   useEffect(() => { void api<{ players: Player[] }>("/players").then(index => setPlayers(index.players)).catch(() => setPlayers([])); }, []);
@@ -46,6 +46,8 @@ export function SwipePage({ onRunChange, onOpenPlan }: { onRunChange?: () => voi
     return () => window.clearInterval(timer);
   }, [run]);
   const card = run?.shortlist?.[index];
+  // A finished Plan reopens on changes; a stale one (an earlier input changed) waits for Continue.
+  const planReady = run?.status === "done" && Boolean(run.plan);
   // Inside the Workflow, change stage without reloading the app.
   const openPlan = (event: React.MouseEvent) => { if (onOpenPlan) { event.preventDefault(); onOpenPlan(); } };
 
@@ -117,7 +119,7 @@ export function SwipePage({ onRunChange, onOpenPlan }: { onRunChange?: () => voi
   if (!run) return <p role="status">Loading Shortlist…</p>;
   if (run.plan && run.approved) return <section className="swipe"><h2>Shortlist locked</h2><p>This Plan is approved, so its reactions can no longer change.</p><a className="button-quiet" href="/?stage=plan" onClick={openPlan}>Return to Plan</a></section>;
   if (!run.shortlist?.length) return <section className="swipe"><h2>Shortlist</h2><p>{run.status === "running" ? "Preparing the Shortlist…" : "This Run has no Shortlist. Start now in Data to prepare one."}</p></section>;
-  if (!card) return <section className="swipe"><h2>Review complete</h2>{error && <p role="alert">{error}</p>}<div className="swipe-overview" aria-label="Shortlist overview">{run.shortlist.map((item, i) => { const current = swipes.find(x => x.player_id === item.player_id); return <button key={item.player_id} onClick={() => setIndex(i)}>{i + 1}<span>{current ? stamp[current.kind] : "Not reviewed"}</span></button>; })}</div>{run.plan ? <a className="button-quiet" href="/?stage=plan" onClick={openPlan}>Return to Plan</a> : <button className="button-primary" disabled={busy} onClick={() => void decide("continue")}>Continue to Plan</button>}</section>;
+  if (!card) return <section className="swipe"><h2>Review complete</h2>{error && <p role="alert">{error}</p>}<div className="swipe-overview" aria-label="Shortlist overview">{run.shortlist.map((item, i) => { const current = swipes.find(x => x.player_id === item.player_id); return <button key={item.player_id} onClick={() => setIndex(i)}>{i + 1}<span>{current ? stamp[current.kind] : "Not reviewed"}</span></button>; })}</div>{planReady ? <a className="button-quiet" href="/?stage=plan" onClick={openPlan}>Return to Plan</a> : <button className="button-primary" disabled={busy} onClick={() => void decide("continue")}>Continue to Plan</button>}</section>;
   const reaction = swipes.find(x => x.player_id === card.player_id);
   const visibleStamp = drag.reaction ?? reaction?.kind ?? null;
   const accent = (clubAccents as Record<string, string>)[card.team] ?? "var(--border)";
@@ -135,7 +137,7 @@ export function SwipePage({ onRunChange, onOpenPlan }: { onRunChange?: () => voi
     </article>
     {reaction && <p className="current-reaction">Current reaction: <strong>{stamp[reaction.kind]}</strong></p>}
     <div className="swipe-actions">{card.category === "bench" ? <><button className="action-reject" onClick={() => void decide("reject")} disabled={busy}>No preference ←</button><button className="button-quiet" onClick={() => void decide("skip")} disabled={busy}>Skip ↓</button><button className="button-primary" onClick={() => void decide("accept")} disabled={busy}>Start him →</button></> : <><button className="action-reject" onClick={() => void decide("reject")} disabled={busy}>Reject ←</button><button className="button-quiet" onClick={() => void decide("skip")} disabled={busy}>Skip ↓</button><button className="action-lock" onClick={() => void decide("lock")} disabled={busy}>Super like ↑</button><button className="button-primary" onClick={() => void decide("accept")} disabled={busy}>Accept →</button></>}</div>
-    {run.plan ? <a className="button-quiet" href="/?stage=plan" onClick={openPlan}>Return to Plan</a> : skipping ? <SkipSwipes unreviewed={unreviewed} acknowledged={acknowledged} busy={busy} onAcknowledge={setAcknowledged} onContinue={() => void decide("continue")} onCancel={() => { setSkipping(false); setAcknowledged(false); }} /> : <button className="button-secondary" disabled={busy} onClick={() => setSkipping(true)}>Continue with Swipes so far</button>}{error && <p role="alert">{error}</p>}<p className="muted">Use arrow keys or swipe the card. Swipes save as you go.</p>
+    {planReady ? <a className="button-quiet" href="/?stage=plan" onClick={openPlan}>Return to Plan</a> : skipping ? <SkipSwipes unreviewed={unreviewed} acknowledged={acknowledged} busy={busy} onAcknowledge={setAcknowledged} onContinue={() => void decide("continue")} onCancel={() => { setSkipping(false); setAcknowledged(false); }} /> : <button className="button-secondary" disabled={busy} onClick={() => setSkipping(true)}>Continue with Swipes so far</button>}{error && <p role="alert">{error}</p>}<p className="muted">Use arrow keys or swipe the card. Swipes save as you go.</p>
     {toast && <div className="swipe-toast" role="status"><span>{toast}</span><button onClick={() => void undo()} disabled={busy}>Undo</button></div>}
   </section>;
 }

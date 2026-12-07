@@ -116,3 +116,13 @@ test("continuing with unreviewed cards needs acknowledgement", async () => {
   await user.click(confirm);
   await waitFor(() => expect(sent).toEqual([{ acknowledged: true }]));
 });
+
+test("a stale Plan from before a Strategy change is not offered instead of Continue", async () => {
+  const fetch = globalThis.fetch;
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => url === "/api/runs/latest"
+    ? new Response(JSON.stringify({ ...run, status: "paused", plan: { transfers: [] } }))
+    : fetch(url, init)));
+  render(<SwipePage />);
+  expect(await screen.findByRole("button", { name: "Continue with Swipes so far" })).toBeTruthy();
+  expect(screen.queryByRole("link", { name: "Return to Plan" })).toBeNull();
+});

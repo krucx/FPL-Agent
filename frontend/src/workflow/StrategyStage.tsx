@@ -46,7 +46,7 @@ export function StrategyStage({ run, onChanged }: { run: Run | null; onChanged: 
     </div>
     {!run && <p className="hint">Start now in Data first. This Gameweek&apos;s Run reviews its Strategy here.</p>}
     {run?.status === "running" && passed && <p className="hint" role="status">Recomputing the Shortlist with this Strategy…</p>}
-    {editing ? <form className="mt-3 grid gap-3" onSubmit={(event) => { event.preventDefault(); void choose({ override: editing }); }}>
+    {editing ? <form className="strategy-form mt-3 grid gap-3" onSubmit={(event) => { event.preventDefault(); void choose({ override: editing }); }}>
       {passed && <p className="warnings" role="status">Changing Strategy now makes Swipes and the Plan become stale. They are recomputed from this Run&apos;s data, and you review Swipes again.</p>}
       <label className="grid gap-1 font-semibold">Strategy for this Gameweek
         <textarea className="min-h-24 font-normal" maxLength={2000} value={editing.strategy} onChange={(event) => setEditing({ ...editing, strategy: event.target.value })} />

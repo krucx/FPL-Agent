@@ -62,9 +62,10 @@ export function DataStage({ gameweek, run, positions, onStarted, onChanged }: {
       </div>}
       {warnings.length > 0 && <div role="status" aria-label="Data warnings" className="warnings">
         <p className="m-0 font-semibold">Planning continues without these optional sources:</p>
-        <ul>{warnings.map((source) => <li key={source.id}>{source.label}: {source.detail}</li>)}</ul>
+        <ul>{warnings.map((source) => <li key={source.id}>{source.detail}</li>)}</ul>
       </div>}
-      {run?.stages?.data === "done" && <Link className="button-secondary mt-3" to="/?stage=strategy">Continue to Strategy</Link>}
+      {run?.status === "done" ? <Link className="button-secondary mt-3" to="/?stage=plan">Open the proposed Plan</Link>
+        : run?.stages?.data === "done" && <Link className="button-secondary mt-3" to="/?stage=strategy">Continue to Strategy</Link>}
     </section>
     {run && <CollapsibleSection id="run-panel-details" title="Run details" defaultOpen={false}>
       <RunDetails run={run} playerLabel={label} positions={positions} showExplanation />

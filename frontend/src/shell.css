@@ -71,3 +71,6 @@ select { background: var(--surface); color: var(--foreground); border: 1px solid
 .source-status { font-weight: 600; }
 .source-ok { color: var(--success); }
 .source-failed { color: var(--danger); }
+.strategy-form textarea, .strategy-form input[type="number"] { width: 100%; min-width: 0; color: var(--foreground); background: var(--background); border: 1px solid var(--border); border-radius: .55rem; padding: .6rem .75rem; font: inherit; }
+.strategy-form textarea { resize: vertical; }
+.strategy-form input[type="checkbox"] { width: 1.15rem; height: 1.15rem; accent-color: var(--primary); }

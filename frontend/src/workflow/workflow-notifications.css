@@ -1,0 +1,46 @@
+.notification-trigger { gap: .5rem; }
+.notification-trigger[aria-expanded="true"] { background: var(--accent); }
+.notification-count {
+  min-width: 1.5rem;
+  padding-inline: .35rem;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--foreground);
+  font-size: .75rem;
+  text-align: center;
+}
+.notification-panel {
+  order: 5;
+  flex: 0 0 100%;
+  max-width: min(100%, 44rem);
+  max-height: 22rem;
+  overflow: auto;
+  margin-left: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.topbar:has(.notification-trigger) { flex-wrap: wrap; }
+.notification-panel > p { margin: 0; padding: .85rem 1rem; color: var(--muted); }
+.notification-panel ul { margin: 0; padding: 0; list-style: none; }
+.notification-panel li + li { border-top: 1px solid var(--border); }
+.notification-panel a {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: .15rem 1rem;
+  padding: .65rem 1rem;
+  color: var(--foreground);
+  text-decoration: none;
+}
+.notification-panel a:hover, .notification-panel a:focus-visible { background: var(--accent); }
+.notification-panel a:focus-visible { outline-offset: -4px; }
+.notification-gameweek, .notification-panel time { color: var(--muted); font-size: .8rem; }
+.notification-title { grid-row: 2; font-weight: 700; }
+.notification-destination { grid-row: 2; color: var(--primary); font-size: .85rem; font-weight: 650; text-decoration: underline; }
+.notification-panel time { grid-row: 1; grid-column: 2; text-align: end; }
+@media (max-width: 600px) {
+  .topbar:has(.notification-trigger) .primary-nav { flex: 1 1 auto; justify-content: flex-start; }
+  .notification-trigger { order: 4; padding-inline: .55rem; font-size: .9rem; }
+  .notification-panel a { column-gap: .6rem; padding-inline: .7rem; }
+}

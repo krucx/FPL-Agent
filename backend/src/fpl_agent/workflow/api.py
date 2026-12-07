@@ -15,6 +15,7 @@ from fpl_agent.workflow.progress import (
     retrospective_progress,
 )
 from fpl_agent.workflow.service import InvalidPreferences, RunInProgress, WorkflowService
+from fpl_agent.workflow.store import WorkflowNotification
 
 workflow_router = APIRouter()
 
@@ -113,6 +114,30 @@ __all__ = ["WorkflowService", "workflow_router"]
 def _svc(request: Request) -> WorkflowService:
     svc: WorkflowService = request.app.state.workflow
     return svc
+
+
+@workflow_router.get("/workflow/notifications")
+def workflow_notifications(request: Request, response: Response) -> list[WorkflowNotification]:
+    response.headers["Cache-Control"] = "no-store"
+    limit = 20
+    notifications = _svc(request).store.run_notifications(limit=limit)
+    retrospectives = getattr(request.app.state, "retrospectives", None)
+    if retrospectives is not None:
+        # The saved review is the notification source, including reviews generated
+        # by the first poll on startup. There is no second write to lose or repeat.
+        for report in retrospectives.list():
+            if generated_at := report.get("generated_at"):
+                gameweek = report["gameweek"]
+                notifications.append(
+                    {
+                        "id": f"retrospective_ready:{gameweek}",
+                        "kind": "retrospective_ready",
+                        "gameweek": gameweek,
+                        "run_id": None,
+                        "occurred_at": generated_at,
+                    }
+                )
+    return sorted(notifications, key=lambda item: item["occurred_at"], reverse=True)[:limit]
 
 
 @workflow_router.get("/preferences")

@@ -133,6 +133,39 @@ def test_skipping_unreviewed_swipes_needs_acknowledgement(tmp_path: Path) -> Non
     assert done["plan"] and done["explanation"]
 
 
+def test_a_completed_run_has_one_plan_notification_after_restart(tmp_path: Path) -> None:
+    client = stage_client(tmp_path)
+    run_id = at_swipes(client)["run_id"]
+    assert client.get("/api/workflow/notifications").json() == []
+
+    client.post(f"/api/runs/{run_id}/continue", json={"acknowledged": True}).raise_for_status()
+    notifications = client.get("/api/workflow/notifications").json()
+    assert [(n["kind"], n["gameweek"], n["run_id"]) for n in notifications] == [
+        ("run_succeeded", 14, run_id)
+    ]
+
+    restarted = stage_client(tmp_path)
+    restarted.app.state.workflow.resume_unfinished()  # type: ignore[attr-defined]
+    assert restarted.get("/api/workflow/notifications").json() == notifications
+
+
+def test_repeating_a_failed_run_keeps_one_failure_notification_for_its_gameweek(
+    tmp_path: Path,
+) -> None:
+    def no_team(_snap: Any) -> Any:
+        raise ConnectionError("FPL is down")
+
+    client = stage_client(tmp_path, fetch_team=no_team)
+    run_id = start(client)["run_id"]
+    notifications = client.get("/api/workflow/notifications").json()
+    assert [(n["kind"], n["gameweek"], n["run_id"]) for n in notifications] == [
+        ("run_failed", 14, run_id)
+    ]
+
+    client.post(f"/api/runs/{run_id}/retry").raise_for_status()
+    assert client.get("/api/workflow/notifications").json() == notifications
+
+
 def test_continuing_after_every_card_is_swiped_needs_no_acknowledgement(tmp_path: Path) -> None:
     client = stage_client(tmp_path)
     run = at_swipes(client)

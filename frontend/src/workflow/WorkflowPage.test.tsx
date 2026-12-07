@@ -55,6 +55,8 @@ beforeEach(() => {
     "GET /api/apply": () => ({ json: applyState() }),
     "GET /api/retrospectives": () => ({ json: { retrospectives: [], lessons: [], auto_error: null } }),
   };
+  const storage = new Map<string, string>();
+  vi.stubGlobal("localStorage", { getItem: (key: string) => storage.get(key) ?? null, setItem: (key: string, value: string) => storage.set(key, value) });
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     const key = `${init?.method ?? "GET"} ${url}`;
     calls.push(key);
@@ -74,6 +76,60 @@ test("Workflow and Settings are the only main areas", async () => {
   open();
   const nav = screen.getByRole("navigation", { name: "Main navigation" });
   expect(within(nav).getAllByRole("link").map((link) => link.textContent)).toEqual(["Workflow", "Settings"]);
+});
+
+test("an older Run's completion opens its saved Plan even in the current Gameweek", async () => {
+  const user = userEvent.setup();
+  const saved = { ...pastRun, gameweek: 14, plan: { ...pastRun.plan, gameweek: 14 } };
+  routes["GET /api/runs?limit=500"] = () => ({ json: [run(), saved] });
+  routes["GET /api/workflow/notifications"] = () => ({ json: [{
+    id: "run_succeeded:r12", kind: "run_succeeded", gameweek: 14, run_id: "r12",
+    occurred_at: "2026-12-04T12:00:00Z",
+  }] });
+
+  open("/?stage=data");
+  await user.click(screen.getByRole("button", { name: /^Notifications/ }));
+  await user.click(await screen.findByRole("link", { name: /Run complete/ }));
+  const stage = await screen.findByRole("region", { name: "Plan stage" });
+  expect(stage.textContent).toContain("Saka → Palmer");
+  expect(calls).not.toContain("GET /api/review");
+  await user.click(screen.getByRole("link", { name: "Back to the current Run" }));
+  await screen.findByText("GAMEWEEK WORKFLOW");
+});
+
+const failedNotice = (runId: string) => ({
+  id: `run_failed:${runId}`, kind: "run_failed", gameweek: 14, run_id: runId, occurred_at: "2026-12-04T12:00:00Z",
+});
+
+test("following the current Run's failure stays on the current Run when a new one starts", async () => {
+  const user = userEvent.setup();
+  let latest = run({ status: "failed", plan: null, failure: { stage: "fetch", message: "FPL is down", manual_fallback: { text: "Use FPL.", url: "https://fantasy.premierleague.com/transfers" } } });
+  routes["GET /api/runs/latest"] = () => ({ json: latest });
+  routes["GET /api/workflow/notifications"] = () => ({ json: [failedNotice("r14")] });
+
+  open("/?stage=strategy");
+  await user.click(screen.getByRole("button", { name: /^Notifications/ }));
+  await user.click(await screen.findByRole("link", { name: /Run failed/ }));
+  await screen.findByRole("region", { name: "Data stage" });
+
+  latest = run({ run_id: "r15" });
+  await user.click(within(await stageMap()).getByRole("link", { name: /Strategy/ }));
+  await screen.findByRole("region", { name: "Strategy stage" });
+  screen.getByText("GAMEWEEK WORKFLOW");
+});
+
+test("the notification count covers only unseen ones and returns when another arrives", async () => {
+  const user = userEvent.setup();
+  routes["GET /api/workflow/notifications"] = () => ({ json: [failedNotice("r14")] });
+  const first = open();
+  const trigger = await screen.findByRole("button", { name: "Notifications 1 new" });
+  await user.click(trigger);
+  expect(trigger.textContent?.trim()).toBe("Notifications");
+  first.unmount();
+
+  routes["GET /api/workflow/notifications"] = () => ({ json: [failedNotice("r15"), failedNotice("r14")] });
+  open();
+  await screen.findByRole("button", { name: "Notifications 1 new" });
 });
 
 test("opens the current stage and names every stage's state in text", async () => {

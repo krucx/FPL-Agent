@@ -277,6 +277,28 @@ def test_catching_up_after_a_restart_starts_no_run_and_keeps_the_checkpoint(
         ]
 
 
+@pytest.mark.parametrize("restart", [False, True])
+def test_final_results_produce_one_retrospective_notification(
+    api, service, make_client, routes, tmp_path, restart
+):
+    save_run(tmp_path)
+    final_gameweek(routes, final=False)
+    assert service.run_finalized() == []
+    assert api.get("/api/workflow/notifications").json() == []
+
+    final_gameweek(routes)
+    if restart:
+        service = RetrospectiveService(tmp_path, client=make_client(), entry_id=ENTRY)
+        api.app.state.retrospectives = service
+    service.run_finalized()
+
+    notifications = api.get("/api/workflow/notifications").json()
+    assert [(n["kind"], n["gameweek"]) for n in notifications] == [("retrospective_ready", GW)]
+    assert service.run_finalized() == []
+    assert api.get("/api/workflow/notifications").json() == notifications
+    assert state(api) == "review"
+
+
 # ---- Lessons ---------------------------------------------------------------------------------
 
 

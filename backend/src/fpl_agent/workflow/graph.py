@@ -927,7 +927,8 @@ class RecommendationWorkflow:
                     raise _Failure(
                         f"{not_open_message(e.gameweek)} after waiting "
                         f"{round(waits * self._open_delay / 60)} minutes. Start the Run again "
-                        "in a few minutes."
+                        "in a few minutes.",
+                        {"gameweek": e.gameweek} if e.gameweek is not None else None,
                     ) from e
                 waits += 1
                 self._show_waiting(s, f"{not_open_message(e.gameweek)}, retrying.")
@@ -1008,7 +1009,11 @@ class RecommendationWorkflow:
                         f"{redact(str(e))}"
                     )
                     raise _Failure(
-                        message, {"sources": [fpl, _source("team", "failed", message)]}
+                        message,
+                        {
+                            "gameweek": snap.gameweek,
+                            "sources": [fpl, _source("team", "failed", message)],
+                        },
                     ) from e
                 self._sleep(self._delay)
 

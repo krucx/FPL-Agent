@@ -98,10 +98,14 @@ export function RunPanel({ pollMs, playerLabel, positions, onComplete, onRunStar
   }, [follow, onRunStart]);
 
   useEffect(() => {
+    if (schedule?.missed_gameweek === autoStartGameweek && autoStartGameweek != null) {
+      autoStarted.current = true;
+    }
     if (
       !autoStarted.current && autoStartGameweek != null &&
       schedule?.checked_gameweek === autoStartGameweek && schedule.missed_gameweek === null &&
-      run !== undefined && run?.status !== "running" && run?.status !== "paused"
+      run !== undefined && run?.gameweek !== autoStartGameweek &&
+      run?.status !== "running" && run?.status !== "paused"
     ) void start();
   }, [autoStartGameweek, run, schedule, start]);
 

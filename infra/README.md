@@ -53,18 +53,15 @@ The app defaults to dry-run; real FPL writes need the Settings confirmation.
   `llm.model`, `llm.prompt_name`, `llm.prompt_version`, token counts, `llm.cost` and
   `llm.latency_s`. In Grafana open Explore, pick Tempo and search for service `fpl-agent`, or use a
   Run's Trace link in History. Prompts, responses, credentials and player data are never attached.
+- **Upgrade:** `git pull`, then `make up` rebuilds the image. `/data` survives.
+  Run `make down` first and follow the one-time migration below if you used LaunchAgents. Keep
+  the same `FPL_DATA_DIR` and `FPL_CREDENTIAL_DIR` in `.env` to retain Runs, settings and credentials.
 - **Backup:** `make down`, then archive `FPL_DATA_DIR`. Prometheus, Tempo and Grafana data live in
   named volumes and can be dropped safely; they only hold telemetry.
 - **Troubleshooting:** `docker compose ps`, `docker compose logs backend`, `docker compose config`.
   Check that the credential directory is readable and writable by `FPL_UID`.
 - **Langfuse:** removed (ADR 0008). Old Langfuse volumes can be deleted with
   `docker volume ls | grep langfuse`.
-
-## Upgrade
-
-Run `make down`, follow the one-time migration below if you used LaunchAgents,
-then run `git pull` and `make up`. Keep the same `FPL_DATA_DIR` and `FPL_CREDENTIAL_DIR` in
-`.env` to retain Runs, settings and credentials.
 
 ## Migrate a previously installed Mac
 

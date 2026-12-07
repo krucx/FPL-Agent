@@ -53,6 +53,7 @@ def test_missed_main_run_waits_for_owner_after_restart(tmp_path, make_client):
         status="done",
         gameweek=snap.gameweek,
     )
+    assert scheduler.missed_gameweek() is None
     scheduler.tick()
     assert scheduler.missed_gameweek() is None
     assert starts == []

@@ -207,16 +207,10 @@ class Scheduler:
         if due <= now < deadline and not gw.get("main_started"):
             if self._started_at > due:
                 gw.setdefault("missed_start_at", due.isoformat())
-            if gw.get("missed_start_at"):
-                run = self._latest_run()
-                if (
-                    run is not None
-                    and run.get("gameweek") == snap.gameweek
-                    and run.get("started_at")
-                    and datetime.fromisoformat(run["started_at"])
-                    >= datetime.fromisoformat(gw["missed_start_at"])
-                ):
-                    gw["main_run_id"] = run["run_id"]
+            if missed_at := gw.get("missed_start_at"):
+                run_id = self._run_started_since(snap.gameweek, missed_at)
+                if run_id is not None:
+                    gw["main_run_id"] = run_id
                     gw["main_started"] = True
             else:
                 self._start_main(gw)
@@ -335,14 +329,26 @@ class Scheduler:
         gameweek = self.checked_gameweek
         if gameweek is None:
             return None
-        state = self._load()
-        gw = state.get(str(gameweek), {})
+        gw = self._load().get(str(gameweek), {})
+        missed_at = gw.get("missed_start_at")
         if (
-            gw.get("missed_start_at")
+            missed_at
             and not gw.get("main_started")
             and self._now() < datetime.fromisoformat(gw["deadline"])
+            and self._run_started_since(gameweek, missed_at) is None
         ):
             return gameweek
+        return None
+
+    def _run_started_since(self, gameweek: int, due_at: str) -> str | None:
+        run = self._latest_run()
+        if (
+            run is not None
+            and run.get("gameweek") == gameweek
+            and run.get("started_at")
+            and datetime.fromisoformat(run["started_at"]) >= datetime.fromisoformat(due_at)
+        ):
+            return cast(str, run["run_id"])
         return None
 
     def _start_main(self, gw: dict[str, Any]) -> None:

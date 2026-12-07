@@ -1,6 +1,6 @@
 # Gameweek Workflow
 
-This walkthrough describes the approved Gameweek Workflow design ahead of implementation. The [consolidation requirements](../requirement-spec/gameweek-workflow-v0.1.md) link to the delivery issues. The [walkthrough index](README.md) links to the existing flow.
+This walkthrough describes the approved Gameweek Workflow design. Data, Strategy, Swipes and Plan are implemented (see [Recommendation](recommendation.md)), as are Approval and [Apply](apply.md); the Retrospective stages follow. The [consolidation requirements](../requirement-spec/gameweek-workflow-v0.1.md) link to the delivery issues. The [walkthrough index](README.md) links to the existing flow.
 
 ## 1. Information sources
 
@@ -41,7 +41,7 @@ One active workflow has one durable global checkpoint. Compose starting resumes 
 
 The Plan displays the optimized team, transfers, chip decision, hit cost, and explanation next to the current team. The owner can edit it before Approval. Approval confirms the Plan and Chip choice; it does not write to FPL. Declining a Chip returns to Plan and recalculates without it.
 
-Apply displays the exact FPL changes and requires its own explicit confirmation. Auto-apply is unavailable. The manual fallback is a persistent checklist. FPL is read back after writes and compared to the approved Plan.
+Apply displays the exact FPL changes and requires its own explicit confirmation. Auto-apply is removed. The manual fallback is a persistent checklist with the FPL link. FPL is read back after writes, or after the owner's manual changes, and Apply completes only when it matches the approved Plan. The attempt is recorded before any write; see [Apply](apply.md) for recovery.
 
 ## 5. Retrospective and learning
 

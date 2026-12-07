@@ -57,6 +57,13 @@ class Run:
     elapsed_s: float | None = None
     progress: dict[str, Any] = field(default_factory=dict)
     chip_report: dict[str, Any] | None = None
+    # The Gameweek workflow stage needing attention and each stage's status (workflow.stages).
+    stage: str | None = None
+    stages: dict[str, str] = field(default_factory=dict)
+    # Data stage: each configured source's status and freshness.
+    sources: list[dict[str, Any]] = field(default_factory=list)
+    # A Gameweek-only Strategy override; None means the saved default applies.
+    strategy_override: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         doc = asdict(self)
@@ -119,7 +126,11 @@ class AgentStore:
 
     def load_preferences(self) -> Preferences:
         raw = self._get("preferences")
-        return Preferences() if raw is None else Preferences.model_validate(raw)
+        if raw is None:
+            return Preferences()
+        # Auto-apply was removed (#153): a stored legacy value has no effect and is dropped.
+        raw.pop("auto_apply_unapproved", None)
+        return Preferences.model_validate(raw)
 
     def save_preferences(self, prefs: Preferences) -> None:
         self._put("preferences", prefs.model_dump(mode="json"))

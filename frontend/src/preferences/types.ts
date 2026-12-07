@@ -21,7 +21,6 @@ export interface Preferences {
   formation: FormationBound[];
   hit_policy: { margin: number | null; max_hits: number | null };
   horizon: number;
-  auto_apply_unapproved: boolean;
 }
 
 export interface Preset {
@@ -64,10 +63,13 @@ export interface SolverRules {
 export interface Run {
   run_id: string;
   approved?: boolean;
+  // The Approval and Apply state of this Run's Plan; null before Approval.
+  apply_outcome?: { plan_id: string; phase: "approved" | "before_write" | "incomplete" | "verified"; status?: string } | null;
   status: "running" | "paused" | "done" | "failed";
   started_at: string;
   gameweek: number | null;
   plan: Record<string, unknown> | null;
+  shortlist?: unknown[];
   rules: SolverRules | null;
   explanation: { summary: string; risks: string[]; source: "llm" | "deterministic" } | null;
   notices: string[];
@@ -81,4 +83,28 @@ export interface Run {
   finished_at: string | null;
   elapsed_s: number | null;
   progress?: { stage: string; context: string; percent: number; state: "running" | "complete" | "failed" };
+  // Where the Run stands in the Gameweek workflow (backend: fpl_agent.workflow.stages).
+  stage?: WorkflowStage | null;
+  stages?: Partial<Record<WorkflowStage, WorkflowStageStatus>>;
+  sources?: DataSource[];
+  strategy_override?: StrategyOverride | null;
+}
+
+export type WorkflowStage = "data" | "strategy" | "swipes" | "plan";
+export type WorkflowStageStatus = "pending" | "running" | "waiting" | "done" | "bypassed" | "stale" | "failed";
+
+export interface DataSource {
+  id: string;
+  label: string;
+  required: boolean;
+  status: "ok" | "warning" | "failed" | "disabled" | "pending";
+  detail: string;
+  fetched_at: string | null;
+}
+
+// A Gameweek-only Strategy; the saved default in Settings stays as it is.
+export interface StrategyOverride {
+  strategy: string;
+  presets: string[];
+  horizon: number;
 }

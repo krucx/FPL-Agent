@@ -36,7 +36,6 @@ def _write_json(path: Path, value: dict[str, Any]) -> None:
 class Settings(BaseModel):
     model_config = ConfigDict(extra="forbid")
     reminder_minutes: int = Field(default=120, strict=True, ge=30, le=1440)
-    auto_apply_unapproved: bool = False
     backend_order: list[str] = Field(default_factory=lambda: ["claude", "codex"])
     call_cap: int = Field(default=12, strict=True, ge=1, le=50)
     retry_cap: int = Field(default=3, strict=True, ge=0, le=10)
@@ -89,7 +88,6 @@ def _settings(request: Request) -> Settings:
         if (directory / "scheduler.json").exists()
         else {}
     )
-    preferences = workflow.store.load_preferences()
     lessons = workflow.store.load_lessons()
     lessons_enabled = workflow.store.get_setting("lessons_enabled", all(x.enabled for x in lessons))
     try:
@@ -105,7 +103,6 @@ def _settings(request: Request) -> Settings:
     order = llm.get("backend_order", ["claude", "codex"])
     return Settings(
         reminder_minutes=scheduler.get("reminder_minutes", 120),
-        auto_apply_unapproved=preferences.auto_apply_unapproved,
         backend_order=order,
         call_cap=llm.get("call_cap", 12),
         retry_cap=llm.get("retry_cap", 3),
@@ -164,10 +161,6 @@ def put_settings(body: Settings, request: Request) -> dict[str, Any]:
     _write_json(apply_path, apply)
     request.app.state.applier.dry_run = body.dry_run
     request.app.state.review._dry_run = body.dry_run
-    prefs = workflow.store.load_preferences().model_copy(
-        update={"auto_apply_unapproved": body.auto_apply_unapproved}
-    )
-    workflow.store.save_preferences(prefs)
     workflow.store.set_setting("lessons_enabled", body.lessons_enabled)
     workflow.store.set_setting(
         "projection_minutes_from_starts", body.projection_minutes_from_starts

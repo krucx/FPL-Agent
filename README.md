@@ -20,7 +20,7 @@ Needs `uv` (Python 3.11+) and Node 20+.
 
 Public Snapshot and health requests are read-only. Signed-in private team reads and approved
 applies use the isolated applier; apply is dry-run by default and no write occurs without owner
-approval (or the enabled no-Hit/no-Chip auto-apply setting). Run Snapshots and traces go to `data/`
+Approval and a separate Apply confirmation. Run Snapshots and traces go to `data/`
 (git-ignored); Snapshots are retained with their Runs for grounding and checkpoint resume. App
 loads fetch current FPL data before building the review Plan and player views. A stale or
 inconsistent Snapshot is refused with the reasons.
@@ -56,8 +56,9 @@ while `transfers_write_verified` is false (the default). Keep it false until an 
 real transfer has been read back exactly. On that real transfer, verify the request in browser
 DevTools Network → `transfers` → Copy as fetch, remove the authorization header, and compare its
 body with the builder in `backend/src/fpl_agent/applier.py`; only then update the verification
-setting. Auto-apply of unapproved Plans is a Preferences option, off by default, and never applies
-a Plan with a Hit or Chip.
+setting. There is no Auto-apply: every write needs Approval and a separate Apply confirmation, and
+Apply completes only when FPL is read back and matches the approved Plan (see
+[Apply](docs/workflows/apply.md)).
 
 `make check` includes a headless-Chromium end-to-end test of the approval flow
 (`frontend/e2e`); `make install` fetches the browser. On Ubuntu CI run
@@ -67,8 +68,9 @@ a Plan with a Hit or Chip.
 
 The Preferences page (`/preferences`) holds your strategy (free text and presets), Conviction
 bets (Lock or Ban, optionally until a Gameweek), formation limits, Hit policy and Horizon, saved
-in `data/agent.db`. **Run now** fetches the Snapshot, has the LLM turn the strategy text into solver rules (schema-checked and
-grounded), applies Lessons, optimises and explains the Plan through the grounding validator.
+in `data/agent.db`. **Start now** in Data fetches the Snapshot and your squad. After Strategy and
+Swipes, the Run turns the strategy text into validated solver rules, applies Lessons, optimises
+the Plan and checks the explanation against the Snapshot.
 If the LLM fails, the run still finishes: the last good rules plus presets, or a plain summary,
 with a notice. Any other failure shows the step and the manual fallback. LLM calls go to Claude
 Code, then Codex; put a router config in `data/llm.json` to change that. Runs are checkpointed in

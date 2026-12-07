@@ -3,7 +3,7 @@ import { mkdirSync } from "node:fs";
 import { expectNoSeriousA11yIssues } from "./accessibility";
 
 test("shared sections use their defaults, support keyboard input, and persist choices", async ({ page }) => {
-  await page.goto("/");
+  await page.goto("/?stage=plan");
   const currentTeam = page.getByRole("button", { name: "Team comparison" });
   const plan = page.getByRole("button", { name: /Proposed Plan for GW14/ });
   const fixtures = page.getByRole("button", { name: "Fixtures" });
@@ -36,7 +36,7 @@ test("captures This Gameweek and Retrospective in light and dark at desktop and 
     for (const theme of ["light", "dark"] as const) {
       for (const width of [1280, 390] as const) {
         await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
-        await page.goto(view === "gameweek" ? "/" : "/retrospective");
+        await page.goto(view === "gameweek" ? "/?stage=plan" : "/?gw=12&stage=retrospective");
         await page.getByRole("combobox", { name: "Theme" }).selectOption(theme);
         await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
         if (view === "gameweek") await expect(page.getByRole("heading", { name: "Gameweek 14" })).toBeVisible();

@@ -20,18 +20,8 @@ test("Agent and app settings persist safely and work at desktop and phone widths
   await expect(page.getByRole("heading", { name: "Reminders and automation" })).toBeVisible();
   await expect(page.getByText("Each change applies from the next Run.")).toBeVisible();
 
-  const autoApply = page.getByRole("switch", { name: "Auto-apply approved Plans" });
-  await autoApply.focus();
-  await page.keyboard.press("Space");
-  await expect(page.getByRole("dialog")).toContainText("never applies a Plan that includes a Hit or a Chip");
-  await page.getByRole("button", { name: "Cancel" }).click();
-  await expect(autoApply).not.toBeChecked();
-  await autoApply.focus();
-  await page.keyboard.press("Space");
-  await saveSetting(page, () => page.getByRole("button", { name: "Turn on auto-apply" }).click());
-  await expect(autoApply).toBeChecked();
-  await saveSetting(page, () => autoApply.click());
-  await expect(autoApply).not.toBeChecked();
+  // Auto-apply is removed (#153): every FPL write needs Approval and a separate Apply.
+  await expect(page.getByRole("switch", { name: /Auto-apply/ })).toHaveCount(0);
 
   for (const [section, heading] of screens) {
     for (const theme of ["light", "dark"] as const) {
@@ -81,7 +71,7 @@ test("header theme choice stays selected in Appearance and after reload", async 
   for (const theme of ["light", "dark"] as const) {
     for (const width of [1280, 768, 390] as const) {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
-      await page.goto("/");
+      await page.goto("/?stage=plan");
       await saveSetting(page, () => page.getByRole("combobox", { name: "Theme" }).selectOption(theme));
       await page.getByRole("link", { name: "Settings" }).click();
       await page.getByRole("link", { name: "Appearance and connection" }).click();

@@ -52,11 +52,11 @@ test("choose a chip, make an edit, return to the Plan and approve with separate 
   await page.route("**/api/plans/*/check", (route) => route.fulfill({ json: { valid: true, reasons: [] } }));
   await page.route("**/api/plans/*/approve", async (route) => {
     approveBody = route.request().postDataJSON();
-    await route.fulfill({ json: { approved: true, checklist: { fpl_url: "https://fantasy.premierleague.com/transfers", steps: [{ n: 1, text: "Open FPL" }] } } });
+    await route.fulfill({ json: { plan_id: "plan", phase: "approved" } });
   });
 
   await page.setViewportSize({ width: 1280, height: 900 });
-  await page.goto("/");
+  await page.goto("/?stage=plan");
   await expect(page.getByRole("heading", { name: "Gameweek 14" })).toBeVisible();
 
   for (const theme of ["light", "dark"] as const) {
@@ -89,9 +89,10 @@ test("choose a chip, make an edit, return to the Plan and approve with separate 
   await proposed.locator(`[data-testid="player-${newCaptain}"]`).click();
   await expect.poll(() => manualEdit).toEqual({ captain: newCaptain });
 
-  await page.getByRole("link", { name: "History" }).click();
-  await expect(page).toHaveURL(/\/history$/);
-  await page.getByRole("link", { name: "This Gameweek" }).click();
+  await page.getByRole("link", { name: "Settings" }).click();
+  await expect(page).toHaveURL(/\/settings\/strategy$/);
+  await page.getByRole("link", { name: "Workflow" }).click();
+  await page.getByRole("navigation", { name: "Gameweek stages" }).getByRole("link", { name: /^Plan/ }).click();
   await expect(page.getByRole("heading", { name: "Play Wildcard" })).toBeVisible();
   await expect(page.getByRole("region", { name: "Proposed team" }).locator(`[data-testid="player-${newCaptain}"]`).getByTitle("Captain")).toBeVisible();
 
@@ -108,11 +109,12 @@ test("choose a chip, make an edit, return to the Plan and approve with separate 
 
   await page.getByRole("button", { name: "Approve", exact: true }).click();
   await expect(page.getByText("Chip: Wildcard", { exact: false })).toBeVisible();
-  const confirmation = page.getByRole("checkbox", { name: /play Wildcard/ });
+  const confirmation = page.getByRole("checkbox", { name: /playing Wildcard/ });
   await expect(confirmation).not.toBeChecked();
+  await expect(page.getByRole("button", { name: "Confirm approval" })).toBeDisabled();
   await confirmation.check();
   await page.getByRole("button", { name: "Confirm approval" }).click();
-  await expect(page.getByRole("region", { name: "Manual checklist" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Apply stage" })).toBeVisible();
   expect(approveBody).toEqual({ play_chip: true });
 });
 
@@ -136,7 +138,7 @@ test("compact pitch badges stay separate at desktop, tablet and phone widths", a
     body.plan.captain = makeDoubtful(body.plan.captain);
     await route.fulfill({ response, json: body });
   });
-  await page.goto("/");
+  await page.goto("/?stage=plan");
   const proposed = page.getByRole("region", { name: "Proposed team" });
   await expect(proposed).toBeVisible();
   const captainCard = proposed.locator(`[data-testid="player-${captainId}"]`);

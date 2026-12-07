@@ -11,12 +11,19 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).parent / "workflow"))
 
 import uvicorn
-from wf_support import GOOD_EXPLANATION, NO_OPINION, reply, router_factory
+from wf_support import NO_OPINION, reply, router_factory
 
 from fpl_agent.api import create_app
 from fpl_agent.applier import FplAccountReader, MissingCredentials
+from fpl_agent.shadow import DisabledOddsSource
 from fpl_agent.snapshot import SnapshotStore
+from fpl_agent.workflow.service import WorkflowService, team_file
 from plan_helpers import OWNED_IDS, TAKEN, owned_players, player, snapshot, universe
+
+E2E_EXPLANATION = {
+    "summary": "Bring in the strongest projected midfielder for this Gameweek.",
+    "risks": ["He carries a knock."],
+}
 
 
 def main(data_dir: Path, dist: Path, port: int) -> None:
@@ -30,8 +37,23 @@ def main(data_dir: Path, dist: Path, port: int) -> None:
         "players": [{"id": i, "selling_price": by_id[i]["now_cost"]} for i in OWNED_IDS],
     }
     (data_dir / "team.json").write_text(json.dumps(team))
+    now = lambda: TAKEN.replace(hour=12)  # noqa: E731
+    # The Plan exists only after a Run: finish one for this Gameweek before serving.
+    seed = WorkflowService(
+        data_dir,
+        fetch_snapshot=lambda: snapshot(players),
+        fetch_team=team_file(data_dir / "team.json"),
+        odds_source=DisabledOddsSource(),
+        router_factory=router_factory([reply(NO_OPINION), reply(E2E_EXPLANATION)]),
+        background=False,
+        review_swipes=False,
+        review_strategy=False,
+        now=now,
+    )
+    seed.start_run()
+    seed.workflow.close()
     # The browser test starts a complete local Recommendation Run against this recorded Snapshot.
-    fake_router = router_factory([reply(NO_OPINION), reply(GOOD_EXPLANATION)])
+    fake_router = router_factory([reply(NO_OPINION), reply(E2E_EXPLANATION)])
 
     class EmptyTokenStore:
         def get(self):
@@ -49,7 +71,7 @@ def main(data_dir: Path, dist: Path, port: int) -> None:
             fetch_snapshot=lambda: snapshot(players),
             router_factory=fake_router,
             review_swipes=False,
-            now=lambda: TAKEN.replace(hour=12),
+            now=now,
         ),
         host="127.0.0.1",
         port=port,

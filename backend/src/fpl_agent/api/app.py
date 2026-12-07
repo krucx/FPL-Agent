@@ -37,6 +37,7 @@ from fpl_agent.image_cache import ImageCache
 from fpl_agent.plan import Team
 from fpl_agent.progress import IMAGE_WARMUP_STAGE, progress_for
 from fpl_agent.retro import RetrospectiveService
+from fpl_agent.review.apply import ApplyService
 from fpl_agent.review.service import ReviewService, load_team
 from fpl_agent.schedule import REVIEW_URL, Scheduler
 from fpl_agent.snapshot import Snapshot
@@ -268,9 +269,11 @@ def create_app(
             team, captain, vice = load_team(Path(data_dir) / "team.json")
             return team, captain, vice, load_used_chips(Path(data_dir) / "team.json")
 
-    def latest_run_id() -> str | None:
+    def latest_plan_key() -> str | None:
+        # A Run recomputes its Plan after a revisited Strategy or Swipes: that is a new Plan,
+        # so the review (and any owner edits to the old Plan) starts again.
         run = workflow.store.latest_run()
-        return run.run_id if run is not None else None
+        return f"{run.run_id}:{run.finished_at}" if run is not None else None
 
     app.state.review = ReviewService(
         Path(data_dir),
@@ -278,11 +281,13 @@ def create_app(
         fallbacks=lambda: static + workflow.fallbacks_used(),
         fetch_snapshot=snapshot_source,
         fetch_account=fetch_account,
-        applier=applier,
         dry_run=apply_settings["dry_run"],
         transfers_write_verified=apply_settings["transfers_write_verified"],
-        latest_run_id=latest_run_id,
+        latest_run_id=latest_plan_key,
         now=now,
+    )
+    app.state.apply = ApplyService(
+        Path(data_dir), review=app.state.review, checkpoints=workflow, applier=applier, now=now
     )
     app.include_router(review_router, prefix="/api")
     app.include_router(settings_router, prefix="/api")
@@ -332,10 +337,6 @@ def create_app(
             review_url=review_url,
             now=now,
             continue_overdue_swipes=workflow.continue_overdue_swipes,
-            auto_apply_enabled=lambda: bool(
-                workflow.preferences()["preferences"]["auto_apply_unapproved"]
-            ),
-            auto_apply=lambda gameweek, _plan: app.state.review.auto_apply_unapproved(gameweek),
         )
         app.state.scheduler = scheduler
 

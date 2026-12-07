@@ -38,7 +38,7 @@ test("compact team cards fit all formations at phone and desktop widths in both 
   mkdirSync("../docs/screenshots/ui/polish-p2", { recursive: true });
   await page.route("**/api/review", (route) => route.fulfill({ json: uiReview }));
   await page.route("**/api/players", (route) => route.fulfill({ json: searchIndex }));
-  await page.goto("/");
+  await page.goto("/?stage=plan");
   await expect(page.getByRole("heading", { name: "Gameweek 14" })).toBeVisible();
   const current = page.getByRole("region", { name: "Current team" });
   const proposed = page.getByRole("region", { name: "Proposed team" });

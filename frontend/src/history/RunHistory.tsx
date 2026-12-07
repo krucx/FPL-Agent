@@ -17,25 +17,25 @@ function readableStatus(status: string) {
   return status.replaceAll("_", " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
 }
 
-export function RunHistory() {
+export function RunHistory({ gameweek }: { gameweek: number }) {
   const [runs, setRuns] = useState<RunRecord[] | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const load = () => { setRuns(null); void api<RunRecord[]>("/runs").then((value) => { setRuns(value); setError(null); }).catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not load run history")); };
-  useEffect(() => { load(); }, []);
+  const load = () => { setRuns(null); void api<RunRecord[]>("/runs?limit=500").then((value) => { setRuns(value.filter((run) => run.gameweek === gameweek)); setError(null); }).catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not load run history")); };
+  useEffect(() => { load(); }, [gameweek]);
 
   return (
     <section className="history-page" aria-labelledby="run-history-title">
       <header className="history-heading">
-        <div><p className="eyebrow">PAST RECOMMENDATIONS</p><h1 id="run-history-title">Run history</h1></div>
+        <div><p className="eyebrow">GAMEWEEK {gameweek}</p><h2 id="run-history-title">Runs</h2></div>
         <p>Review each run, its Gameweek, result and trace.</p>
       </header>
       {error ? <LoadError label="Run history is unavailable" message={error} onRetry={load} /> : null}
       {runs === null && !error ? <p className="history-state" role="status">Loading run history…</p> : null}
-      {runs?.length === 0 ? <div className="history-state"><strong>No runs yet</strong><span>Completed runs will appear here with their outcomes and traces.</span></div> : null}
-      {runs && runs.length > 0 ? <div className="history-table-wrap" role="region" aria-label="Past agent runs table" tabIndex={0}>
+      {runs?.length === 0 ? <div className="history-state"><strong>No Runs saved</strong><span>Runs for Gameweek {gameweek} appear here with their outcomes and traces.</span></div> : null}
+      {runs && runs.length > 0 ? <div className="history-table-wrap" role="region" aria-label="Saved Runs table" tabIndex={0}>
         <table className="history-table">
-          <caption className="sr-only">Past agent runs</caption>
+          <caption className="sr-only">Saved Runs</caption>
           <thead><tr><th scope="col">Gameweek</th><th scope="col">Started</th><th scope="col">Status</th><th scope="col">Outcome</th><th scope="col">Trace</th></tr></thead>
           <tbody>{runs.map((run) => <tr key={run.run_id}>
             <th scope="row">{run.gameweek ? `Gameweek ${run.gameweek}` : "Gameweek pending"}</th>

@@ -15,7 +15,6 @@ from pathlib import Path
 from threading import Event
 from typing import Any, cast
 
-from fpl_agent.chips import may_auto_apply
 from fpl_agent.rules import gameweek_window
 from fpl_agent.snapshot import GameweekNotOpenError, Snapshot
 from fpl_agent.workflow.store import RunInProgress
@@ -90,8 +89,6 @@ class Scheduler:
         sleep: Callable[[float], None] | None = None,
         fetch_attempts: int = 3,
         retry_delay_s: float = 10.0,
-        auto_apply_enabled: Callable[[], bool] = lambda: False,
-        auto_apply: Callable[[int, Mapping[str, Any]], Any] | None = None,
     ) -> None:
         self._path = Path(data_dir) / "schedule.json"
         config_path = Path(data_dir) / "scheduler.json"
@@ -133,8 +130,6 @@ class Scheduler:
         self._sleep = sleep or self.stopped.wait
         self._fetch_attempts = fetch_attempts
         self._retry_delay = retry_delay_s
-        self._auto_apply_enabled = auto_apply_enabled
-        self._auto_apply = auto_apply
 
     def tick(self) -> None:
         """Process due milestones while the backend is running."""
@@ -263,53 +258,10 @@ class Scheduler:
                     urgent=True,
                 )
             gw["reminded"] = True
-        if (
-            now < deadline
-            and now >= deadline - timedelta(minutes=5)
-            and gw.get("plan_notified")
-            and not gw.get("auto_apply_attempted")
-            and not self._approved(snap.gameweek, gw.get("plan"))
-            and self._auto_apply_enabled()
-        ):
-            gw["auto_apply_attempted"] = True
-            plan = gw.get("plan") or {}
-            if self._auto_apply is None or not may_auto_apply(
-                chip=plan.get("chip"), hit_cost=int(plan.get("hit_cost", 0))
-            ):
-                self._send(
-                    "failure",
-                    f"Gameweek {snap.gameweek} Plan was not auto-applied",
-                    "Auto-apply requires a fresh Plan with no Hit and no Chip. Review it or use "
-                    "the manual checklist.",
-                    urgent=True,
-                )
-            else:
-                try:
-                    result = self._auto_apply(snap.gameweek, plan)
-                    success = bool(getattr(result, "success", result))
-                    message = str(getattr(result, "message", ""))
-                except Exception as error:
-                    success = False
-                    message = f"Automatic apply failed ({type(error).__name__})."
-                if success:
-                    gw["auto_applied"] = True
-                    self._send(
-                        "apply-success",
-                        f"Gameweek {snap.gameweek} Plan applied",
-                        message or "FPL read-back matches the Plan.",
-                    )
-                else:
-                    self._send(
-                        "failure",
-                        f"Gameweek {snap.gameweek} Plan needs manual changes",
-                        (message + " " if message else "")
-                        + "Open the review page and follow the manual checklist.",
-                        urgent=True,
-                    )
         if now >= deadline and not gw.get("deadline_reported"):
             gw["deadline_reported"] = True
             self._save(state)
-            if not self._approved(snap.gameweek, gw.get("plan")) and not gw.get("auto_applied"):
+            if not self._approved(snap.gameweek, gw.get("plan")):
                 title = (
                     f"Gameweek {snap.gameweek} Plan missed its Deadline"
                     if not gw.get("plan_notified")

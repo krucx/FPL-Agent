@@ -1,10 +1,9 @@
 import { useEffect, useState } from "react";
 import { api, ApiError } from "../api";
-import type { Checklist, Plan } from "./types";
+import type { ApplyState, Plan } from "./types";
 import { money, signed } from "./format";
 import { ChipConfirm } from "../chips/ChipConfirm";
 import type { ChipAdvice } from "../chips/types";
-import { ChecklistView } from "./ChecklistView";
 import { friendlyChipName } from "./PlanSummary";
 
 type Check =
@@ -19,6 +18,7 @@ export function ApproveScreen({
   transfersWriteVerified,
   onBack,
   onUpdatedPlan,
+  onChipDeclined,
   onApproved,
 }: {
   plan: Plan;
@@ -27,11 +27,12 @@ export function ApproveScreen({
   transfersWriteVerified: boolean;
   onBack: () => void;
   onUpdatedPlan: (plan: Plan) => void;
-  onApproved?: () => void;
+  onChipDeclined: (plan: Plan) => void;
+  onApproved: (apply: ApplyState) => void;
 }) {
   const [playChip, setPlayChip] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [check, setCheck] = useState<Check>({ state: "checking" });
-  const [checklist, setChecklist] = useState<Checklist | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -54,15 +55,16 @@ export function ApproveScreen({
   }, [plan.id]);
 
   async function confirm() {
+    setBusy(true);
+    setError(null);
     try {
-      const r = await api<{ checklist: Checklist }>(`/plans/${plan.id}/approve`, {
+      const r = await api<ApplyState>(`/plans/${plan.id}/approve`, {
         method: "POST",
         body: { play_chip: playChip },
       });
-      setChecklist(r.checklist);
-      onApproved?.();
+      onApproved(r);
     } catch (e) {
-      if (e instanceof ApiError && e.status === 409) {
+      if (e instanceof ApiError && e.status === 409 && (e.detail as { reasons?: string[] } | null)?.reasons) {
         const reasons = (e.detail as { reasons?: string[] }).reasons ?? [];
         try {
           const latest = await api<{ valid: boolean; reasons: string[]; replacement?: Plan }>(
@@ -78,20 +80,30 @@ export function ApproveScreen({
           setCheck({ state: "stale", reasons });
         }
       } else setError((e as Error).message);
+    } finally {
+      setBusy(false);
     }
   }
 
-  if (checklist) return <ChecklistView checklist={checklist} />;
+  // Declining the Chip is a Plan edit: the Plan is recalculated without it before Approval.
+  async function declineChip() {
+    setBusy(true);
+    setError(null);
+    try {
+      onChipDeclined(await api<Plan>(`/plans/${plan.id}/edit`, { method: "POST", body: { chip: null } }));
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const chipLabel = plan.chip ? friendlyChipName(chip?.label ?? plan.chip) : null;
   return (
     <section aria-label="Approve">
-      <nav className="gw-steps" aria-label="Gameweek steps">
-        <a href="/swipe">1 <span>Shortlist</span></a>
-        <a href="/">2 <span>Plan</span></a>
-        <button type="button" className="button-quiet" aria-current="step">3 <span>Approve</span></button>
-      </nav>
       <h2>Approve the Plan</h2>
       <ul className="approve-summary">
-        {dryRun && <li>Dry run is enabled: no FPL changes will be sent.</li>}
+        {dryRun && <li>Dry run is on: Apply will not send changes to FPL.</li>}
         {plan.transfers.length > 0 && !transfersWriteVerified && (
           <li>
             Transfers stay on the manual checklist until FPL&apos;s transfer request is verified.
@@ -125,8 +137,15 @@ export function ApproveScreen({
           </ul>
         </div>
       )}
-      {plan.chip && chip?.name === plan.chip && (
-        <ChipConfirm chip={chip} checked={playChip} onChange={setPlayChip} />
+      {chipLabel && (
+        <ChipConfirm
+          label={chipLabel}
+          reason={chip?.name === plan.chip ? chip.reason : null}
+          checked={playChip}
+          busy={busy}
+          onChange={setPlayChip}
+          onDecline={() => void declineChip()}
+        />
       )}
       {check.state === "checking" && <p role="status">Checking the Plan is still valid…</p>}
       {check.state === "valid" && <p role="status" className="ok">Plan is still valid.</p>}
@@ -158,11 +177,19 @@ export function ApproveScreen({
         </div>
       )}
       {error && <p role="alert">{error}</p>}
-      <p className="muted">Approving records your decision only. Nothing is changed on FPL yet.</p>
+      <p className="muted">
+        Approving records this Plan and your Chip choice only. Nothing is changed on FPL: Apply
+        asks for its own confirmation next.
+      </p>
       <button type="button" className="button-secondary" onClick={onBack}>
         Back
       </button>{" "}
-      <button type="button" className="button-primary" disabled={check.state !== "valid"} onClick={confirm}>
+      <button
+        type="button"
+        className="button-primary"
+        disabled={check.state !== "valid" || busy || (chipLabel !== null && !playChip)}
+        onClick={() => void confirm()}
+      >
         Confirm approval
       </button>
     </section>

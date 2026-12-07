@@ -25,7 +25,9 @@ const chips: ChipReport = {
 const withChip = { ...review, chips, plan: { ...review.plan, chip: "bboost" } };
 
 let bodies: unknown[];
+let edits: unknown[];
 beforeEach(() => {
+  edits = [];
   clearReviewMemoryCache();
   window.localStorage?.removeItem("fpl-section:chip-advice");
   bodies = [];
@@ -41,7 +43,11 @@ beforeEach(() => {
     if (key === "POST /api/plans/plan1/check") return new Response(JSON.stringify({ valid: true, reasons: [] }));
     if (key === "POST /api/plans/plan1/approve") {
       bodies.push(init?.body ? JSON.parse(init.body as string) : undefined);
-      return new Response(JSON.stringify({ approved: true, checklist: { fpl_url: "https://x", steps: [{ n: 1, text: "Open" }] } }));
+      return new Response(JSON.stringify({ plan_id: "plan1", phase: "approved" }));
+    }
+    if (key === "POST /api/plans/plan1/edit") {
+      edits.push(init?.body ? JSON.parse(init.body as string) : undefined);
+      return new Response(JSON.stringify({ ...review.plan, id: "plan2", chip: null, chip_comparison: null }));
     }
     return new Response("{}", { status: 404 });
   }));
@@ -96,7 +102,7 @@ test("chip helpers are exclusive and close on outside click or Escape with focus
   expect(document.activeElement).toBe(second);
 
   await user.click(first);
-  await user.click(screen.getByRole("heading", { name: "Gameweek 14" }));
+  await user.click(screen.getByRole("heading", { name: "Plan" }));
   expect(first.getAttribute("aria-expanded")).toBe("false");
   expect(document.activeElement).toBe(first);
 });
@@ -115,26 +121,37 @@ test("chip history that cannot be read is shown instead of empty available chips
   expect(screen.queryByRole("list", { name: "Chip windows" })).toBeNull();
 });
 
-test("approving does not play the chip unless it is confirmed separately", async () => {
+test("a Plan with a Chip cannot be approved until the Chip is confirmed", async () => {
   const user = userEvent.setup();
   render(<ReviewPage />);
   await user.click(await screen.findByRole("button", { name: "Approve" }));
   await screen.findByText("Plan is still valid.");
   expect(screen.getByText("Chip: Bench Boost", { exact: false })).toBeTruthy();
-  const box = screen.getByRole("checkbox", { name: /play Bench Boost/i }) as HTMLInputElement;
+  const box = screen.getByRole("checkbox", { name: /playing Bench Boost/i }) as HTMLInputElement;
   expect(box.checked).toBe(false);
-  await user.click(screen.getByRole("button", { name: "Confirm approval" }));
-  await screen.findByRole("region", { name: "Manual checklist" });
-  expect(bodies).toEqual([{ play_chip: false }]);
+  expect((screen.getByRole("button", { name: "Confirm approval" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(bodies).toEqual([]);
 });
 
-test("ticking the chip confirmation plays the chip", async () => {
+test("confirming the Chip approves the Plan with it and nothing is applied", async () => {
   const user = userEvent.setup();
   render(<ReviewPage />);
   await user.click(await screen.findByRole("button", { name: "Approve" }));
   await screen.findByText("Plan is still valid.");
-  await user.click(screen.getByRole("checkbox", { name: /play Bench Boost/i }));
+  await user.click(screen.getByRole("checkbox", { name: /playing Bench Boost/i }));
   await user.click(screen.getByRole("button", { name: "Confirm approval" }));
-  await screen.findByRole("region", { name: "Manual checklist" });
+  expect(await screen.findByRole("link", { name: "Go to Apply" })).toBeTruthy();
   expect(bodies).toEqual([{ play_chip: true }]);
+});
+
+test("declining the Chip returns to a recalculated no-Chip Plan before Approval", async () => {
+  const user = userEvent.setup();
+  render(<ReviewPage />);
+  await user.click(await screen.findByRole("button", { name: "Approve" }));
+  await screen.findByText("Plan is still valid.");
+  await user.click(screen.getByRole("button", { name: "Decline Bench Boost and recalculate" }));
+  expect(await screen.findByText(/Chip declined\. The Plan was recalculated without it/)).toBeTruthy();
+  expect(edits).toEqual([{ chip: null }]);
+  expect(bodies).toEqual([]);
+  expect(screen.getByRole("button", { name: "Approve" })).toBeTruthy();
 });

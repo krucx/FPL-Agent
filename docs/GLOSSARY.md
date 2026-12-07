@@ -87,6 +87,14 @@ The owner's plain-language description of how they want the agent to approach a 
 The ordered path for planning, approving, applying, and reviewing one Gameweek, including a Retrospective after final results.
 _Avoid_: Cycle, funnel
 
+**Bypass**:
+Moving past Strategy review, Swipes, or a pending Retrospective without finishing it, after the owner acknowledges it. Data and Plan generation cannot be bypassed.
+_Avoid_: Skip (a Swipe), override
+
+**Stale stage**:
+A later Gameweek workflow stage whose output predates a change to an earlier input, such as a revisited Strategy. It is shown as stale until recomputed.
+_Avoid_: Outdated, dirty
+
 **Hit**:
 Points deducted for transfers beyond the free ones. The Plan always states its cost. A Hit must clear its cost plus the Hit margin (the owner's, a preset's or the default) plus the **evidence margin**: extra points that fade as Gameweeks are played, because early projections rest on few matches or a prior. The Plan's Hit line states both. The owner's explicit margin stays a floor, `max_hits` is never changed, and a preset or strategy that sets its own margin (Aggressive Hits) replaces the evidence margin.
 _Avoid_: Penalty, cost

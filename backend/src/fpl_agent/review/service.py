@@ -1,7 +1,8 @@
 """The review flow: build a Plan for the owner, check it is still valid, edit it, record Approval.
 
-Approval only records the owner's decision here; nothing is written to FPL (that is the applier,
-a later ticket). Plans are kept in memory for the life of the server, keyed by a content hash.
+Approval only validates and records the owner's decision; nothing is written to FPL here. Apply
+is a separate confirmation (fpl_agent.review.apply). Plans are kept in memory for the life of
+the server, keyed by a content hash, and persisted in `review-state.json`.
 """
 
 from __future__ import annotations
@@ -18,8 +19,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from fpl_agent.applier import ApplyOutcome, PlanApplier
-from fpl_agent.chips import ChipReport, UsedChip, advise, load_used_chips, may_auto_apply
+from fpl_agent.chips import ChipReport, UsedChip, advise, label, load_used_chips
 from fpl_agent.fpl_client import FplResponse
 from fpl_agent.llm.grounding import check_grounding
 from fpl_agent.plan import (
@@ -109,7 +109,6 @@ class ReviewService:
         used_chips: Callable[[], list[UsedChip] | None] | None = None,
         fetch_account: Callable[[], tuple[Team, int | None, int | None, list[UsedChip] | None]]
         | None = None,
-        applier: PlanApplier | None = None,
         dry_run: bool = True,
         transfers_write_verified: bool = False,
         fallbacks: list[str] | Callable[[], list[str]] | None = None,
@@ -122,7 +121,6 @@ class ReviewService:
         # The seam for sign-in (#12): the signed-in my-team endpoint can supply used chips.
         self._used_chips = used_chips or (lambda: load_used_chips(self._dir / "team.json"))
         self._fetch_account = fetch_account
-        self._applier = applier
         self._dry_run = dry_run
         self._transfers_write_verified = transfers_write_verified
         static = [] if callable(fallbacks) else list(fallbacks or [])
@@ -882,14 +880,68 @@ class ReviewService:
             plan, projected_points=projected, net_gain=projected - plan.keep_points - plan.hit_cost
         )
 
-    def approve(self, plan_id: str, *, play_chip: bool = False) -> dict[str, Any]:
-        """Record the Approval. A chip is played only with its own confirmation (`play_chip`)."""
+    def approve(
+        self,
+        plan_id: str,
+        *,
+        play_chip: bool = False,
+        gate: Callable[[int], None] | None = None,
+    ) -> dict[str, Any]:
+        """Validate and record Approval of this exact Plan revision. Nothing is sent to FPL.
+
+        A Plan with a Chip needs the Chip's own confirmation (`play_chip`). Declining the Chip
+        is a Plan edit (`choose_chip(None)`) that recalculates a consistent no-Chip Plan first.
+        `gate(gameweek)` runs after validation and before anything is recorded; it raises to
+        refuse the Approval.
+        """
+        with self._state_lock:
+            rec = self._record(plan_id)
+            if play_chip and rec.chip is None:
+                raise ChipError("no chip is recommended for this Plan, so there is none to play")
+            if rec.chip is not None and not play_chip:
+                raise ChipError(
+                    f"confirm playing {label(rec.chip)}, or decline it to recalculate the Plan "
+                    "without it before Approval"
+                )
+            reasons = self.upstream_reasons(plan_id, include_team=True)
+            if reasons:
+                raise StalePlanError(reasons)
+            if gate is not None:
+                gate(rec.snap.gameweek)
+            sq = Squad(
+                rec.snap, self._project(rec.snap, rec.rules.horizon, rec.rules.risk_aversion)
+            )
+            view = self._plan_view(sq, rec, store=False)
+            if (plan_id, view["chip"]) not in self._approved:
+                self._append_approval(plan_id, rec, view)
+                self._approved.add((plan_id, view["chip"]))
+            return {
+                "plan_id": plan_id,
+                "gameweek": rec.snap.gameweek,
+                "view": view,
+                "plan": asdict(rec.plan),
+                "team": {
+                    "players": [asdict(p) for p in rec.team.players],
+                    "bank": rec.team.bank,
+                    "free_transfers": rec.team.free_transfers,
+                },
+                "checklist": build_checklist(view),
+            }
+
+    def current_plan_id(self) -> str:
+        """The Plan revision the review shows now."""
+        return str(self.review()["plan"]["id"])
+
+    def upstream_reasons(self, plan_id: str, *, include_team: bool = False) -> list[str]:
+        """Why FPL's current data no longer supports this Plan; empty when it still does.
+
+        The squad check is left out after Approval: Apply itself changes the FPL squad.
+        """
         rec = self._record(plan_id)
-        if play_chip and rec.chip is None:
-            raise ChipError("no chip is recommended for this Plan, so there is none to play")
         try:
             latest = self._latest()
-            reasons = self._check_reasons(rec, latest, self._team_data()[0])
+            team = self._team_data()[0] if include_team else None
+            reasons = self._check_reasons(rec, latest, team)
         except GameweekNotOpenError as e:
             raise StalePlanError(
                 [
@@ -901,52 +953,7 @@ class ReviewService:
         blocked = _approval(latest)["reason"]
         if blocked:
             reasons.append(blocked)
-        if reasons:
-            raise StalePlanError(reasons)
-        sq = Squad(rec.snap, self._project(rec.snap, rec.rules.horizon, rec.rules.risk_aversion))
-        view = self._plan_view(sq, rec, store=False)
-        view["chip"] = rec.chip if play_chip else None
-        if (plan_id, view["chip"]) not in self._approved:
-            self._append_approval(plan_id, rec, view)
-            self._approved.add((plan_id, view["chip"]))
-        result = None
-        if self._applier is not None:
-            result = self._applier.apply(rec.plan, team=rec.team, chip=view["chip"])
-            if result.record_event:
-                self._append_apply_event(plan_id, rec, result)
-        checklist = build_checklist(view)
-        if result is not None:
-            checklist["apply"] = {"success": result.success, "message": result.message}
-        self.invalidate()
-        return {
-            "approved": True,
-            "plan_id": plan_id,
-            "gameweek": rec.snap.gameweek,
-            "checklist": checklist,
-            "apply": (
-                None if result is None else {"success": result.success, "message": result.message}
-            ),
-        }
-
-    def auto_apply_unapproved(self, gameweek: int) -> ApplyOutcome:
-        """Rebuild and apply only a fresh no-Hit, no-Chip Plan under the owner's setting."""
-        if self._applier is None:
-            return ApplyOutcome(False, "The FPL applier is unavailable.")
-        review = self.review()
-        if review["gameweek"] != gameweek:
-            return ApplyOutcome(False, "The current Plan is for a different Gameweek.")
-        plan_id = review["plan"]["id"]
-        record = self._record(plan_id)
-        if not may_auto_apply(chip=record.chip, hit_cost=record.plan.hit_cost):
-            return ApplyOutcome(False, "Auto-apply is limited to Plans with no Hit and no Chip.")
-        current_team, _, _, _ = self._team_data()
-        reasons = self._check_reasons(record, self._latest(), current_team)
-        if reasons:
-            return ApplyOutcome(False, "Plan needs a fresh review: " + "; ".join(reasons))
-        result = self._applier.apply(record.plan, team=record.team, chip=None)
-        if result.record_event:
-            self._append_apply_event(plan_id, record, result)
-        return result
+        return reasons
 
     # ---- helpers --------------------------------------------------------------------------
 
@@ -1145,18 +1152,6 @@ class ReviewService:
         with (self._dir / "approvals.jsonl").open("a") as f:
             f.write(json.dumps(entry) + "\n")
 
-    def _append_apply_event(self, plan_id: str, rec: _Record, result: ApplyOutcome) -> None:
-        self._dir.mkdir(parents=True, exist_ok=True)
-        entry = {
-            "plan_id": plan_id,
-            "gameweek": rec.snap.gameweek,
-            "applied_at": self._now().isoformat(),
-            "success": result.success,
-            "message": result.message,
-        }
-        with (self._dir / "apply-events.jsonl").open("a") as f:
-            f.write(json.dumps(entry) + "\n")
-
 
 def plan_id_from_doc(plan: dict[str, Any]) -> str:
     """Stable identifier used by the review and approval log for the complete Plan content."""
@@ -1207,20 +1202,23 @@ def _record_doc(rec: _Record) -> dict[str, Any]:
     }
 
 
+def plan_from_doc(raw: dict[str, Any]) -> Plan:
+    """Rebuild a Plan saved with `asdict`."""
+    return Plan(
+        **{
+            **raw,
+            "transfers": tuple(Transfer(**transfer) for transfer in raw["transfers"]),
+            "starting_xi": tuple(raw["starting_xi"]),
+            "bench": tuple(raw["bench"]),
+            "warnings": tuple(raw["warnings"]),
+            "names": {int(k): v for k, v in raw["names"].items()},
+        }
+    )
+
+
 def _record_from_doc(doc: dict[str, Any]) -> _Record:
     def plan_from(raw: dict[str, Any] | None) -> Plan | None:
-        if raw is None:
-            return None
-        return Plan(
-            **{
-                **raw,
-                "transfers": tuple(Transfer(**transfer) for transfer in raw["transfers"]),
-                "starting_xi": tuple(raw["starting_xi"]),
-                "bench": tuple(raw["bench"]),
-                "warnings": tuple(raw["warnings"]),
-                "names": {int(k): v for k, v in raw["names"].items()},
-            }
-        )
+        return None if raw is None else plan_from_doc(raw)
 
     rules_raw = doc["rules"]
     rules = PlanRules(

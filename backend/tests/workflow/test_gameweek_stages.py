@@ -1,0 +1,344 @@
+"""The Gameweek workflow's Data, Strategy, Swipes and Plan stages through the HTTP API."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from wf_support import GOOD_EXPLANATION, NO_OPINION, league_snapshot, reply, router_factory
+
+from fpl_agent.workflow.api import WorkflowService, workflow_router
+from plan_helpers import team
+
+NOW = datetime(2026, 12, 4, 12, tzinfo=UTC)
+
+
+def stage_client(tmp_path: Path, script: list[object] | None = None, **kw: Any) -> TestClient:
+    snap = league_snapshot()
+    opts: dict[str, Any] = {
+        "fetch_snapshot": lambda: snap,
+        "fetch_team": lambda _s: team(),
+        "router_factory": router_factory(
+            script if script is not None else [reply(NO_OPINION), reply(GOOD_EXPLANATION)]
+        ),
+        "background": False,
+        "now": lambda: NOW,
+        "retry_delay_s": 0,
+    }
+    opts.update(kw)
+    svc = WorkflowService(tmp_path, **opts)
+    app = FastAPI()
+    app.state.workflow = svc
+    app.include_router(workflow_router, prefix="/api")
+    return TestClient(app)
+
+
+def start(client: TestClient) -> dict[str, Any]:
+    run_id = client.post("/api/runs").json()["run_id"]
+    return dict(client.get(f"/api/runs/{run_id}").json())
+
+
+def test_a_started_run_fetches_data_then_waits_at_strategy(tmp_path: Path) -> None:
+    run = start(stage_client(tmp_path))
+
+    assert run["status"] == "paused"
+    assert run["stage"] == "strategy"
+    assert run["stages"] == {
+        "data": "done",
+        "strategy": "waiting",
+        "swipes": "pending",
+        "plan": "pending",
+    }
+    assert run["shortlist"] == [] and run["plan"] is None
+    sources = {s["id"]: s for s in run["sources"]}
+    assert sources["fpl"]["required"] and sources["fpl"]["status"] == "ok"
+    assert sources["fpl"]["fetched_at"]
+    assert sources["team"]["required"] and sources["team"]["status"] == "ok"
+    assert not sources["odds"]["required"]
+
+
+def test_continuing_strategy_unchanged_uses_the_saved_default_and_waits_at_swipes(
+    tmp_path: Path,
+) -> None:
+    client = stage_client(tmp_path)
+    client.put("/api/preferences", json={"strategy": "play it safe", "horizon": 4})
+    run = start(client)
+
+    run = client.post(f"/api/runs/{run['run_id']}/strategy", json={}).json()
+
+    assert run["status"] == "paused" and run["stage"] == "swipes"
+    assert run["stages"]["strategy"] == "done" and run["stages"]["swipes"] == "waiting"
+    assert run["strategy_override"] is None
+    assert run["rules"]["horizon"] == 4
+    owned = {p.player_id for p in team().players}
+    targets = [c["player_id"] for c in run["shortlist"] if c.get("category") != "bench"]
+    assert targets and not owned & set(targets)
+
+
+def test_a_gameweek_only_strategy_override_leaves_the_saved_default_alone(
+    tmp_path: Path,
+) -> None:
+    factory = router_factory([reply(NO_OPINION), reply(GOOD_EXPLANATION)])
+    client = stage_client(tmp_path, router_factory=factory)
+    client.put("/api/preferences", json={"strategy": "play it safe", "horizon": 4})
+    run = start(client)
+    override = {"strategy": "chase the double gameweek", "presets": ["safe"], "horizon": 2}
+
+    run = client.post(f"/api/runs/{run['run_id']}/strategy", json={"override": override}).json()
+
+    assert run["strategy_override"] == override
+    assert run["rules"]["horizon"] == 2
+    assert "chase the double gameweek" in factory.backend.prompts[0]
+    saved = client.get("/api/preferences").json()["preferences"]
+    assert saved["strategy"] == "play it safe" and saved["horizon"] == 4
+
+
+def test_an_invalid_strategy_override_is_refused(tmp_path: Path) -> None:
+    client = stage_client(tmp_path)
+    run = start(client)
+
+    response = client.post(
+        f"/api/runs/{run['run_id']}/strategy", json={"override": {"presets": ["yolo"]}}
+    )
+
+    assert response.status_code == 422
+    assert client.get(f"/api/runs/{run['run_id']}").json()["stage"] == "strategy"
+
+
+def at_swipes(client: TestClient) -> dict[str, Any]:
+    run = start(client)
+    return dict(client.post(f"/api/runs/{run['run_id']}/strategy", json={}).json())
+
+
+def test_skipping_unreviewed_swipes_needs_acknowledgement(tmp_path: Path) -> None:
+    client = stage_client(tmp_path)
+    run = at_swipes(client)
+
+    refused = client.post(f"/api/runs/{run['run_id']}/continue", json={})
+    assert refused.status_code == 409
+    assert client.get(f"/api/runs/{run['run_id']}").json()["plan"] is None
+
+    done = client.post(f"/api/runs/{run['run_id']}/continue", json={"acknowledged": True}).json()
+
+    assert done["status"] == "done" and done["stage"] == "plan"
+    assert done["stages"] == {
+        "data": "done",
+        "strategy": "done",
+        "swipes": "bypassed",
+        "plan": "done",
+    }
+    assert done["plan"] and done["explanation"]
+
+
+def test_continuing_after_every_card_is_swiped_needs_no_acknowledgement(tmp_path: Path) -> None:
+    client = stage_client(tmp_path)
+    run = at_swipes(client)
+    reactions = [{"player_id": c["player_id"], "kind": "skip"} for c in run["shortlist"]]
+
+    done = client.post(f"/api/runs/{run['run_id']}/swipes", json={"reactions": reactions})
+
+    assert done.status_code == 200
+    assert done.json()["stages"]["swipes"] == "done"
+
+
+def test_bypassing_strategy_review_is_recorded(tmp_path: Path) -> None:
+    client = stage_client(tmp_path)
+    run = start(client)
+
+    run = client.post(f"/api/runs/{run['run_id']}/strategy", json={"bypass": True}).json()
+
+    assert run["stages"]["strategy"] == "bypassed" and run["stage"] == "swipes"
+
+
+def test_revisiting_strategy_makes_swipes_and_plan_stale_until_recomputed(
+    tmp_path: Path,
+) -> None:
+    script = [reply(NO_OPINION), reply(GOOD_EXPLANATION), reply(NO_OPINION)]
+    script.append(reply(GOOD_EXPLANATION))
+    client = stage_client(tmp_path, script, background=True)
+    run = at_swipes_when_idle(client)
+    first = client.post(f"/api/runs/{run['run_id']}/continue", json={"acknowledged": True})
+    assert first.json()["stages"]["plan"] == "done"
+
+    changed = client.post(
+        f"/api/runs/{run['run_id']}/strategy", json={"override": {"horizon": 2}}
+    ).json()
+    assert changed["status"] == "running"
+
+    run = wait_idle(client, run["run_id"])
+    assert run["stage"] == "swipes"
+    assert run["stages"]["swipes"] == "waiting" and run["stages"]["plan"] == "stale"
+    assert run["plan"] == first.json()["plan"]  # the old Plan stays visible, marked stale
+    assert run["rules"]["horizon"] == 2
+
+    redone = client.post(f"/api/runs/{run['run_id']}/continue", json={"acknowledged": True})
+    assert redone.json()["stages"]["plan"] == "done"
+
+
+def wait_idle(client: TestClient, run_id: str) -> dict[str, Any]:
+    import time
+
+    for _ in range(200):
+        run = dict(client.get(f"/api/runs/{run_id}").json())
+        if run["status"] != "running":
+            return run
+        time.sleep(0.05)
+    raise AssertionError("the Run did not pause")
+
+
+def at_swipes_when_idle(client: TestClient) -> dict[str, Any]:
+    run_id = client.post("/api/runs").json()["run_id"]
+    wait_idle(client, run_id)
+    client.post(f"/api/runs/{run_id}/strategy", json={})
+    return wait_idle(client, run_id)
+
+
+def test_an_unavailable_team_is_retried_then_blocks_the_plan(tmp_path: Path) -> None:
+    calls = []
+
+    def no_team(_snap: Any) -> Any:
+        calls.append(1)
+        raise ConnectionError("FPL is down")
+
+    client = stage_client(tmp_path, fetch_team=no_team)
+    run = start(client)
+
+    assert len(calls) == 3
+    assert run["status"] == "failed" and run["plan"] is None
+    assert run["stage"] == "data" and run["stages"]["data"] == "failed"
+    team_source = next(s for s in run["sources"] if s["id"] == "team")
+    assert team_source["status"] == "failed" and "after 3 tries" in team_source["detail"]
+    assert client.post(f"/api/runs/{run['run_id']}/strategy", json={}).status_code == 409
+
+
+def test_a_team_that_answers_on_retry_continues(tmp_path: Path) -> None:
+    calls = []
+
+    def flaky(_snap: Any) -> Any:
+        calls.append(1)
+        if len(calls) == 1:
+            raise ConnectionError("blip")
+        return team()
+
+    run = start(stage_client(tmp_path, fetch_team=flaky))
+
+    assert run["stage"] == "strategy" and run["stages"]["data"] == "done"
+
+
+def test_an_unavailable_optional_source_warns_and_planning_continues(tmp_path: Path) -> None:
+    class BrokenOdds:
+        def fetch(self, _fixtures: Any) -> Any:
+            raise TimeoutError
+
+    client = stage_client(tmp_path, odds_source=BrokenOdds())
+    run = at_swipes(client)
+    done = client.post(f"/api/runs/{run['run_id']}/continue", json={"acknowledged": True}).json()
+
+    odds = next(s for s in done["sources"] if s["id"] == "odds")
+    assert odds["status"] == "warning" and not odds["required"]
+    assert any(n.startswith("Betting odds unavailable") for n in done["notices"])
+    assert done["status"] == "done" and done["plan"]
+
+
+def test_retrying_data_after_the_team_returns_reaches_strategy(tmp_path: Path) -> None:
+    down = [True]
+
+    def fetch_team(_snap: Any) -> Any:
+        if down[0]:
+            raise ConnectionError("FPL is down")
+        return team()
+
+    client = stage_client(tmp_path, fetch_team=fetch_team)
+    run = start(client)
+    down[0] = False
+
+    assert client.post(f"/api/runs/{run['run_id']}/retry").status_code == 202
+    run = client.get(f"/api/runs/{run['run_id']}").json()
+
+    assert run["stage"] == "strategy" and run["stages"]["data"] == "done"
+    assert {s["id"]: s["status"] for s in run["sources"]}["team"] == "ok"
+
+
+def test_changing_strategy_after_approval_withdraws_the_approval(tmp_path: Path) -> None:
+    client = stage_client(tmp_path)
+    svc: WorkflowService = client.app.state.workflow  # type: ignore[attr-defined]
+    run = at_swipes(client)
+    client.post(f"/api/runs/{run['run_id']}/continue", json={"acknowledged": True})
+    svc.save_apply_checkpoint(run["run_id"], {"plan_id": "approved-plan", "phase": "approved"})
+    assert client.get(f"/api/runs/{run['run_id']}").json()["approved"] is True
+
+    response = client.post(f"/api/runs/{run['run_id']}/strategy", json={})
+
+    assert response.status_code == 200
+    assert svc.get_apply_checkpoint(run["run_id"]) is None
+    assert client.get(f"/api/runs/{run['run_id']}").json()["approved"] is False
+
+
+def test_strategy_cannot_change_while_an_apply_is_unverified(tmp_path: Path) -> None:
+    client = stage_client(tmp_path)
+    svc: WorkflowService = client.app.state.workflow  # type: ignore[attr-defined]
+    run = at_swipes(client)
+    client.post(f"/api/runs/{run['run_id']}/continue", json={"acknowledged": True})
+    svc.save_apply_checkpoint(run["run_id"], {"plan_id": "approved-plan", "phase": "before_write"})
+
+    response = client.post(f"/api/runs/{run['run_id']}/strategy", json={})
+
+    assert response.status_code == 409 and "read the FPL team back" in response.text
+
+
+def test_the_review_shows_the_plan_recomputed_after_a_strategy_change(tmp_path: Path) -> None:
+    import json
+
+    from fpl_agent.api import create_app
+
+    snap = league_snapshot()
+    owned = team()
+    (tmp_path / "team.json").write_text(
+        json.dumps(
+            {
+                "bank": owned.bank,
+                "free_transfers": owned.free_transfers,
+                "players": [
+                    {"id": p.player_id, "selling_price": p.selling_price} for p in owned.players
+                ],
+            }
+        )
+    )
+    script = [reply(NO_OPINION), reply(GOOD_EXPLANATION), reply(NO_OPINION)]
+    script.append(reply(GOOD_EXPLANATION))
+    client = TestClient(
+        create_app(
+            tmp_path,
+            frontend_dist=None,
+            fetch_snapshot=lambda: snap,
+            router_factory=router_factory(script),
+            now=lambda: NOW,
+        ),
+        base_url="http://localhost",
+    )
+    client.put("/api/preferences", json={"horizon": 5})
+    run_id = at_swipes_when_idle(client)["run_id"]
+    client.post(f"/api/runs/{run_id}/continue", json={"acknowledged": True})
+    before = client.get("/api/review").json()["plan"]
+
+    client.post(f"/api/runs/{run_id}/strategy", json={"override": {"horizon": 1}})
+    wait_idle(client, run_id)
+    assert client.get("/api/review").json()["plan"]["id"]  # read while the Plan is stale
+    client.post(f"/api/runs/{run_id}/continue", json={"acknowledged": True})
+    after = client.get("/api/review").json()["plan"]
+
+    assert client.get(f"/api/runs/{run_id}").json()["rules"]["horizon"] == 1
+    assert after["projected_points"] != before["projected_points"]
+    assert len(after["warnings"]) == len(set(after["warnings"]))
+
+
+def test_the_swipe_cutoff_never_bypasses_an_unreviewed_strategy(tmp_path: Path) -> None:
+    client = stage_client(tmp_path)
+    svc: WorkflowService = client.app.state.workflow  # type: ignore[attr-defined]
+    run = start(client)
+
+    assert svc.continue_overdue_swipes(datetime(2026, 12, 5, 10, 59, tzinfo=UTC)) == []
+    assert client.get(f"/api/runs/{run['run_id']}").json()["stages"]["strategy"] == "waiting"

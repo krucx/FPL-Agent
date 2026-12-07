@@ -74,16 +74,23 @@ test("Retrospective work stays visible on another Gameweek's stage after reload"
 
 test("indeterminate progress is readable by keyboard and fits both themes at phone and desktop widths", async ({ page }) => {
   await page.route("**/api/workflow/progress", (route) => route.fulfill({ json: [plan] }));
+  await page.route("**/api/runs/latest", (route) => route.fulfill({ json: {
+    run_id: plan.run_id, gameweek: plan.gameweek, status: "running", stage: "plan", approved: false,
+    stages: { data: "done", strategy: "done", swipes: "done", plan: "running" },
+    started_at: "2026-12-04T12:00:00Z", plan: null, rules: null, explanation: null,
+    notices: [], lessons_applied: [], failure: null, llm_calls: 0, finished_at: null, elapsed_s: null,
+  } }));
   const shots = process.env.FPL_PROGRESS_SCREENSHOTS;
   if (shots) mkdirSync(shots, { recursive: true });
   const scans: Record<string, { serious: number; critical: number }> = {};
-  await page.goto("/?stage=strategy");
+  await page.goto("/?stage=data");
   const panel = page.getByRole("region", { name: "Workflow progress" });
   await expect(panel.getByRole("progressbar", { name: "Plan progress" })).toBeVisible();
   await expect(panel.getByRole("progressbar")).not.toHaveAttribute("aria-valuenow");
   await expect(panel.getByText(/\d+%/)).toHaveCount(0);
 
   const map = page.getByRole("navigation", { name: "Gameweek stages" });
+  await expect(map.getByRole("link", { name: "Plan Current" })).toBeVisible();
   await map.getByRole("link").last().focus();
   await page.keyboard.press("Tab");
   await expect(panel.getByText("3 completed tasks")).toBeFocused();

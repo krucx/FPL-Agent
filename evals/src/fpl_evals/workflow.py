@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import tempfile
+from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -36,6 +37,28 @@ class WorkflowReplayEngine:
     def __init__(self, *, preferences: Preferences, tracer: Tracer | None = None) -> None:
         self.preferences = preferences
         self.tracer = tracer
+
+    def dataset_example(self, history: HistoryReplay) -> dict[str, Any]:
+        """Describe the inputs shared by prompt experiments for this Gameweek."""
+        snapshot = _snapshot_from_history(history)
+        return {
+            "input": {
+                "season_start_year": history.season_start_year,
+                "gameweek": history.gameweek,
+                "snapshot": {"bootstrap": snapshot.bootstrap, "fixtures": snapshot.fixtures},
+                "pre_run_squad": asdict(_team_from_history(history)),
+                "preferences": self.preferences.model_dump(mode="json"),
+            },
+            "output": {
+                "actual_points": {
+                    str(pid): points for pid, points in history.actual_points.items()
+                },
+                "minutes_played": {
+                    str(pid): minutes for pid, minutes in history.minutes_played.items()
+                },
+                "owner_actual_points": history.owner_override_points,
+            },
+        }
 
     def __call__(
         self, history: HistoryReplay, router: Router, *, prompt_version: str, dry_run: bool

@@ -62,14 +62,17 @@ class EvaluationResult:
     call_records: list[dict[str, Any]] = field(default_factory=list)
     judge_model: str | None = None
     judge_results: dict[str, dict[str, Any]] = field(default_factory=dict)
+    prompt_outputs: dict[str, str] = field(default_factory=dict)
 
     @property
     def passed(self) -> bool:
         return self.score.schema_valid and self.score.ungrounded_claims == 0
 
     def to_dict(self) -> dict[str, Any]:
+        data = asdict(self)
+        data.pop("prompt_outputs")
         return {
-            **asdict(self),
+            **data,
             "generator_model": self.model,
             "passed": self.passed,
             "score": self.score.to_dict(),
@@ -128,6 +131,7 @@ def run_evaluation(
     judge_results: dict[str, dict[str, Any]] = {}
     judge_status = "scored" if judge_score is not None else "not_requested"
     judge_error = None
+    outputs: dict[str, str] = {}
     if judge and judge_score is None:
         if not observation.explanation:
             judge_status = "skipped_no_explanation"
@@ -135,17 +139,21 @@ def run_evaluation(
             judge_status = "skipped_no_router_node"
         else:
             judge_status = "unavailable"
-    if judge and "eval_judge" in router.config.nodes:
+    if judge:
         outputs = dict(observation.prompt_outputs)
         if observation.explanation:
             outputs.setdefault("explain", observation.explanation)
         outputs = {
             name: value for name, value in outputs.items() if name in JUDGE_PROMPTS and value
         }
+    if judge and judge_node:
         if "retrospective" not in outputs and "retrospective" in router.config.nodes:
             try:
                 outputs["retrospective"] = _generate_historical_retrospective(
-                    history, observation, router
+                    history,
+                    observation,
+                    router,
+                    prompt_version if prompt_version.startswith("retrospective-") else None,
                 )
             except (LlmUnavailable, ValueError) as error:
                 judge_error = f"retrospective generation failed: {error}"
@@ -239,6 +247,7 @@ def run_evaluation(
         [asdict(record) for record in router.records],
         effective_judge_model if judge and judge_node else None,
         judge_results,
+        outputs,
     )
 
 
@@ -298,7 +307,7 @@ def validate_judge_result(value: Any) -> dict[str, Any]:
 
 
 def _generate_historical_retrospective(
-    history: HistoryReplay, observation: ReplayObservation, router: Router
+    history: HistoryReplay, observation: ReplayObservation, router: Router, version: str | None
 ) -> str:
     """Generate a grounded retrospective output when no saved narrative exists for a GW."""
     score = score_replay(
@@ -326,7 +335,7 @@ def _generate_historical_retrospective(
         "hit_cost": int(observation.plan.get("hit_cost", 0)),
         "chip": observation.plan.get("chip"),
     }
-    prompt = load_prompt("retrospective", "v1")
+    prompt = load_prompt("retrospective", version)
     user_prompt, system_prompt = prompt.render(
         {"comparison_json": json.dumps(comparison, sort_keys=True)}
     )

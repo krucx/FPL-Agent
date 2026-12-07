@@ -3,25 +3,28 @@
 from __future__ import annotations
 
 import argparse
-import contextlib
-import io
 import json
 import os
 import sys
+from contextlib import nullcontext
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import httpx
 from fpl_agent.applier import ApplyError, FplAccountReader, default_token_store
-from fpl_agent.fpl_client import FplClient
+from fpl_agent.fpl_client import FplApiError, FplClient
+from fpl_agent.llm.prompts import prompt_identity
 from fpl_agent.llm.router import NodeConfig, ProviderChoice, Router, RouterConfig
 from fpl_agent.telemetry import setup_tracing
 from fpl_agent.workflow.service import default_router_factory
 from fpl_agent.workflow.store import AgentStore
+from opentelemetry.trace import Tracer
 
 from fpl_evals.deterministic import evaluate_bundle
 from fpl_evals.history import HistoryReplaySource
-from fpl_evals.judge_report import render_judge_report
-from fpl_evals.runner import DEFAULT_CALL_CAP, run_evaluation
+from fpl_evals.phoenix import PhoenixStore
+from fpl_evals.runner import DEFAULT_CALL_CAP, JUDGE_PROMPTS, RouterFactory, run_evaluation
 from fpl_evals.season import VARIANTS, compare, format_comparison, replay_from_fpl, variant
 from fpl_evals.workflow import WorkflowReplayEngine
 
@@ -30,7 +33,8 @@ def main(
     argv: list[str] | None = None,
     *,
     client: FplClient | None = None,
-    router_factory: Any = None,
+    router_factory: RouterFactory | None = None,
+    phoenix_transport: httpx.BaseTransport | None = None,
 ) -> int:
     parser = argparse.ArgumentParser(prog="fpl-eval")
     parser.add_argument("--data-dir", type=Path, default=Path("data"))
@@ -75,16 +79,12 @@ def main(
     batch.add_argument("--from-gameweek", type=int, default=2)
     batch.add_argument("--to-gameweek", type=int, default=14)
     batch.add_argument("--prompt-version", default="explain-v1")
+    batch.add_argument("--prompt-name")
     batch.add_argument("--model", required=True)
     batch.add_argument("--judge-model")
     batch.add_argument("--call-cap", type=int, default=DEFAULT_CALL_CAP)
     batch.add_argument("--data-dir", type=Path, required=True)
-    batch.add_argument(
-        "--output",
-        type=Path,
-        required=True,
-        help="JSON result path; also writes sibling Markdown report",
-    )
+    batch.set_defaults(judge=True, estimated_cost_per_call=None)
     args = parser.parse_args(argv)
     if args.command in ("season", "compare"):
         return _season_command(args, client)
@@ -109,111 +109,106 @@ def main(
     if args.command == "judge-history":
         if args.from_gameweek < 1 or args.to_gameweek < args.from_gameweek:
             parser.error("invalid Gameweek range")
-        results = []
-        for gameweek in range(args.from_gameweek, args.to_gameweek + 1):
-            invocation = [
-                "replay",
-                "--gameweek",
-                str(gameweek),
-                "--prompt-version",
-                args.prompt_version,
-                "--model",
-                args.model,
-                "--call-cap",
-                str(args.call_cap),
-                "--judge",
-                "--data-dir",
-                str(args.data_dir),
-            ]
-            if args.judge_model:
-                invocation.extend(("--judge-model", args.judge_model))
-            captured = io.StringIO()
-            with contextlib.redirect_stdout(captured):
-                status = main(invocation, client=client, router_factory=router_factory)
-            output = captured.getvalue()
-            start = output.find("{\n")
-            if start < 0:
-                print(f"GW{gameweek}: replay produced no JSON result", file=sys.stderr)
-                continue
-            try:
-                result, _end = json.JSONDecoder().raw_decode(output[start:])
-            except json.JSONDecodeError as error:
-                print(f"GW{gameweek}: could not read replay result: {error}", file=sys.stderr)
-                continue
-            results.append(result)
-            print(f"GW{gameweek}: {result.get('judge_status')} ({result.get('llm_calls')} calls)")
-            expected_prompts = {"explain", "interpret", "shortlist-reasons", "retrospective"}
-            if (
-                result.get("judge_status") != "scored"
-                or set(result.get("judge_results", {})) != expected_prompts
-            ):
-                print(
-                    f"Stopping after GW{gameweek}: incomplete prompt judge batch; "
-                    f"scored {len(set(result.get('judge_results', {})) & expected_prompts)}/4 prompts."
-                )
-                break
-            if status not in (0, 1):
-                print(f"GW{gameweek}: replay exited {status}", file=sys.stderr)
-        args.output.parent.mkdir(parents=True, exist_ok=True)
-        args.output.write_text(json.dumps(results, indent=2) + "\n")
-        report_path = args.output.with_suffix(".md")
-        report_path.write_text(render_judge_report(results))
-        print(f"Results: {args.output}")
-        print(f"Report: {report_path}")
-        return 0
-    if args.command != "replay":
-        parser.error("expected replay or judge-history")
+        gameweeks = range(args.from_gameweek, args.to_gameweek + 1)
+    else:
+        gameweeks = range(args.gameweek, args.gameweek + 1)
     if args.estimated_cost_per_call is not None and args.estimated_cost_per_call < 0:
         parser.error("--estimated-cost-per-call must be non-negative")
     args.model = normalize_model(args.model)
     if args.judge_model:
         args.judge_model = normalize_model(args.judge_model)
     try:
+        connection = PhoenixStore.connect(phoenix_transport) if args.judge else nullcontext()
+        with connection as http:
+            phoenix = PhoenixStore(http) if http is not None else None
+            if phoenix is not None:
+                phoenix.check_available()
+                _resolve_judged_prompt(args)
+            return _replay_command(args, gameweeks, phoenix, client, router_factory)
+    except (FplApiError, OSError, RuntimeError, ValueError, KeyError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+
+
+def _resolve_judged_prompt(args: argparse.Namespace) -> None:
+    selected = args.prompt_name or args.prompt_version.rpartition("-")[0]
+    if selected not in JUDGE_PROMPTS:
+        raise ValueError(
+            "select a versioned explain, interpret, shortlist-reasons or retrospective prompt"
+        )
+    args.prompt_name, version = prompt_identity(selected, args.prompt_version)
+    args.prompt_version = f"{args.prompt_name}-{version}"
+
+
+def _replay_command(
+    args: argparse.Namespace,
+    gameweeks: range,
+    phoenix: PhoenixStore | None,
+    client: FplClient | None,
+    router_factory: RouterFactory | None,
+) -> int:
+    try:
         team_id = resolve_team_id()
     except (ApplyError, ValueError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
+    provider = setup_tracing(enabled=False if phoenix else None)
     try:
-        if args.judge:
-            if args.estimated_cost_per_call is None:
-                print("LLM cost estimate before: unavailable (provide --estimated-cost-per-call)")
-            else:
-                print(
-                    "LLM cost estimate before: up to "
-                    f"{args.call_cap * args.estimated_cost_per_call:.4f} account-currency units"
-                )
-        provider = setup_tracing()
-        tracer = provider.get_tracer("fpl_agent")
-        saved_preferences = AgentStore(args.data_dir / "agent.db").load_preferences()
-        api = client or FplClient()
-        api.set_tracer(tracer)
-        preference_player_ids = {bet.player_id for bet in saved_preferences.conviction_bets}
-        history = HistoryReplaySource(
-            api,
-            cache_dir=args.data_dir / "eval-cache",
-        ).load(
-            args.gameweek,
-            team_id=team_id,
-            extra_candidate_ids=preference_player_ids,
+        return _run_replays(
+            args,
+            gameweeks,
+            phoenix,
+            client,
+            router_factory,
+            team_id,
+            provider.get_tracer("fpl_agent"),
         )
-        retrospective_path = args.data_dir / "retrospectives.json"
-        if retrospective_path.is_file():
-            stored_retrospectives = json.loads(retrospective_path.read_text())
-            if isinstance(stored_retrospectives, list):
-                retro = next(
-                    (
-                        item
-                        for item in stored_retrospectives
-                        if int(item.get("gameweek", 0)) == args.gameweek
-                    ),
-                    None,
-                )
-                if retro and retro.get("narrative"):
-                    history.raw["retrospective_output"] = json.dumps(
-                        retro["narrative"], sort_keys=True
-                    )
-        engine = WorkflowReplayEngine(preferences=saved_preferences, tracer=tracer)
-        selected_router_factory = router_factory or _router_factory(args.data_dir, tracer=tracer)
+    finally:
+        provider.shutdown()
+
+
+def _run_replays(
+    args: argparse.Namespace,
+    gameweeks: range,
+    phoenix: PhoenixStore | None,
+    client: FplClient | None,
+    router_factory: RouterFactory | None,
+    team_id: int,
+    tracer: Tracer,
+) -> int:
+    preferences = AgentStore(args.data_dir / "agent.db").load_preferences()
+    api = client or FplClient()
+    api.set_tracer(tracer)
+    source = HistoryReplaySource(api, cache_dir=args.data_dir / "eval-cache")
+    preference_player_ids = {bet.player_id for bet in preferences.conviction_bets}
+    batch = args.command == "judge-history"
+    histories = []
+    for gameweek in gameweeks:
+        try:
+            histories.append(
+                source.load(gameweek, team_id=team_id, extra_candidate_ids=preference_player_ids)
+            )
+        except (FplApiError, OSError, ValueError, KeyError) as error:
+            if not batch:
+                raise
+            print(f"GW{gameweek}: {error}", file=sys.stderr)
+    if not histories:
+        return 1
+    engine = WorkflowReplayEngine(preferences=preferences, tracer=tracer)
+    dataset = (
+        phoenix.dataset([engine.dataset_example(history) for history in histories])
+        if phoenix
+        else None
+    )
+    selected_router_factory = router_factory or _router_factory(args.data_dir, tracer=tracer)
+    if phoenix and not batch:
+        _print_cost_estimate("before", args.call_cap, args.estimated_cost_per_call)
+
+    experiment_id = None
+    passed = len(histories) == len(gameweeks)
+    saved = 0
+    for history in histories:
+        started = datetime.now(UTC)
         result = run_evaluation(
             history,
             prompt_version=args.prompt_version,
@@ -225,22 +220,55 @@ def main(
             judge=args.judge,
             judge_model=args.judge_model,
         )
-    except (OSError, RuntimeError, ValueError, KeyError) as error:
-        print(f"error: {error}", file=sys.stderr)
-        return 1
-    finally:
-        if "provider" in locals():
-            provider.shutdown()
-    print(json.dumps(result.to_dict(), indent=2))
-    if args.judge:
-        if args.estimated_cost_per_call is None:
-            print("LLM cost estimate after: unavailable (provide --estimated-cost-per-call)")
-        else:
-            print(
-                "LLM cost estimate after: "
-                f"{result.llm_calls * args.estimated_cost_per_call:.4f} account-currency units"
+        ended = datetime.now(UTC)
+        if phoenix is None or dataset is None:
+            print(json.dumps(result.to_dict(), indent=2))
+            return 0 if result.passed else 1
+        if experiment_id is None:
+            experiment_id = phoenix.create_experiment(
+                dataset,
+                {
+                    "prompt_name": result.prompt_name,
+                    "prompt_version": result.prompt_version,
+                    "generator_model": result.model,
+                    "judge_model": result.judge_model,
+                    "gameweeks": list(gameweeks),
+                    "dataset_version_id": dataset.version_id,
+                    "call_cap": args.call_cap,
+                },
             )
-    return 0 if result.passed else 1
+        phoenix.save_run(
+            experiment_id, dataset.example_ids[result.gameweek], result, started, ended
+        )
+        saved += 1
+        print(f"GW{result.gameweek}: {result.judge_status} ({result.llm_calls} calls)")
+        passed = passed and result.passed and result.judge_status == "scored"
+        if batch and (
+            result.judge_status != "scored" or result.judge_results.keys() != JUDGE_PROMPTS.keys()
+        ):
+            print(
+                f"Stopping after GW{result.gameweek}: incomplete prompt judge batch "
+                f"({len(result.judge_results)}/{len(JUDGE_PROMPTS)} prompts scored).",
+                file=sys.stderr,
+            )
+            passed = False
+            break
+        if not batch:
+            _print_cost_estimate("after", result.llm_calls, args.estimated_cost_per_call)
+    if phoenix is not None and dataset is not None and experiment_id is not None:
+        print(
+            f"Saved in Phoenix ({saved}/{len(gameweeks)} Gameweeks): "
+            f"{phoenix.experiment_url(dataset, experiment_id)}"
+        )
+    return 0 if passed else 1
+
+
+def _print_cost_estimate(when: str, calls: int, rate: float | None) -> None:
+    if rate is None:
+        print(f"LLM cost estimate {when}: unavailable (provide --estimated-cost-per-call)")
+    else:
+        prefix = "up to " if when == "before" else ""
+        print(f"LLM cost estimate {when}: {prefix}{calls * rate:.4f} account-currency units")
 
 
 def _season_command(args: argparse.Namespace, client: FplClient | None) -> int:

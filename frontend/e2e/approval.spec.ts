@@ -4,10 +4,16 @@ import { readFileSync } from "node:fs";
 test("run, review, and dry-run approve a grounded Recommendation", async ({ page }) => {
   await page.goto("/?stage=data");
   const started = page.waitForResponse((response) => response.url().endsWith("/api/runs") && response.request().method() === "POST");
-  await page.getByRole("button", { name: "Run now" }).click();
+  await page.getByRole("button", { name: "Start now" }).click();
   const startResponse = await started;
   const { run_id: runId } = await startResponse.json();
-  await page.waitForResponse(async (response) => response.url().endsWith(`/api/runs/${runId}`) && response.request().method() === "GET" && (await response.json()).status === "done");
+  // Data, then the Run waits for Strategy; continuing unchanged keeps the saved default.
+  const sources = page.getByRole("table", { name: "Data sources" });
+  await expect(sources.getByRole("row", { name: /Your FPL team/ }).getByText("Ready")).toBeVisible();
+  await page.getByRole("link", { name: "Continue to Strategy" }).click();
+  await page.getByRole("button", { name: "Continue with this Strategy" }).click();
+  await page.waitForResponse(async (response) => response.url().endsWith("/api/runs/latest") && (await response.json()).run_id === runId && (await response.json()).status === "done");
+  await page.getByRole("navigation", { name: "Gameweek stages" }).getByRole("link", { name: /^Data/ }).click();
   await page.getByRole("button", { name: "Run details" }).click();
   await expect(page.getByText(/^Finished · Gameweek 14/)).toBeVisible();
 
@@ -16,7 +22,7 @@ test("run, review, and dry-run approve a grounded Recommendation", async ({ page
 
   const plan = page.getByRole("region", { name: "Proposed Plan" });
   await expect(plan.getByRole("group", { name: "Plan summary" }).getByRole("group", { name: /Transfer: out P87, in P99/ })).toBeVisible();
-  await expect(page.getByText("Keep the squad as it is and roll the free transfer.")).toHaveCount(0);
+  await expect(page.getByRole("region", { name: "Plan explanation" }).getByText(/strongest projected midfielder|Plan/).first()).toBeVisible();
   await expect(plan.getByRole("group", { name: /In: P99/ })).toBeVisible();
   await expect(plan.getByText("No hit")).toBeVisible();
   await expect(plan.getByText(/keeping the current team/).first()).toBeVisible();

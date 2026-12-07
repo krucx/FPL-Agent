@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from fpl_agent.shortlist import Reaction
-from fpl_agent.workflow.preferences import Preferences
+from fpl_agent.workflow.preferences import Preferences, StrategyOverride
 from fpl_agent.workflow.service import InvalidPreferences, RunInProgress, WorkflowService
 
 workflow_router = APIRouter()
@@ -21,6 +21,12 @@ class SwipeItem(BaseModel):
 
 class SwipeBody(BaseModel):
     reactions: list[SwipeItem] = Field(default_factory=list)
+    # Continuing with unreviewed cards needs the owner's acknowledgement.
+    acknowledged: bool = False
+
+
+class ContinueBody(BaseModel):
+    acknowledged: bool = False
 
 
 @workflow_router.put("/runs/{run_id}/swipes")
@@ -37,16 +43,44 @@ def save_swipes(run_id: str, body: SwipeBody, request: Request) -> dict[str, Any
 def submit_swipes(run_id: str, body: SwipeBody, request: Request) -> dict[str, Any]:
     try:
         return _svc(request).submit_swipes(
-            run_id, [Reaction(r.player_id, r.kind) for r in body.reactions]
+            run_id,
+            [Reaction(r.player_id, r.kind) for r in body.reactions],
+            acknowledged=body.acknowledged,
         )
     except (ValueError, RunInProgress) as e:
         raise HTTPException(409, str(e)) from e
 
 
-@workflow_router.post("/runs/{run_id}/continue")
-def continue_run(run_id: str, request: Request) -> dict[str, Any]:
+class StrategyBody(BaseModel):
+    # None continues with the saved default; a value applies to this Gameweek only.
+    override: StrategyOverride | None = None
+    # True when the owner acknowledged continuing without reviewing Strategy.
+    bypass: bool = False
+
+
+@workflow_router.post("/runs/{run_id}/strategy")
+def choose_strategy(run_id: str, body: StrategyBody, request: Request) -> dict[str, Any]:
+    override = None if body.override is None else body.override.model_dump(mode="json")
     try:
-        return _svc(request).continue_swipe(run_id)
+        run = _svc(request).choose_strategy(run_id, override, bypass=body.bypass)
+    except (ValueError, RunInProgress) as e:
+        raise HTTPException(409, str(e)) from e
+    _invalidate_review(request)
+    return run
+
+
+def _invalidate_review(request: Request) -> None:
+    review = getattr(request.app.state, "review", None)
+    if review is not None:
+        review.invalidate()
+
+
+@workflow_router.post("/runs/{run_id}/continue")
+def continue_run(run_id: str, request: Request, body: ContinueBody | None = None) -> dict[str, Any]:
+    try:
+        return _svc(request).continue_swipe(
+            run_id, acknowledged=body is not None and body.acknowledged
+        )
     except (ValueError, RunInProgress) as e:
         raise HTTPException(409, str(e)) from e
 

@@ -216,6 +216,10 @@ export function ReviewPage({ view, onView, onApproved, onEdited }: { view?: Plan
       <TeamComparison current={review.current_team} proposed={plan} players={players} busy={busy} onEdit={edit} />
       <FixturesSection grid={review.fixture_grid} players={players} />
       <PlanDiff plan={plan} players={players} busy={busy} chips={review.chips} onEdit={edit} />
+      {runProducedPlan && latestRun.explanation && explainsPlan(latestRun.plan, plan) && <CollapsibleSection id="plan-explanation" title={latestRun.explanation.source === "llm" ? "Why this Plan" : "Plan summary"} regionLabel="Plan explanation">
+        <p>{latestRun.explanation.summary}</p>
+        {latestRun.explanation.risks.length > 0 && <><h3 className="font-semibold">Risks</h3><ul>{latestRun.explanation.risks.map((risk) => <li key={risk}>{risk}</li>)}</ul></>}
+      </CollapsibleSection>}
       {undoAvailable && <div className="edit-toast" role="status"><span>Plan updated</span><button type="button" className="button-quiet" disabled={busy} onClick={() => edit({ undo: true })}>Undo</button></div>}
       {review.chips.warnings.length > 0 && <div role="alert" className="warnings"><ul>{review.chips.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul></div>}
       <CollapsibleSection id="chip-advice" title="Chip status" defaultOpen={false}>
@@ -230,6 +234,16 @@ export function ReviewPage({ view, onView, onApproved, onEdited }: { view?: Plan
       </p>
     </div>
   );
+}
+
+// The Run's explanation is about the Plan the Run produced. Show it only for that Plan: the
+// review recomputes its own, which can differ (a Chip, a later edit).
+function explainsPlan(runPlan: Record<string, unknown> | null, plan: Plan): boolean {
+  const produced = runPlan as { transfers?: { out_id: number; in_id: number }[]; captain?: number; chip?: string | null } | null;
+  if (!produced?.transfers || plan.edited_by_owner) return false;
+  const key = (pairs: [number, number][]) => pairs.map(([out, into]) => `${out}>${into}`).sort().join(",");
+  return key(produced.transfers.map((t) => [t.out_id, t.in_id])) === key(plan.transfers.map((t) => [t.out.id, t.in.id]))
+    && produced.captain === plan.captain.id && (produced.chip ?? null) === plan.chip;
 }
 
 function formatRunTime(value: string): string {

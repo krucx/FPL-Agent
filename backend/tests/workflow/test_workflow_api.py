@@ -29,6 +29,7 @@ def client_for(tmp_path: Path, script: list[object] | None = None) -> TestClient
     SnapshotStore(tmp_path).save(snap)
     svc = WorkflowService(
         tmp_path,
+        review_strategy=False,
         fetch_snapshot=lambda: snap,
         fetch_team=lambda _s: team(),
         router_factory=router_factory(script or []),
@@ -112,6 +113,7 @@ def test_player_views_fetch_current_fpl_data_instead_of_loading_a_saved_snapshot
 
     svc = WorkflowService(
         tmp_path,
+        review_strategy=False,
         fetch_snapshot=fetch,
         fetch_team=lambda _s: team(),
         router_factory=router_factory([]),
@@ -220,6 +222,7 @@ def test_swipes_pause_can_be_continued_at_injected_cutoff(tmp_path: Path) -> Non
     snap = league_snapshot()
     svc = WorkflowService(
         tmp_path,
+        review_strategy=False,
         fetch_snapshot=lambda: snap,
         fetch_team=lambda _s: team(),
         router_factory=router_factory([reply(GOOD_EXPLANATION)]),
@@ -242,6 +245,7 @@ def test_approved_run_rejects_reopened_swipes(tmp_path: Path) -> None:
     snap = league_snapshot()
     svc = WorkflowService(
         tmp_path,
+        review_strategy=False,
         fetch_snapshot=lambda: snap,
         fetch_team=lambda _s: team(),
         router_factory=router_factory([reply(GOOD_EXPLANATION)]),
@@ -267,6 +271,7 @@ def test_swipe_router_reopens_without_a_fetch_or_llm_call(tmp_path: Path) -> Non
     factory = router_factory([reply(GOOD_EXPLANATION)])
     svc = WorkflowService(
         tmp_path,
+        review_strategy=False,
         fetch_snapshot=lambda: snap,
         fetch_team=lambda _s: team(),
         router_factory=factory,
@@ -281,7 +286,7 @@ def test_swipe_router_reopens_without_a_fetch_or_llm_call(tmp_path: Path) -> Non
     run_id = client.post("/api/runs").json()["run_id"]
     paused = client.get(f"/api/runs/{run_id}").json()
     assert paused["status"] == "paused"
-    client.post(f"/api/runs/{run_id}/swipes", json={"reactions": []})
+    client.post(f"/api/runs/{run_id}/swipes", json={"reactions": [], "acknowledged": True})
     calls_before = len(factory.backend.prompts)
 
     owned_lock = team().players[0].player_id
@@ -321,6 +326,7 @@ def test_manual_and_scheduled_starts_share_the_running_and_paused_guard(tmp_path
     def service() -> WorkflowService:
         return WorkflowService(
             tmp_path,
+            review_strategy=False,
             fetch_snapshot=fetch_snapshot,
             fetch_team=lambda _snap: team(),
             router_factory=router_factory([reply(GOOD_EXPLANATION)]),
@@ -361,7 +367,10 @@ def test_manual_and_scheduled_starts_share_the_running_and_paused_guard(tmp_path
     assert client.post("/api/runs").status_code == 409
     with pytest.raises(RunInProgress, match=run_id):
         scheduled.start_run()
-    assert client.post(f"/api/runs/{run_id}/continue").json()["status"] == "done"
+    assert (
+        client.post(f"/api/runs/{run_id}/continue", json={"acknowledged": True}).json()["status"]
+        == "done"
+    )
     assert scheduled.start_run() != run_id
 
 
@@ -376,6 +385,7 @@ def test_startup_restores_swipe_wait_without_repeating_completed_work(tmp_path: 
     def open_app() -> tuple[WorkflowService, TestClient]:
         svc = WorkflowService(
             tmp_path,
+            review_strategy=False,
             fetch_snapshot=fetch_snapshot,
             fetch_team=lambda _snap: team(),
             router_factory=router_factory([reply(GOOD_EXPLANATION)]),
@@ -407,7 +417,12 @@ def test_startup_restores_swipe_wait_without_repeating_completed_work(tmp_path: 
     assert restored["shortlist"] == paused["shortlist"]
     assert restored["swipes"] == [reaction]
     assert fetches == 1
-    assert client.post(f"{path}/swipes", json={"reactions": [reaction]}).json()["status"] == "done"
+    assert (
+        client.post(f"{path}/swipes", json={"reactions": [reaction], "acknowledged": True}).json()[
+            "status"
+        ]
+        == "done"
+    )
     assert fetches == 1
     svc.workflow.close()
 
@@ -424,6 +439,7 @@ def test_upgrade_retains_the_current_legacy_checkpoint_and_run_history(tmp_path:
     def service() -> WorkflowService:
         return WorkflowService(
             tmp_path,
+            review_strategy=False,
             fetch_snapshot=league_snapshot,
             fetch_team=lambda _snap: team(),
             router_factory=router_factory([reply(GOOD_EXPLANATION)]),
@@ -465,7 +481,7 @@ def test_upgrade_retains_the_current_legacy_checkpoint_and_run_history(tmp_path:
         upgraded.workflow.close()
 
     upgraded = service()
-    assert upgraded.continue_swipe("current")["status"] == "done"
+    assert upgraded.continue_swipe("current", acknowledged=True)["status"] == "done"
 
 
 def test_retry_is_explicit_and_reuses_the_failed_runs_checkpoint(tmp_path: Path) -> None:
@@ -487,6 +503,7 @@ def test_retry_is_explicit_and_reuses_the_failed_runs_checkpoint(tmp_path: Path)
     def service() -> WorkflowService:
         return WorkflowService(
             tmp_path,
+            review_strategy=False,
             fetch_snapshot=fetch_snapshot,
             fetch_team=lambda _snap: team(),
             fetch_used_chips=fetch_used_chips,

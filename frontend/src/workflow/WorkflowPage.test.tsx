@@ -83,7 +83,7 @@ test("shows one stage at a time and completed stages can be revisited", async ()
   expect(screen.getByRole("link", { name: "Edit defaults in Settings" }).getAttribute("href")).toBe("/settings/strategy");
   expect(screen.queryByRole("region", { name: "Plan stage" })).toBeNull();
   await user.click(within(await stageMap()).getByRole("link", { name: /^Data/ }));
-  expect(await screen.findByRole("button", { name: "Run now" })).toBeTruthy();
+  expect(await screen.findByRole("button", { name: "Start now" })).toBeTruthy();
   expect(screen.queryByText("Back secure starters.")).toBeNull();
 });
 

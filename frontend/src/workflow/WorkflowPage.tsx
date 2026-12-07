@@ -1,4 +1,5 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
+import { api } from "../api";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { ChecklistView } from "../review/ChecklistView";
 import { clearReviewMemoryCache, ReviewPage } from "../review/ReviewPage";
@@ -81,12 +82,17 @@ function CurrentStage({ stage, gameweek, run, positions, finished, go, refresh }
   positions: Parameters<typeof DataStage>[0]["positions"]; finished: number;
   go: (stage: StageId) => void; refresh: () => void;
 }) {
-  if (stage === "data") return <DataStage gameweek={gameweek} positions={positions} onRunStart={() => { clearReviewMemoryCache(); savedChecklist = null; refresh(); }} onComplete={() => { clearReviewMemoryCache(); refresh(); }} />;
-  if (stage === "strategy") return <StrategyStage />;
+  if (stage === "data") return <DataStage gameweek={gameweek} run={run} positions={positions} onStarted={() => { clearReviewMemoryCache(); savedChecklist = null; refresh(); }} onChanged={() => { clearReviewMemoryCache(); refresh(); }} />;
+  if (stage === "strategy") return <StrategyStage run={run} onChanged={() => { clearReviewMemoryCache(); refresh(); }} />;
   if (stage === "swipes") {
     if (!run) return <Locked message="Start a Run in Data first. It prepares the Shortlist." action="Go to Data" onAction={() => go("data")} />;
+    if (run.stages?.strategy === "waiting") return <BypassStrategy run={run} onChanged={() => { clearReviewMemoryCache(); refresh(); }} go={go} />;
+    const swipes = run.stages?.swipes;
+    if (run.status === "running" && (swipes === "pending" || swipes === "running" || swipes === "stale")) return <p className="panel" role="status">Preparing the Shortlist…</p>;
     return <SwipePage onRunChange={refresh} onOpenPlan={() => go("plan")} />;
   }
+  // Data and the Plan cannot be bypassed: the Plan opens once this Run has generated it.
+  if (stage === "plan" && !(run?.status === "done" && (!run.stages || run.stages.plan === "done"))) return <PlanNotReady run={run} go={go} />;
   if (stage === "plan" || stage === "approval") {
     return <ReviewPage key={finished} view={stage} onView={(view) => go(view)} onEdited={() => { savedChecklist = null; }} onApproved={(checklist) => {
       savedChecklist = { runId: run?.run_id, checklist };
@@ -105,6 +111,38 @@ function CurrentStage({ stage, gameweek, run, positions, finished, go, refresh }
     <p className="panel">This Gameweek&apos;s Retrospective follows once FPL has final results.</p>
     <RetrospectivePage gameweek={gameweek} />
   </>;
+}
+
+function PlanNotReady({ run, go }: { run: Run | null; go: (stage: StageId) => void }) {
+  if (!run) return <Locked message="Start now in Data first. The Plan is generated after Swipes." action="Go to Data" onAction={() => go("data")} />;
+  if (run.status === "failed") return <Locked message={`The Run failed${run.failure ? `: ${run.failure.message}` : "."} Retry it in Data.`} action="Go to Data" onAction={() => go("data")} />;
+  if (run.stages?.plan === "stale") return <Locked message="This Plan is stale: an earlier input changed after it was generated. It is generated again after you review Swipes or continue." action="Go to Swipes" onAction={() => go("swipes")} />;
+  if (run.stages?.plan === "running") return <p className="panel" role="status">Preparing the Plan…</p>;
+  const next = currentStage(run);
+  return <Locked message="The Plan is generated after Swipes or an acknowledged Continue." action={`Go to ${next === "strategy" ? "Strategy" : next === "data" ? "Data" : "Swipes"}`} onAction={() => go(next)} />;
+}
+
+// Moving past an unreviewed Strategy needs the owner's acknowledgement; the saved Strategy applies.
+function BypassStrategy({ run, onChanged, go }: { run: Run; onChanged: () => void; go: (stage: StageId) => void }) {
+  const [acknowledged, setAcknowledged] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  async function bypass() {
+    setBusy(true); setError("");
+    try { await api(`/runs/${run.run_id}/strategy`, { method: "POST", body: { bypass: true } }); onChanged(); }
+    catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  }
+  return <div className="panel">
+    <h2>Swipes</h2>
+    <p>Strategy review is waiting. The Shortlist is prepared after it.</p>
+    <button type="button" className="button-secondary" onClick={() => go("strategy")}>Review Strategy</button>
+    <div className="warnings mt-4" role="group" aria-label="Continue without Strategy review">
+      <label className="flex min-h-11 items-center gap-2"><input type="checkbox" checked={acknowledged} onChange={(event) => setAcknowledged(event.target.checked)} />I understand this Run uses the {run.strategy_override ? "Gameweek's" : "saved"} Strategy without review</label>
+      <button type="button" className="button-primary" disabled={busy || !acknowledged} onClick={() => void bypass()}>Continue without Strategy review</button>
+    </div>
+    {error && <p role="alert" className="error">{error}</p>}
+  </div>;
 }
 
 function Locked({ message, action, onAction }: { message: string; action: string; onAction: () => void }) {

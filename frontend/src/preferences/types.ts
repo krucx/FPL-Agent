@@ -82,4 +82,28 @@ export interface Run {
   finished_at: string | null;
   elapsed_s: number | null;
   progress?: { stage: string; context: string; percent: number; state: "running" | "complete" | "failed" };
+  // Where the Run stands in the Gameweek workflow (backend: fpl_agent.workflow.stages).
+  stage?: WorkflowStage | null;
+  stages?: Partial<Record<WorkflowStage, WorkflowStageStatus>>;
+  sources?: DataSource[];
+  strategy_override?: StrategyOverride | null;
+}
+
+export type WorkflowStage = "data" | "strategy" | "swipes" | "plan";
+export type WorkflowStageStatus = "pending" | "running" | "waiting" | "done" | "bypassed" | "stale" | "failed";
+
+export interface DataSource {
+  id: string;
+  label: string;
+  required: boolean;
+  status: "ok" | "warning" | "failed" | "disabled" | "pending";
+  detail: string;
+  fetched_at: string | null;
+}
+
+// A Gameweek-only Strategy; the saved default in Settings stays as it is.
+export interface StrategyOverride {
+  strategy: string;
+  presets: string[];
+  horizon: number;
 }

@@ -245,9 +245,11 @@ def create_app(
             team, captain, vice = load_team(Path(data_dir) / "team.json")
             return team, captain, vice, load_used_chips(Path(data_dir) / "team.json")
 
-    def latest_run_id() -> str | None:
+    def latest_plan_key() -> str | None:
+        # A Run recomputes its Plan after a revisited Strategy or Swipes: that is a new Plan,
+        # so the review (and any owner edits to the old Plan) starts again.
         run = workflow.store.latest_run()
-        return run.run_id if run is not None else None
+        return f"{run.run_id}:{run.finished_at}" if run is not None else None
 
     app.state.review = ReviewService(
         Path(data_dir),
@@ -258,7 +260,7 @@ def create_app(
         applier=applier,
         dry_run=apply_settings["dry_run"],
         transfers_write_verified=apply_settings["transfers_write_verified"],
-        latest_run_id=latest_run_id,
+        latest_run_id=latest_plan_key,
         now=now,
     )
     app.include_router(review_router, prefix="/api")

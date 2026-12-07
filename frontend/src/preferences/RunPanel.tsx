@@ -117,7 +117,7 @@ function formatRunTime(value: string): string {
   return new Date(value).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" });
 }
 
-function RunDetails({ run, playerLabel, positions, showExplanation }: { run: Run; playerLabel: (id: number) => string; positions: Position[]; showExplanation: boolean }) {
+export function RunDetails({ run, playerLabel, positions, showExplanation }: { run: Run; playerLabel: (id: number) => string; positions: Position[]; showExplanation: boolean }) {
   return (
     <div className={`run ${run.status}`}>
       <p className="meta">

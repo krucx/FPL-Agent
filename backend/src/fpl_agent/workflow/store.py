@@ -57,6 +57,13 @@ class Run:
     elapsed_s: float | None = None
     progress: dict[str, Any] = field(default_factory=dict)
     chip_report: dict[str, Any] | None = None
+    # The Gameweek workflow stage needing attention and each stage's status (workflow.stages).
+    stage: str | None = None
+    stages: dict[str, str] = field(default_factory=dict)
+    # Data stage: each configured source's status and freshness.
+    sources: list[dict[str, Any]] = field(default_factory=list)
+    # A Gameweek-only Strategy override; None means the saved default applies.
+    strategy_override: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         doc = asdict(self)

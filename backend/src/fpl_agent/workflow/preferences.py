@@ -187,3 +187,26 @@ def to_plan_rules(rules: Rules) -> PlanRules:
         accepted=frozenset(rules.get("accepted", [])),
         start_preferences=frozenset(rules.get("start_preferences", [])),
     )
+
+
+class StrategyOverride(BaseModel):
+    """A Gameweek-only Strategy: replaces these saved defaults for one Run, never Settings."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    strategy: str = Field(default="", max_length=2000)
+    presets: tuple[str, ...] = ()
+    horizon: int = Field(default=PlanRules.horizon, ge=1, le=10)
+
+    @model_validator(mode="after")
+    def _known_presets(self) -> StrategyOverride:
+        unknown = [p for p in self.presets if p not in PRESETS]
+        if unknown:
+            raise ValueError(f"unknown presets: {unknown}")
+        return self
+
+
+def with_strategy(prefs: Preferences, override: dict[str, Any] | None) -> Preferences:
+    """The saved Preferences with a Gameweek-only Strategy override applied, if any."""
+    if override is None:
+        return prefs
+    return prefs.model_copy(update=StrategyOverride.model_validate(override).model_dump())

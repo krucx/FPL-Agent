@@ -1,19 +1,79 @@
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { api } from "../api";
 import { RunHistory } from "../history/RunHistory";
-import { RunPanel } from "../preferences/RunPanel";
-import type { PlayersIndex, Position } from "../preferences/types";
+import { RunDetails } from "../preferences/RunPanel";
+import type { DataSource, PlayersIndex, Position, Run } from "../preferences/types";
 import { CollapsibleSection } from "../ui/CollapsibleSection";
 import { ImageWarmupStatus } from "../ui/ImageWarmupStatus";
+import { ProgressIndicator } from "../ui/ProgressIndicator";
 
-export function DataStage({ gameweek, positions, onRunStart, onComplete }: { gameweek: number | null; positions: Position[]; onRunStart: () => void; onComplete: () => void }) {
-  const [index, setIndex] = useState<PlayersIndex | null>(null);
-  useEffect(() => { void api<PlayersIndex>("/players").then(setIndex).catch(() => undefined); }, []);
-  const label = (id: number) => index?.players.find((player) => player.id === id)?.web_name ?? `player ${id}`;
+const STATUS: Record<DataSource["status"], string> = { ok: "Ready", warning: "Warning", failed: "Unavailable", disabled: "Off", pending: "Not checked" };
+
+// The first stage of every Run, started now or by the schedule: fetch FPL data and the squad,
+// and show each source's status before Strategy.
+export function DataStage({ gameweek, run, positions, onStarted, onChanged }: {
+  gameweek: number | null; run: Run | null; positions: Position[]; onStarted: () => void; onChanged: () => void;
+}) {
+  const [players, setPlayers] = useState<PlayersIndex | null>(null);
+  useEffect(() => { void api<PlayersIndex>("/players").then(setPlayers).catch(() => undefined); }, []);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const label = (id: number) => players?.players.find((player) => player.id === id)?.web_name ?? `player ${id}`;
+  const active = run?.status === "running" || run?.status === "paused";
+  const dataFailed = run?.status === "failed" && (run.stages?.data === "failed" || run.failure?.stage === "fetch");
+
+  async function act(path: string, after: () => void) {
+    setBusy(true); setError("");
+    try { await api(path, { method: "POST" }); after(); }
+    catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  }
+
+  const sources = run?.sources ?? [];
+  const warnings = sources.filter((source) => !source.required && source.status === "warning");
   return <>
     <ImageWarmupStatus />
-    {index?.snapshot_time && <p className="muted">Prices as of {new Date(index.snapshot_time).toLocaleString()}</p>}
-    <RunPanel pollMs={2000} playerLabel={label} positions={positions} planGameweek={gameweek ?? undefined} onRunStart={onRunStart} onComplete={onComplete} />
+    <section className="panel" aria-labelledby="data-heading">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h2 id="data-heading" className="m-0">Data</h2>
+        {!active && !dataFailed && <button type="button" className="button-primary" disabled={busy} onClick={() => void act("/runs", onStarted)}>Start now</button>}
+      </div>
+      <p className="muted">A Run starts here, whether you start it now or the schedule does. It fetches current FPL data and your squad, then waits for your Strategy.</p>
+      {error && <p role="alert" className="error">{error}</p>}
+      {!run && <p className="hint">No Run for this Gameweek yet.</p>}
+      {run?.status === "running" && run.progress && run.stages?.data !== "done" && <ProgressIndicator progress={run.progress} />}
+      {run?.status === "failed" && run.failure && <div role="alert" className="failure">
+        <strong>{dataFailed ? "Required data is unavailable, so the Plan cannot be prepared." : `The Run failed at the ${run.failure.stage} step.`}</strong>
+        <p>{run.failure.message}</p>
+        <p>{run.failure.manual_fallback.text} <a href={run.failure.manual_fallback.url} target="_blank" rel="noreferrer">Open FPL transfers</a></p>
+        <button type="button" className="button-primary" disabled={busy} onClick={() => void act(`/runs/${run.run_id}/retry`, onChanged)}>{dataFailed ? "Retry data" : "Retry run"}</button>
+      </div>}
+      {sources.length > 0 && <div className="overflow-x-auto">
+        <table aria-label="Data sources" className="w-full text-left text-sm">
+          <thead><tr><th scope="col">Source</th><th scope="col">Need</th><th scope="col">Status</th><th scope="col">As of</th></tr></thead>
+          <tbody>{sources.map((source) => <tr key={source.id}>
+            <th scope="row" className="font-semibold">{source.label}<span className="block font-normal text-[color:var(--muted)]">{source.detail}</span></th>
+            <td>{source.required ? "Required" : "Optional"}</td>
+            <td><span className={`source-status source-${source.status}`}>{STATUS[source.status]}</span></td>
+            <td>{source.fetched_at ? <time dateTime={source.fetched_at}>{formatTime(source.fetched_at)}</time> : "—"}</td>
+          </tr>)}</tbody>
+        </table>
+      </div>}
+      {warnings.length > 0 && <div role="status" aria-label="Data warnings" className="warnings">
+        <p className="m-0 font-semibold">Planning continues without these optional sources:</p>
+        <ul>{warnings.map((source) => <li key={source.id}>{source.detail}</li>)}</ul>
+      </div>}
+      {run?.status === "done" ? <Link className="button-secondary mt-3" to="/?stage=plan">Open the proposed Plan</Link>
+        : run?.stages?.data === "done" && <Link className="button-secondary mt-3" to="/?stage=strategy">Continue to Strategy</Link>}
+    </section>
+    {run && <CollapsibleSection id="run-panel-details" title="Run details" defaultOpen={false}>
+      <RunDetails run={run} playerLabel={label} positions={positions} showExplanation />
+    </CollapsibleSection>}
     {gameweek !== null && <CollapsibleSection id="gameweek-runs" title="Saved Runs" defaultOpen={false}><RunHistory gameweek={gameweek} /></CollapsibleSection>}
   </>;
+}
+
+function formatTime(value: string): string {
+  return new Date(value).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 }

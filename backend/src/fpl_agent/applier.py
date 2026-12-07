@@ -656,8 +656,7 @@ class PlanApplier:
             )
         played = chip is not None and _chip_played(before, chip, plan.gameweek)
         try:
-            if remaining:
-                assert self.transfer_writer is not None
+            if remaining and self.transfer_writer is not None:
                 self.transfer_writer.write(before.entry_id, _with_transfers(plan, remaining), team)
             self.reader.save_picks(
                 before.entry_id, picks_payload(plan, chip=None if played else chip)

@@ -59,7 +59,12 @@ from fpl_agent.snapshot import (
     validate,
 )
 from fpl_agent.telemetry import trace_url
-from fpl_agent.workflow.checkpoint import ApplyCheckpoint, CurrentCheckpoint, start_config
+from fpl_agent.workflow.checkpoint import (
+    UNVERIFIED_APPLY,
+    ApplyCheckpoint,
+    CurrentCheckpoint,
+    start_config,
+)
 from fpl_agent.workflow.explain import deterministic_explanation, explain_plan
 from fpl_agent.workflow.interpret import LastGood, interpret_preferences
 from fpl_agent.workflow.lessons import apply_lessons
@@ -593,7 +598,7 @@ class RecommendationWorkflow:
             and pending["phase"] == "before_write"
             and pending["plan_id"] != checkpoint["plan_id"]
         ):
-            raise ValueError("Apply is unverified: read the FPL team back first")
+            raise ValueError(UNVERIFIED_APPLY)
         if checkpoint["phase"] == "verified" and "outcome" not in checkpoint:
             raise ValueError("a verified outcome needs its read-back")
         if checkpoint["phase"] == "verified" and (
@@ -617,7 +622,7 @@ class RecommendationWorkflow:
         if pending is None:
             return
         if pending["phase"] == "before_write":
-            raise ValueError("Apply is unverified: read the FPL team back first")
+            raise ValueError(UNVERIFIED_APPLY)
         run = self.store.get_run(run_id)
         if run is None:
             raise ValueError("unknown Run")
@@ -1395,7 +1400,7 @@ def _clean_sheet_terms(
 def _refuse_unverified_apply(values: Mapping[str, Any]) -> None:
     apply = values.get("apply_checkpoint")
     if apply is not None and apply["phase"] == "before_write":
-        raise ValueError("Apply is unverified: read the FPL team back first")
+        raise ValueError(UNVERIFIED_APPLY)
 
 
 def _apply_summary(checkpoint: ApplyCheckpoint | None) -> dict[str, Any] | None:

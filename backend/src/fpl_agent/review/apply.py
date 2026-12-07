@@ -22,8 +22,13 @@ from typing import Any, Protocol
 from fpl_agent.applier import ApplyError, ApplyOutcome, PlanApplier, team_differences
 from fpl_agent.chips import label
 from fpl_agent.plan import OwnedPlayer, Plan, Team
-from fpl_agent.review.service import ReviewService, StalePlanError, plan_from_doc
-from fpl_agent.workflow.checkpoint import ApplyCheckpoint
+from fpl_agent.review.service import (
+    ReviewService,
+    StalePlanError,
+    UnknownPlanError,
+    plan_from_doc,
+)
+from fpl_agent.workflow.checkpoint import UNVERIFIED_APPLY, ApplyCheckpoint, ApplyPhase
 from fpl_agent.workflow.store import Run, RunInProgress
 
 
@@ -48,7 +53,7 @@ class Checkpoints(Protocol):
     def latest_run_record(self) -> Run | None: ...
 
 
-UNVERIFIED = "Apply is unverified: read the FPL team back before anything else."
+UNVERIFIED = UNVERIFIED_APPLY
 
 
 class ApplyService:
@@ -67,6 +72,8 @@ class ApplyService:
         self._applier = applier
         self._now = now
         self._lock = threading.RLock()
+        # before_write attempts read back since this process started.
+        self._recovered: set[str] = set()
 
     # ---- Approval ---------------------------------------------------------------------------
 
@@ -82,6 +89,14 @@ class ApplyService:
                 if pending is not None and pending["phase"] == "before_write":
                     raise ApplyConflict(UNVERIFIED)
 
+            started = self._current()
+            if (
+                started is not None
+                and started["plan_id"] == plan_id
+                and started["phase"] in ("incomplete", "verified")
+            ):
+                # Apply of this revision has begun: keep its read-back and the differences shown.
+                return self._view(started)
             approved = self._review.approve(plan_id, play_chip=play_chip, gate=gate)
             run = self._run()
             view = approved["view"]
@@ -102,11 +117,20 @@ class ApplyService:
             self._save(run.run_id, checkpoint)
             return self._view(checkpoint)
 
-    def before_plan_change(self) -> None:
-        """Refuse a Plan change while a write may have reached FPL without a read-back."""
-        checkpoint = self._current()
-        if checkpoint is not None and checkpoint["phase"] == "before_write":
-            raise ApplyConflict(UNVERIFIED)
+    def change_plan(self, plan_id: str, edit: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+        """Make a Plan edit; a new revision withdraws the Approval. An applied team stays.
+
+        Refused while a write may have reached FPL without a read-back. Runs under the same
+        lock as Apply, so an edit and an Apply confirmation never interleave.
+        """
+        with self._lock:
+            checkpoint = self._current()
+            if checkpoint is not None and checkpoint["phase"] == "before_write":
+                raise ApplyConflict(UNVERIFIED)
+            plan = edit()
+            if plan["id"] != plan_id:
+                self.withdraw()
+            return plan
 
     def withdraw(self) -> None:
         """The Plan changed after Approval: withdraw it. An applied FPL team is left as it is."""
@@ -127,7 +151,12 @@ class ApplyService:
             checkpoint = self._current()
             if checkpoint is None:
                 return None
-            if checkpoint["phase"] == "before_write" and not _checked_since_attempt(checkpoint):
+            if checkpoint["phase"] == "before_write" and (
+                checkpoint["plan_id"] not in self._recovered
+                or (checkpoint.get("outcome") or {}).get("status") == "writing"
+            ):
+                # After a restart or an uncertain outcome, FPL is read back before anything else.
+                self._recovered.add(checkpoint["plan_id"])
                 checkpoint = self._read_back(checkpoint)
             return self._view(checkpoint)
 
@@ -187,17 +216,10 @@ class ApplyService:
                     sent=True,
                     readback="unavailable",
                 )
-            if result.readback == "matched":
-                after_phase = "verified"
-            elif result.readback == "mismatch":
-                after_phase = "incomplete"
-            elif result.sent:
-                after_phase = "before_write"
-            else:
-                after_phase = phase
+            after_phase = _phase_after(result.readback, sent=result.sent, previous=phase)
             updated: ApplyCheckpoint = {
                 **attempt,
-                "phase": after_phase,  # type: ignore[typeddict-item]
+                "phase": after_phase,
                 "outcome": self._outcome(result.readback, result.message, result.differences),
             }
             if after_phase == "before_write":
@@ -268,10 +290,10 @@ class ApplyService:
                     if differences
                     else "FPL read-back matches the approved Plan."
                 )
-        phase = {"matched": "verified", "mismatch": "incomplete"}.get(status, checkpoint["phase"])
+        phase = _phase_after(status, sent=False, previous=checkpoint["phase"])
         updated: ApplyCheckpoint = {
             **checkpoint,
-            "phase": phase,  # type: ignore[typeddict-item]
+            "phase": phase,
             "outcome": self._outcome(status, message, differences),
         }
         if status == "unavailable":
@@ -295,17 +317,25 @@ class ApplyService:
         }
 
     def _invalid_reasons(self, checkpoint: ApplyCheckpoint) -> list[str]:
-        """Why the approved revision no longer stands: a Plan edit or an upstream change."""
-        try:
-            current = self._review.current_plan_id()
-        except Exception as error:
-            return [f"Current FPL data could not be checked ({type(error).__name__})."]
-        if current != checkpoint["plan_id"]:
-            return ["The Plan changed after Approval."]
+        """Why the approved revision no longer stands: a Plan edit or an upstream change.
+
+        Once Apply has begun (incomplete), the review may rebuild its Plan from the squad that
+        Apply itself changed, so only upstream FPL changes count; Plan edits withdraw the
+        Approval when they are made (`change_plan`).
+        """
+        if checkpoint["phase"] == "approved":
+            try:
+                current = self._review.current_plan_id()
+            except Exception as error:
+                return [f"Current FPL data could not be checked ({type(error).__name__})."]
+            if current != checkpoint["plan_id"]:
+                return ["The Plan changed after Approval."]
         try:
             return self._review.upstream_reasons(checkpoint["plan_id"])
         except StalePlanError as error:
             return error.reasons
+        except UnknownPlanError:
+            return []
         except Exception as error:
             return [f"Current FPL data could not be checked ({type(error).__name__})."]
 
@@ -351,9 +381,14 @@ class ApplyService:
             file.write(json.dumps(entry) + "\n")
 
 
-def _checked_since_attempt(checkpoint: ApplyCheckpoint) -> bool:
-    outcome = checkpoint.get("outcome") or {}
-    return outcome.get("status") == "unavailable"
+def _phase_after(readback: str, *, sent: bool, previous: ApplyPhase) -> ApplyPhase:
+    """The Apply phase a read-back leaves: only a matching read-back completes Apply."""
+    if readback == "matched":
+        return "verified"
+    if readback == "mismatch":
+        return "incomplete"
+    # Unavailable: a write that may have reached FPL stays unverified; otherwise nothing changed.
+    return "before_write" if sent else previous
 
 
 def _plan(approval: dict[str, Any]) -> Plan:

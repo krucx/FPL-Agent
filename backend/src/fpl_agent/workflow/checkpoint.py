@@ -16,6 +16,7 @@ from fpl_agent.workflow.store import AgentStore, Run, RunInProgress
 _MIGRATION = "workflow:single_checkpoint"
 
 
+UNVERIFIED_APPLY = "Apply is unverified: read the FPL team back first"
 ApplyPhase = Literal["approved", "before_write", "incomplete", "verified"]
 
 

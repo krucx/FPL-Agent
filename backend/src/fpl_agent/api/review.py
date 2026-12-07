@@ -146,22 +146,13 @@ def edit_plan(plan_id: str, body: EditRequest, request: Request) -> dict[str, An
             raise HTTPException(422, "swap needs out and in")
         swap = (body.swap["out"], body.swap["in"])
     try:
-        _apply(request).before_plan_change()
-    except ApplyConflict as e:
-        raise _conflict(e) from e
-    try:
-        plan = _edit(request, plan_id, body, swap)
+        return _apply(request).change_plan(plan_id, lambda: _edit(request, plan_id, body, swap))
     except UnknownPlanError as e:
         raise HTTPException(404, "unknown plan") from e
     except EditError as e:
         raise HTTPException(422, str(e)) from e
-    if plan["id"] != plan_id:
-        # A different Plan revision: an Approval of the previous one no longer stands.
-        try:
-            _apply(request).withdraw()
-        except ApplyConflict as e:
-            raise _conflict(e) from e
-    return plan
+    except ApplyConflict as e:
+        raise _conflict(e) from e
 
 
 def _edit(

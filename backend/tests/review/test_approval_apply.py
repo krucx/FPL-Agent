@@ -397,3 +397,96 @@ def test_unverified_transfers_stay_manual_and_send_nothing(tmp_path, account):
     assert body["phase"] == "incomplete" and "by hand" in body["outcome"]["message"]
     assert any("Transfer out" in d for d in body["outcome"]["differences"])
     assert account.saved == []
+
+
+def test_approving_again_keeps_a_started_apply_and_its_differences(client, account):
+    pid = crash_during_write(client, account)
+    for pick in account.doc["picks"]:
+        pick["is_captain"] = pick["element"] == WEAK_CAPTAIN
+    restarted = app_for(client.app.state.data_dir, account)  # type: ignore[attr-defined]
+    seen = restarted.get("/api/apply").json()
+
+    again = restarted.post(f"/api/plans/{pid}/approve").json()
+    blind = restarted.post("/api/apply/confirm", json={"plan_id": pid, "confirm": True})
+
+    assert again["phase"] == "incomplete"
+    assert again["outcome"]["check_id"] == seen["outcome"]["check_id"]
+    assert blind.status_code == 409 and len(account.saved) == 1
+
+
+def test_a_restart_reads_fpl_back_again_even_after_an_unavailable_read_back(
+    client, account, tmp_path
+):
+    crash_during_write(client, account)
+    account.read_error = ApplyError("FPL team read failed (ConnectTimeout)")
+    assert app_for(tmp_path, account).get("/api/apply").json()["phase"] == "before_write"
+    account.read_error = None
+
+    view = app_for(tmp_path, account).get("/api/apply").json()
+
+    assert view["phase"] == "verified" and len(account.saved) == 1
+
+
+class TransferWriter:
+    """FPL's transfer request, as the fake account sees it."""
+
+    def __init__(self, account: FakeAccount) -> None:
+        self.account = account
+        self.calls = 0
+
+    def write(self, _entry_id, plan, _team) -> None:
+        self.calls += 1
+        swaps = {t.out_id: t.in_id for t in plan.transfers}
+        for pick in self.account.doc["picks"]:
+            pick["element"] = swaps.get(pick["element"], pick["element"])
+
+
+def test_restart_after_transfers_but_before_the_lineup_writes_only_what_remains(tmp_path, account):
+    star = player(99, 3, 4, ppg=9.0)
+    write_data(tmp_path, players(star))
+    finish_run(tmp_path, SnapshotStore(tmp_path).latest(), lambda: TEST_NOW)
+    writer = TransferWriter(account)
+
+    def verified_app() -> TestClient:
+        applier = PlanApplier(
+            account,  # type: ignore[arg-type]
+            dry_run=False,
+            transfers_write_verified=True,
+            transfer_writer=writer,
+        )
+        return TestClient(
+            create_app(
+                tmp_path,
+                now=lambda: TEST_NOW,
+                fetch_snapshot=lambda: SnapshotStore(tmp_path).latest(),
+                plan_applier=applier,
+            ),
+            base_url="http://localhost",
+        )
+
+    client = verified_app()
+    pid = plan_id(client)
+    client.post(f"/api/plans/{pid}/approve")
+    original_save = account.save_picks
+
+    def crash_before_picks(team_id, payload):  # the transfers went through, the lineup did not
+        raise Crash()
+
+    account.save_picks = crash_before_picks  # type: ignore[method-assign]
+    with pytest.raises(Crash):
+        client.post("/api/apply/confirm", json={"plan_id": pid, "confirm": True})
+    account.save_picks = original_save  # type: ignore[method-assign]
+    assert writer.calls == 1
+
+    restarted = verified_app()
+    view = restarted.get("/api/apply").json()
+    assert view["phase"] == "incomplete" and view["valid"] is True
+    assert not any("Transfer out" in d for d in view["outcome"]["differences"])
+
+    done = restarted.post(
+        "/api/apply/confirm",
+        json={"plan_id": pid, "confirm": True, "check_id": view["outcome"]["check_id"]},
+    ).json()
+
+    assert done["phase"] == "verified"
+    assert writer.calls == 1 and len(account.saved) == 1

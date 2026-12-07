@@ -104,5 +104,8 @@ test.describe("on a touch phone", () => {
     await map.getByRole("link", { name: /^Data/ }).tap();
     await expect(page.getByRole("region", { name: "Data stage" })).toBeVisible();
     await expectTidyStageMap(page);
+    // Other systems draw wider text than macOS: no stage name may be cut off.
+    await page.addStyleTag({ content: "nav[aria-label='Gameweek stages'] span { letter-spacing: .08em; }" });
+    await expectTidyStageMap(page);
   });
 });

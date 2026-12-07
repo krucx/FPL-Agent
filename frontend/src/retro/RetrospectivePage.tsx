@@ -13,7 +13,8 @@ function lessonTargetName(lesson: Lesson) {
   return lesson.scope === "position" ? positionNames[lesson.target] ?? `Position ${lesson.target}` : `${lesson.scope} ${lesson.target}`;
 }
 
-export function RetrospectivePage() {
+// The Workflow's Retrospective stage for one Gameweek, with the season trend and Lessons.
+export function RetrospectivePage({ gameweek, runnable = false }: { gameweek: number | null; runnable?: boolean }) {
   const [reviews, setReviews] = useState<Review[]>([]);
   const [lessons, setLessons] = useState<Lesson[]>([]);
   const [error, setError] = useState("");
@@ -40,13 +41,11 @@ export function RetrospectivePage() {
     void poll();
     return () => { cancelled = true; window.clearTimeout(timer); };
   }, [jobId]);
-  async function runLatest() {
+  async function runRetrospective() {
     setError("");
     setNotice("");
     try {
-      const options = await api<{ gameweek: number | null }>("/preferences/options");
-      if (options.gameweek === null) throw new Error("Fetch a Snapshot first.");
-      const job = await api<{ job_id: string }>(`/retrospectives/${Math.max(1, options.gameweek - 1)}`, { method: "POST" });
+      const job = await api<{ job_id: string }>(`/retrospectives/${gameweek}`, { method: "POST" });
       setJobProgress({ stage: "fetch results", context: "Getting the final scores and your decisions.", percent: 0, state: "running" });
       setJobId(job.job_id);
     } catch (e) {
@@ -64,8 +63,8 @@ export function RetrospectivePage() {
   }
   return <section className="retro-page" aria-labelledby="retrospective-title">
     <header className="retro-heading">
-      <div><p className="eyebrow">LEARN FROM THE SEASON</p><h1 id="retrospective-title">Retrospective</h1><p>See how each Gameweek compared with the projection and Plan.</p></div>
-      <button className="button-secondary retro-run" disabled={Boolean(jobId)} onClick={() => void runLatest()}>{jobId ? "Retrospective running…" : "Run latest finished Gameweek"}</button>
+      <div><p className="eyebrow">LEARN FROM THE SEASON</p><h2 id="retrospective-title">Retrospective</h2><p>See how each Gameweek compared with the projection and Plan.</p></div>
+      {runnable && !loading && !reviews.some((x) => x.gameweek === gameweek) && <button className="button-secondary retro-run" disabled={Boolean(jobId)} onClick={() => void runRetrospective()}>{jobId ? "Retrospective running…" : `Run Retrospective for Gameweek ${gameweek}`}</button>}
     </header>
     {error && <LoadError message={error} onRetry={load} label="Retrospective is unavailable" />}
     {notice && <p className="retro-notice" role="status">{notice}</p>}
@@ -74,7 +73,7 @@ export function RetrospectivePage() {
       {loading ? <p role="status">Loading retrospective…</p> : reviews.length === 0 ? <p className="retro-empty">No finished Gameweeks to review yet.</p> : <div className="retro-table-wrap" role="region" aria-label="Season trend table" tabIndex={0}><table className="retro-table"><caption className="sr-only">Season points compared with projection</caption><thead><tr><th scope="col">Gameweek</th><th scope="col">Projected</th><th scope="col">Actual</th><th scope="col">Difference</th></tr></thead><tbody>{reviews.map((x) => <tr key={x.gameweek}><th scope="row">GW {x.gameweek}</th><td>{x.projected_points ?? "—"}</td><td>{x.actual_points}</td><td className={x.projection_delta !== null && x.projection_delta >= 0 ? "delta-positive" : ""}>{x.projection_delta === null ? "—" : `${x.projection_delta > 0 ? "+" : ""}${x.projection_delta}`}</td></tr>)}</tbody></table></div>}
     </CollapsibleSection>
     <div className="retro-reviews" role="group" aria-label="Gameweek reviews">
-      {reviews.map((x) => <CollapsibleSection id={`retro-gameweek-${x.gameweek}`} title={`Gameweek ${x.gameweek} · Points and decisions`} summary={`${x.actual_points} actual points`} key={x.gameweek}>
+      {reviews.filter((x) => x.gameweek === gameweek).map((x) => <CollapsibleSection id={`retro-gameweek-${x.gameweek}`} title={`Gameweek ${x.gameweek} · Points and decisions`} summary={`${x.actual_points} actual points`} key={x.gameweek}>
         <dl className="retro-metrics">
           <div><dt>Projected</dt><dd>{x.projected_points ?? "—"}</dd></div><div><dt>Actual</dt><dd>{x.actual_points}</dd></div><div><dt>Difference</dt><dd className={x.projection_delta !== null && x.projection_delta >= 0 ? "delta-positive" : ""}>{x.projection_delta === null ? "—" : `${x.projection_delta > 0 ? "+" : ""}${x.projection_delta}`}</dd></div>
           <div><dt>Bench points</dt><dd>{x.bench_points}</dd></div><div><dt>Captain</dt><dd>{x.captain.chosen ?? "—"}<span className="metric-detail"> best {x.captain.best ?? "—"} · {x.captain.points_lost ?? "—"} lost</span></dd></div><div><dt>Hit cost</dt><dd>{x.hit.cost}<span className="metric-detail"> · transfer gain {x.hit.gain ?? "—"}</span></dd></div>

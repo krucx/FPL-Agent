@@ -4,7 +4,6 @@ import type { Checklist, Plan } from "./types";
 import { money, signed } from "./format";
 import { ChipConfirm } from "../chips/ChipConfirm";
 import type { ChipAdvice } from "../chips/types";
-import { ChecklistView } from "./ChecklistView";
 import { friendlyChipName } from "./PlanSummary";
 
 type Check =
@@ -27,11 +26,10 @@ export function ApproveScreen({
   transfersWriteVerified: boolean;
   onBack: () => void;
   onUpdatedPlan: (plan: Plan) => void;
-  onApproved?: () => void;
+  onApproved: (checklist: Checklist) => void;
 }) {
   const [playChip, setPlayChip] = useState(false);
   const [check, setCheck] = useState<Check>({ state: "checking" });
-  const [checklist, setChecklist] = useState<Checklist | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -59,8 +57,7 @@ export function ApproveScreen({
         method: "POST",
         body: { play_chip: playChip },
       });
-      setChecklist(r.checklist);
-      onApproved?.();
+      onApproved(r.checklist);
     } catch (e) {
       if (e instanceof ApiError && e.status === 409) {
         const reasons = (e.detail as { reasons?: string[] }).reasons ?? [];
@@ -81,14 +78,8 @@ export function ApproveScreen({
     }
   }
 
-  if (checklist) return <ChecklistView checklist={checklist} />;
   return (
     <section aria-label="Approve">
-      <nav className="gw-steps" aria-label="Gameweek steps">
-        <a href="/swipe">1 <span>Shortlist</span></a>
-        <a href="/">2 <span>Plan</span></a>
-        <button type="button" className="button-quiet" aria-current="step">3 <span>Approve</span></button>
-      </nav>
       <h2>Approve the Plan</h2>
       <ul className="approve-summary">
         {dryRun && <li>Dry run is enabled: no FPL changes will be sent.</li>}

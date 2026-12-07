@@ -26,7 +26,7 @@ test("Plan chip and no-chip decisions are readable, accessible and responsive", 
     for (const theme of ["light", "dark"] as const) {
       for (const width of [1280, 768, 390] as const) {
         await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
-        await page.goto(`/?${state}`);
+        await page.goto(`/?stage=plan&${state}`);
         await page.getByRole("combobox", { name: "Theme" }).selectOption(theme);
         await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
         if (state === "with-chip") await expect(page.getByText("Play Bench Boost")).toBeVisible();

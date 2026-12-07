@@ -24,7 +24,7 @@ test("chip helpers are exclusive, dismiss cleanly and fit desktop and phone", as
     body.chips = chips;
     await route.fulfill({ response, json: body });
   });
-  await page.goto("/");
+  await page.goto("/?stage=plan");
   await page.getByRole("button", { name: "Chip status" }).click();
   const panel = page.getByRole("region", { name: "Chips" });
   const first = panel.getByRole("button", { name: /Bench Boost/ });

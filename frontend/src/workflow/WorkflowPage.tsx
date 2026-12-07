@@ -1,0 +1,112 @@
+import { useEffect } from "react";
+import { useNavigate, useSearchParams } from "react-router-dom";
+import { ChecklistView } from "../review/ChecklistView";
+import { clearReviewMemoryCache, ReviewPage } from "../review/ReviewPage";
+import type { Checklist } from "../review/types";
+import { SwipePage } from "../swipe/SwipePage";
+import { RetrospectivePage } from "../retro/RetrospectivePage";
+import { RunHistory } from "../history/RunHistory";
+import type { Run } from "../preferences/types";
+import { DataStage } from "./DataStage";
+import { SavedPlan } from "./SavedPlan";
+import { StageMap } from "./StageMap";
+import { StrategyStage } from "./StrategyStage";
+import { currentStage, currentWeekStages, pastWeekStages, runFor, type StageId } from "./stages";
+import { clearWorkflowCache, useWorkflow, type RunRecord } from "./useWorkflow";
+
+// The checklist comes back once, with Approval. Kept while the app is open.
+let savedChecklist: { runId: string | undefined; checklist: Checklist } | null = null;
+export function clearWorkflowMemory() { savedChecklist = null; clearWorkflowCache(); }
+
+// One Gameweek: a persistent stage map and one stage's content at a time.
+export function WorkflowPage() {
+  const [params] = useSearchParams();
+  const navigate = useNavigate();
+  const requestedStage = params.get("stage") as StageId | null;
+  const { options, latest, runs, reviewed, finished, refresh, ready } = useWorkflow(requestedStage ?? "");
+  const current = options.gameweek ?? latest?.gameweek ?? null;
+  const requestedWeek = Number(params.get("gw")) || null;
+  const past = requestedWeek !== null && current !== null && requestedWeek < current;
+  const gameweek = past ? requestedWeek : current;
+
+  const href = (stage: StageId, week: number | null = past ? gameweek : null) => `/?${week === null ? "" : `gw=${week}&`}stage=${stage}`;
+  const go = (stage: StageId) => navigate(href(stage));
+
+  const run = runFor(latest, current);
+  const weekRuns = past ? (runs ?? []).filter((item) => item.gameweek === gameweek) : [];
+  // The Plan to show for a past week: the approved one, otherwise the newest.
+  const savedRun = weekRuns.find((item) => item.approved && item.plan) ?? weekRuns.find((item) => item.plan);
+  const stages = past
+    ? pastWeekStages({ runs: weekRuns.length > 0, plan: Boolean(savedRun), retrospective: reviewed.includes(gameweek!) })
+    : currentWeekStages(run);
+  const fallback = past ? "plan" : currentStage(run);
+  const selected = stages.some((stage) => stage.id === requestedStage) ? requestedStage! : fallback;
+
+  // Pin the opening stage in the address, so a finishing Run does not swap the content away.
+  useEffect(() => {
+    if (ready && requestedStage !== selected) navigate(href(selected), { replace: true });
+  }, [ready, requestedStage, selected]);
+
+  const weeks = current === null ? [] : Array.from({ length: current }, (_, index) => current - index);
+  return <div className="workflow">
+    <header className="flex flex-wrap items-end justify-between gap-3">
+      <div><p className="eyebrow">{past ? "PAST GAMEWEEK" : "GAMEWEEK WORKFLOW"}</p><h1>{gameweek === null ? "This Gameweek" : `Gameweek ${gameweek}`}</h1></div>
+      {weeks.length > 0 && <label className="flex items-center gap-2 text-sm font-semibold">Gameweek
+        <select className="min-h-11" value={gameweek ?? ""} onChange={(event) => { const week = Number(event.target.value); navigate(week === current ? "/" : `/?gw=${week}`); }}>
+          {weeks.map((week) => <option key={week} value={week}>{week === current ? `GW ${week} (current)` : `GW ${week}`}</option>)}
+        </select>
+      </label>}
+    </header>
+    {!ready ? <p role="status">Loading…</p> : <>
+      <StageMap stages={stages} selected={selected} href={(stage) => href(stage)} />
+      <section aria-label={`${stages.find((stage) => stage.id === selected)!.label} stage`}>
+        {past
+          ? <PastStage stage={selected} gameweek={gameweek!} savedRun={savedRun} loading={runs === null} />
+          : <CurrentStage stage={selected} gameweek={current} run={run} positions={options.positions} finished={finished} go={go} refresh={refresh} />}
+      </section>
+    </>}
+  </div>;
+}
+
+function PastStage({ stage, gameweek, savedRun, loading }: { stage: StageId; gameweek: number; savedRun: RunRecord | undefined; loading: boolean }) {
+  if (stage === "runs") return <RunHistory key={gameweek} gameweek={gameweek} />;
+  if (stage === "retrospective") return <RetrospectivePage key={gameweek} gameweek={gameweek} runnable />;
+  if (loading) return <p role="status">Loading saved Plan…</p>;
+  if (!savedRun?.plan) return <p className="panel">No Plan was saved for Gameweek {gameweek}.</p>;
+  return <SavedPlan plan={savedRun.plan} startedAt={savedRun.started_at} approved={Boolean(savedRun.approved)} />;
+}
+
+function CurrentStage({ stage, gameweek, run, positions, finished, go, refresh }: {
+  stage: StageId; gameweek: number | null; run: Run | null;
+  positions: Parameters<typeof DataStage>[0]["positions"]; finished: number;
+  go: (stage: StageId) => void; refresh: () => void;
+}) {
+  if (stage === "data") return <DataStage gameweek={gameweek} positions={positions} onRunStart={() => { clearReviewMemoryCache(); savedChecklist = null; refresh(); }} onComplete={() => { clearReviewMemoryCache(); refresh(); }} />;
+  if (stage === "strategy") return <StrategyStage />;
+  if (stage === "swipes") {
+    if (!run) return <Locked message="Start a Run in Data first. It prepares the Shortlist." action="Go to Data" onAction={() => go("data")} />;
+    return <SwipePage onRunChange={refresh} onOpenPlan={() => go("plan")} />;
+  }
+  if (stage === "plan" || stage === "approval") {
+    return <ReviewPage key={finished} view={stage} onView={(view) => go(view)} onEdited={() => { savedChecklist = null; }} onApproved={(checklist) => {
+      savedChecklist = { runId: run?.run_id, checklist };
+      go("apply");
+      refresh();
+    }} />;
+  }
+  if (stage === "apply") {
+    // A newer Run replaces the Plan that was approved, and its checklist with it.
+    if (savedChecklist && savedChecklist.runId === run?.run_id) return <ChecklistView checklist={savedChecklist.checklist} />;
+    if (!run?.approved) return <Locked message="Approve the Plan before Apply." action="Go to Plan" onAction={() => go("plan")} />;
+    return <div className="panel"><h2>Apply</h2><p>This Gameweek&apos;s Plan is approved. The checklist is shown right after Approval. Check your team on FPL.</p>
+      <a className="button-secondary" href="https://fantasy.premierleague.com/transfers" target="_blank" rel="noreferrer">Open the FPL transfers page</a></div>;
+  }
+  return <>
+    <p className="panel">This Gameweek&apos;s Retrospective follows once FPL has final results.</p>
+    <RetrospectivePage gameweek={gameweek} />
+  </>;
+}
+
+function Locked({ message, action, onAction }: { message: string; action: string; onAction: () => void }) {
+  return <div className="panel"><p>{message}</p><button type="button" className="button-secondary" onClick={onAction}>{action}</button></div>;
+}

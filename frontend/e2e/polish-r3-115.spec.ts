@@ -25,7 +25,7 @@ test("the owner's chip states are clear and responsive in both themes", async ({
     body.chips = chipReport;
     await route.fulfill({ response, json: body });
   });
-  await page.goto("/");
+  await page.goto("/?stage=plan");
   await expect(page.getByRole("heading", { name: "Gameweek 14" })).toBeVisible();
   await page.getByRole("button", { name: "Chip status" }).click();
   const panel = page.getByRole("region", { name: "Chips" });

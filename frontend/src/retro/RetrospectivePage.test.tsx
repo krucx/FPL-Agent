@@ -16,7 +16,7 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
 test("shows the season trend and lets the owner switch off a Lesson", async () => {
-  render(<RetrospectivePage />);
+  render(<RetrospectivePage gameweek={12} />);
   expect((await screen.findAllByText("60")).length).toBeGreaterThan(0);
   expect(screen.getByText("GW 12")).toBeTruthy();
   expect(screen.getByText("MID")).toBeTruthy();
@@ -30,7 +30,7 @@ test("shows the season trend and lets the owner switch off a Lesson", async () =
 });
 
 test("shows the owner decision and key retrospective outcomes", async () => {
-  render(<RetrospectivePage />);
+  render(<RetrospectivePage gameweek={12} />);
   expect((await screen.findAllByText("55")).length).toBeGreaterThan(0);
   expect(screen.getAllByText("60").length).toBeGreaterThan(0);
   expect(screen.getByText("Bench points")).toBeTruthy();
@@ -44,7 +44,7 @@ test("retries a failed retrospective load", async () => {
     calls += 1;
     return calls === 1 ? new Response(JSON.stringify({ detail: "temporarily unavailable" }), { status: 503 }) : Response.json({ retrospectives: [], lessons: [], auto_error: null });
   }));
-  render(<RetrospectivePage />);
+  render(<RetrospectivePage gameweek={12} />);
   fireEvent.click(await screen.findByRole("button", { name: "Retry" }));
   expect(await screen.findByText("No finished Gameweeks to review yet.")).toBeTruthy();
   expect(calls).toBe(2);
@@ -53,14 +53,13 @@ test("retries a failed retrospective load", async () => {
 test("the Retrospective for the Gameweek in play says when it becomes available, not an error", async () => {
   const base = vi.mocked(fetch).getMockImplementation()!;
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
-    if (url === "/api/preferences/options") return new Response(JSON.stringify({ gameweek: 15, positions: [] }));
     if (url === "/api/retrospectives/14" && init?.method === "POST") {
       return new Response(JSON.stringify({ detail: { code: "not_finished", gameweek: 14, message: "Available when Gameweek 14 finishes." } }), { status: 409 });
     }
     return base(url, init);
   }));
-  render(<RetrospectivePage />);
-  fireEvent.click(await screen.findByRole("button", { name: "Run latest finished Gameweek" }));
+  render(<RetrospectivePage gameweek={14} runnable />);
+  fireEvent.click(await screen.findByRole("button", { name: "Run Retrospective for Gameweek 14" }));
   expect((await screen.findByText("Available when Gameweek 14 finishes.")).getAttribute("role")).toBe("status");
   expect(screen.queryByText("Retrospective is unavailable")).toBeNull();
 });

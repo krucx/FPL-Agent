@@ -70,7 +70,7 @@ from fpl_agent.workflow.preferences import (
     with_hit_evidence,
     with_strategy,
 )
-from fpl_agent.workflow.stages import stage_view
+from fpl_agent.workflow.stages import Review, StageId, stage_view
 from fpl_agent.workflow.store import AgentStore, Run
 
 FPL_TRANSFERS_URL = "https://fantasy.premierleague.com/transfers"
@@ -118,11 +118,11 @@ class State(TypedDict, total=False):
     waiting_for_swipes: bool
     waiting_for_strategy: bool
     # How the owner left each review stage: waiting, done or bypassed (workflow.stages).
-    strategy_review: str
-    swipes_review: str
+    strategy_review: Review
+    swipes_review: Review
     strategy_override: dict[str, Any] | None
     # Later stages whose outputs predate a changed earlier input, until recomputed.
-    stale: list[str]
+    stale: list[StageId]
     sources: list[dict[str, Any]]
     odds: dict[str, Any]
     plan: dict[str, Any]
@@ -353,11 +353,11 @@ class RecommendationWorkflow:
                             "waiting_for_swipes": False,
                             "waiting_for_strategy": False,
                             # Left without owner input (the Swipe cutoff): continue as bypassed.
-                            **{
-                                key: "bypassed"
-                                for key in ("strategy_review", "swipes_review")
-                                if values.get(key) == "waiting"
-                            },
+                            **(
+                                {"swipes_review": "bypassed"}
+                                if values.get("swipes_review") == "waiting"
+                                else {}
+                            ),
                         },
                     )
                 run = self._drive(run_id)
@@ -549,7 +549,8 @@ class RecommendationWorkflow:
     def swipe_cutoff(self, run_id: str) -> datetime | None:
         cfg: Any = {"configurable": {"thread_id": run_id}}
         state = self.graph.get_state(cfg)
-        if not _owner_wait(state.values):
+        # Only Swipes continue on their own; Strategy review is bypassed only by the owner.
+        if not state.values.get("waiting_for_swipes"):
             return None
         deadline = self._snap(state.values).rules.next_deadline
         return None if deadline is None else deadline - timedelta(hours=self._swipe_cutoff_hours)
@@ -824,7 +825,9 @@ class RecommendationWorkflow:
         path = self.snapshots.save(snap)
         self._snaps[str(path)] = snap
         odds, odds_source, notices = self._fetch_odds(snap)
-        review = "waiting" if self._review_strategy and not s.get("rules_override") else "done"
+        review: Review = (
+            "waiting" if self._review_strategy and not s.get("rules_override") else "done"
+        )
         return {
             "snapshot_path": str(path),
             "gameweek": snap.gameweek,

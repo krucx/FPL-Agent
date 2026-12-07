@@ -2,7 +2,7 @@
 
 ## 1. Information sources
 
-The Shortlist is derived from the Run's [Snapshot](../GLOSSARY.md#snapshot), projections, current squad, Preferences, and saved Swipe reactions. It is part of the recommendation Run, not an independent FPL data fetch. The owner reviews it on the Shortlist screen; the workflow accepts reactions through `PUT /api/runs/{run_id}/swipes` and continues with `POST /api/runs/{run_id}/swipes` or `POST /api/runs/{run_id}/continue`. Continuing while cards are unreviewed is a bypass: it needs `{"acknowledged": true}`, and the Plan then uses the agent's Shortlist for those cards. Owned players never appear as transfer targets; bench-start cards are the only owned-player cards.
+The Shortlist is derived from the Run's [Snapshot](../GLOSSARY.md#snapshot), projections, current squad, Preferences, and saved Swipe reactions. It is part of the recommendation Run, not an independent FPL data fetch. The owner reviews it on the Shortlist screen; the workflow accepts reactions through `PUT /api/runs/{run_id}/swipes` and continues with `POST /api/runs/{run_id}/swipes` or `POST /api/runs/{run_id}/continue`. Continuing while cards are unreviewed is a bypass: it needs `{"acknowledged": true}`, and the Plan then uses the agent's Shortlist for those cards. Changing a Swipe after the Plan exists recomputes the Plan, and owner edits to the earlier Plan are discarded. Owned players never appear as transfer targets; bench-start cards are the only owned-player cards.
 
 ## 2. Strategy
 

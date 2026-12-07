@@ -318,3 +318,12 @@ def test_the_review_shows_the_plan_recomputed_after_a_strategy_change(tmp_path: 
     assert client.get(f"/api/runs/{run_id}").json()["rules"]["horizon"] == 1
     assert after["projected_points"] != before["projected_points"]
     assert len(after["warnings"]) == len(set(after["warnings"]))
+
+
+def test_the_swipe_cutoff_never_bypasses_an_unreviewed_strategy(tmp_path: Path) -> None:
+    client = stage_client(tmp_path)
+    svc: WorkflowService = client.app.state.workflow  # type: ignore[attr-defined]
+    run = start(client)
+
+    assert svc.continue_overdue_swipes(datetime(2026, 12, 5, 10, 59, tzinfo=UTC)) == []
+    assert client.get(f"/api/runs/{run['run_id']}").json()["stages"]["strategy"] == "waiting"

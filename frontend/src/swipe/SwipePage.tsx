@@ -29,7 +29,7 @@ export function SwipePage({ onRunChange, onOpenPlan }: { onRunChange?: () => voi
   const [drag, setDrag] = useState<{ delta: Point; reaction: Direction | null }>({ delta: { x: 0, y: 0 }, reaction: null });
   const [toast, setToast] = useState("");
   // Continuing with unreviewed cards is a bypass: the owner acknowledges it first.
-  const [skipping, setSkipping] = useState(false);
+  const [bypassing, setBypassing] = useState(false);
   const [acknowledged, setAcknowledged] = useState(false);
   const pointer = useRef<Point | null>(null);
   const saved = useRef<Swipe[]>([]);
@@ -65,7 +65,7 @@ export function SwipePage({ onRunChange, onOpenPlan }: { onRunChange?: () => voi
   const unreviewed = run ? run.shortlist.filter(item => !swipes.some(x => x.player_id === item.player_id)).length : 0;
   async function decide(kind: Direction | "continue") {
     if (!run || busy) return;
-    if (kind === "continue") { setBusy(true); setProgress({ stage: "optimise", context: "Applying your Shortlist reactions to the Plan.", percent: 40, state: "running" }); try { setRun(await api<Run>(`/runs/${run.run_id}/continue`, { method: "POST", body: { acknowledged: unreviewed > 0 && acknowledged } })); setSkipping(false); onRunChange?.(); } catch (e) { setError((e as Error).message); } finally { setBusy(false); setProgress(null); } return; }
+    if (kind === "continue") { setBusy(true); setProgress({ stage: "optimise", context: "Applying your Shortlist reactions to the Plan.", percent: 40, state: "running" }); try { setRun(await api<Run>(`/runs/${run.run_id}/continue`, { method: "POST", body: { acknowledged: unreviewed > 0 && acknowledged } })); setBypassing(false); onRunChange?.(); } catch (e) { setError((e as Error).message); } finally { setBusy(false); setProgress(null); } return; }
     if (!card) return;
     const actual = card.category === "bench" ? (kind === "accept" ? "start" : kind === "reject" ? "no_preference" : kind) : kind;
     const next = [...swipes.filter(x => x.player_id !== card.player_id), { player_id: card.player_id, kind: actual as Swipe["kind"] }];
@@ -137,13 +137,13 @@ export function SwipePage({ onRunChange, onOpenPlan }: { onRunChange?: () => voi
     </article>
     {reaction && <p className="current-reaction">Current reaction: <strong>{stamp[reaction.kind]}</strong></p>}
     <div className="swipe-actions">{card.category === "bench" ? <><button className="action-reject" onClick={() => void decide("reject")} disabled={busy}>No preference ←</button><button className="button-quiet" onClick={() => void decide("skip")} disabled={busy}>Skip ↓</button><button className="button-primary" onClick={() => void decide("accept")} disabled={busy}>Start him →</button></> : <><button className="action-reject" onClick={() => void decide("reject")} disabled={busy}>Reject ←</button><button className="button-quiet" onClick={() => void decide("skip")} disabled={busy}>Skip ↓</button><button className="action-lock" onClick={() => void decide("lock")} disabled={busy}>Super like ↑</button><button className="button-primary" onClick={() => void decide("accept")} disabled={busy}>Accept →</button></>}</div>
-    {planReady ? <a className="button-quiet" href="/?stage=plan" onClick={openPlan}>Return to Plan</a> : skipping ? <SkipSwipes unreviewed={unreviewed} acknowledged={acknowledged} busy={busy} onAcknowledge={setAcknowledged} onContinue={() => void decide("continue")} onCancel={() => { setSkipping(false); setAcknowledged(false); }} /> : <button className="button-secondary" disabled={busy} onClick={() => setSkipping(true)}>Continue with Swipes so far</button>}{error && <p role="alert">{error}</p>}<p className="muted">Use arrow keys or swipe the card. Swipes save as you go.</p>
+    {planReady ? <a className="button-quiet" href="/?stage=plan" onClick={openPlan}>Return to Plan</a> : bypassing ? <BypassSwipes unreviewed={unreviewed} acknowledged={acknowledged} busy={busy} onAcknowledge={setAcknowledged} onContinue={() => void decide("continue")} onCancel={() => { setBypassing(false); setAcknowledged(false); }} /> : <button className="button-secondary" disabled={busy} onClick={() => setBypassing(true)}>Continue with Swipes so far</button>}{error && <p role="alert">{error}</p>}<p className="muted">Use arrow keys or swipe the card. Swipes save as you go.</p>
     {toast && <div className="swipe-toast" role="status"><span>{toast}</span><button onClick={() => void undo()} disabled={busy}>Undo</button></div>}
   </section>;
 }
 
 // The acknowledgement for continuing to the Plan with Shortlist cards left unreviewed.
-export function SkipSwipes({ unreviewed, acknowledged, busy, onAcknowledge, onContinue, onCancel }: { unreviewed: number; acknowledged: boolean; busy: boolean; onAcknowledge: (value: boolean) => void; onContinue: () => void; onCancel: () => void }) {
+export function BypassSwipes({ unreviewed, acknowledged, busy, onAcknowledge, onContinue, onCancel }: { unreviewed: number; acknowledged: boolean; busy: boolean; onAcknowledge: (value: boolean) => void; onContinue: () => void; onCancel: () => void }) {
   return <div className="warnings" role="group" aria-label="Continue without reviewing every card">
     <p>{unreviewed} {unreviewed === 1 ? "card is" : "cards are"} not reviewed.</p>
     <label className="flex min-h-11 items-center gap-2"><input type="checkbox" checked={acknowledged} onChange={(event) => onAcknowledge(event.target.checked)} />I understand the Plan uses the agent&apos;s Shortlist for unreviewed cards</label>

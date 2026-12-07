@@ -17,6 +17,8 @@ StageId = Literal["data", "strategy", "swipes", "plan"]
 StageStatus = Literal["pending", "running", "waiting", "done", "bypassed", "stale", "failed"]
 STAGES: tuple[StageId, ...] = ("data", "strategy", "swipes", "plan")
 PASSED = ("done", "bypassed")
+# How the owner left a review stage; empty before the stage is reached.
+Review = Literal["", "waiting", "done", "bypassed"]
 
 
 def stage_view(

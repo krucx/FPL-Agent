@@ -25,7 +25,8 @@ function view(action: ServerAction): ActionView {
     title: action.title,
     status: action.status,
     detail: done ? action.message ?? (action.status === "succeeded" ? "Done." : action.step) : action.step,
-    percent: action.percent,
+    // Steps take very different times, so no percentage is guessed before success.
+    percent: action.status === "succeeded" ? 100 : undefined,
     completed: action.completed,
   };
 }
@@ -54,7 +55,8 @@ export function useServerAction(kind: ActionKind, { title, firstStep, onFollowed
   useEffect(() => {
     let live = true;
     void read().then((action) => {
-      if (!live || action?.status !== "running") return;
+      // A request this page started meanwhile is followed by its own polling.
+      if (!live || inFlight.current || action?.status !== "running") return;
       last.current = action;
       setShown(view(action));
       setFollowing(true);
@@ -101,7 +103,7 @@ export function useServerAction(kind: ActionKind, { title, firstStep, onFollowed
     last.current = null;
     inFlight.current = true;
     setPending(true);
-    setShown({ title: name, status: "running", detail: outcome.firstStep ?? firstStep, percent: 0, completed: [] });
+    setShown({ title: name, status: "running", detail: outcome.firstStep ?? firstStep, completed: [] });
     const completedSoFar = () => {
       const action = last.current;
       if (!action) return [];
@@ -120,7 +122,6 @@ export function useServerAction(kind: ActionKind, { title, firstStep, onFollowed
         title: name,
         status: "failed",
         detail: outcome.failure?.(error) ?? (error as Error).message,
-        percent: action?.percent ?? 0,
         completed: action ? action.completed : [],
       });
       throw error;

@@ -75,9 +75,13 @@ export function ApplyStage({ onChanged, onApprove }: { onChanged: () => void; on
     } finally { onChanged(); }
   }
 
+  // Which button is working: the one pressed here, or the action followed after coming back.
+  const checking = pressed === "check" || (pressed === null && writing.view?.title === "Checking FPL");
+
   if (loadError) return <LoadError label="Apply could not be loaded" message={loadError} onRetry={load} />;
   if (missing) return <div className="panel"><h2>Apply</h2><p>Approve the Plan before Apply.</p><button type="button" className="button-secondary" onClick={onApprove}>Go to Approval</button></div>;
-  if (!state) return <p role="status">Loading Apply…</p>;
+  // A write in progress holds the Apply state until FPL is read back: show its steps meanwhile.
+  if (!state) return writing.view ? <section aria-label="Apply" className="panel grid gap-4"><ActionProgress {...writing.view} headingLevel={3} /></section> : <p role="status">Loading Apply…</p>;
 
   const { changes, outcome, phase } = state;
   const writable = !state.dry_run && state.valid && (phase === "approved" || (phase === "incomplete" && outcome?.status === "mismatch"));
@@ -143,7 +147,7 @@ export function ApplyStage({ onChanged, onApprove }: { onChanged: () => void; on
           <input type="checkbox" checked={confirmed} disabled={!writable} onChange={(event) => setConfirmed(event.target.checked)} />
           {phase === "incomplete" ? "I confirm writing the remaining changes above to my FPL team" : "I confirm writing these changes to my FPL team"}
         </label>
-        <p><BusyButton className="button-primary" busy={writing.busy && pressed !== "check"} busyLabel="Applying…" disabled={!writable || !confirmed || writing.busy} onClick={() => void work("confirm", { plan_id: state.plan_id, confirm: true, check_id: phase === "incomplete" ? outcome?.check_id : undefined })}>
+        <p><BusyButton className="button-primary" busy={writing.busy && !checking} busyLabel="Applying…" disabled={!writable || !confirmed || writing.busy} onClick={() => void work("confirm", { plan_id: state.plan_id, confirm: true, check_id: phase === "incomplete" ? outcome?.check_id : undefined })}>
           {phase === "incomplete" ? "Apply remaining changes" : "Apply to FPL"}
         </BusyButton></p>
       </>}
@@ -161,7 +165,7 @@ export function ApplyStage({ onChanged, onApprove }: { onChanged: () => void; on
         </li>)}
       </ol>
       <p className="muted m-0">Ticks are saved. Apply is complete only when FPL is read back and matches the approved Plan.</p>
-      <p className="m-0"><BusyButton className={phase === "before_write" ? "button-primary" : "button-secondary"} busy={writing.busy && pressed === "check"} busyLabel="Checking FPL…" disabled={busy || writing.busy} onClick={() => void work("check", { plan_id: state.plan_id })}>
+      <p className="m-0"><BusyButton className={phase === "before_write" ? "button-primary" : "button-secondary"} busy={writing.busy && checking} busyLabel="Checking FPL…" disabled={busy || writing.busy} onClick={() => void work("check", { plan_id: state.plan_id })}>
         {phase === "verified" ? "Check FPL again" : "Check FPL"}
       </BusyButton></p>
       {outcome?.checked_at && outcome.status !== "writing" && <p className="muted m-0">Last checked {new Date(outcome.checked_at).toLocaleString()}.</p>}

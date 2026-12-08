@@ -303,7 +303,7 @@ test("Confirm approval shows each step while it works and ends with what to do n
   expect(working.disabled).toBe(true);
   const card = screen.getByRole("region", { name: "Approving the Plan" });
   await waitFor(() => expect(within(card).getByText("Checking your team against FPL…")).toBeTruthy());
-  expect(within(card).getByRole("progressbar").getAttribute("aria-valuenow")).toBe("25");
+  expect(within(card).getByRole("progressbar").hasAttribute("aria-valuenow")).toBe(false); // no guessed percentage
 
   reply(new Response(JSON.stringify({ detail: "FPL API unreachable: ConnectError" }), { status: 503 }));
   expect(await within(card).findByText("Nothing was approved: FPL API unreachable: ConnectError")).toBeTruthy();

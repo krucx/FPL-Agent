@@ -51,7 +51,8 @@ test("shows the backend's real steps while the request works, then success at 10
   expect(within(card).getByText("Starting…")).toBeTruthy();
   reading = action({ step: "Checking your team against FPL…", completed: ["Reading FPL's latest prices and fixtures…"], percent: 25 });
   await waitFor(() => expect(within(card).getByText("Checking your team against FPL…")).toBeTruthy());
-  expect(within(card).getByRole("progressbar").getAttribute("aria-valuenow")).toBe("25");
+  expect(within(card).getByRole("progressbar").hasAttribute("aria-valuenow")).toBe(false); // no guessed percentage
+  expect(within(card).getByRole("progressbar").getAttribute("aria-valuetext")).toBe("Checking your team against FPL…");
   expect(within(card).getByText("1 completed step")).toBeTruthy();
 
   release(Response.json({ phase: "approved" }));

@@ -46,7 +46,23 @@ export function ApproveScreen({
   const approval = useServerAction("approve", {
     title: "Approving the Plan",
     firstStep: "Reading FPL's latest prices and fixtures…",
+    // An Approval left running while the owner was away: finish it as if pressed here.
+    onFollowedEnd: (action) => {
+      if (action.status === "succeeded") void api<ApplyState>("/apply").then(onApproved).catch(() => undefined);
+      else recheck();
+    },
   });
+
+  function recheck(fallback: string[] = []) {
+    api<{ valid: boolean; reasons: string[]; replacement?: Plan }>(`/plans/${plan.id}/check`, { method: "POST" })
+      // Approval itself just found the Plan stale: keep it stale even if this check disagrees.
+      .then((latest) => setCheck(latest.valid && !fallback.length ? { state: "valid" } : {
+        state: "stale",
+        reasons: latest.reasons.length ? latest.reasons : fallback,
+        replacement: latest.replacement,
+      }))
+      .catch(() => setCheck(fallback.length ? { state: "stale", reasons: fallback } : { state: "valid" }));
+  }
 
   useEffect(() => {
     let live = true;
@@ -79,22 +95,7 @@ export function ApproveScreen({
       );
       onApproved(r);
     } catch (e) {
-      if (isStale(e)) {
-        const reasons = (e.detail as { reasons?: string[] }).reasons ?? [];
-        try {
-          const latest = await api<{ valid: boolean; reasons: string[]; replacement?: Plan }>(
-            `/plans/${plan.id}/check`,
-            { method: "POST" },
-          );
-          setCheck({
-            state: "stale",
-            reasons: latest.reasons.length ? latest.reasons : reasons,
-            replacement: latest.replacement,
-          });
-        } catch {
-          setCheck({ state: "stale", reasons });
-        }
-      }
+      if (isStale(e)) recheck((e.detail as { reasons?: string[] }).reasons ?? []);
     }
   }
 

@@ -111,18 +111,18 @@ class ApplyService:
             "approve", title="Approving the Plan", total=4, message=action_message
         ) as progress:
             with self._lock:
-                started = self._current()
-                if (
-                    started is not None
-                    and started["plan_id"] == plan_id
-                    and started["phase"] in ("incomplete", "verified")
-                ):
+                started = self._apply_begun(plan_id)
+                if started is not None:
                     # Apply of this revision has begun: keep its read-back and differences.
                     return self._view(started)
             self._review.check_chip(plan_id, play_chip)
             current = self._review.read_current(plan_id, include_team=True, step=progress.step)
             progress.step(CHECKING_FIT)
             with self._lock:
+                # FPL was read without the lock: an Apply may have begun meanwhile.
+                started = self._apply_begun(plan_id)
+                if started is not None:
+                    return self._view(started)
 
                 def gate(gameweek: int) -> None:
                     run = self._run()
@@ -318,6 +318,17 @@ class ApplyService:
             return None
         checkpoint = self._checkpoints.get_apply_checkpoint(run.run_id)
         return checkpoint if checkpoint is not None and "approval" in checkpoint else None
+
+    def _apply_begun(self, plan_id: str) -> ApplyCheckpoint | None:
+        """This revision's checkpoint once Apply has read FPL back, which Approval keeps."""
+        started = self._current()
+        if (
+            started is not None
+            and started["plan_id"] == plan_id
+            and started["phase"] in ("incomplete", "verified")
+        ):
+            return started
+        return None
 
     def _approved(self, plan_id: str) -> ApplyCheckpoint:
         checkpoint = self._current()

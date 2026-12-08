@@ -52,7 +52,7 @@ test("Confirm approval shows its steps, survives navigating away and ends with w
   await expect(page.getByRole("button", { name: "Approving…" })).toBeDisabled();
   const card = page.getByRole("region", { name: "Approving the Plan" });
   await expect(card.getByText("Checking your team against FPL…")).toBeVisible();
-  await expect(card.getByRole("progressbar", { name: "Approving the Plan progress" })).toHaveAttribute("aria-valuenow", "25");
+  await expect(card.getByRole("progressbar", { name: "Approving the Plan progress" })).not.toHaveAttribute("aria-valuenow");
   await everyLayout(page, "approval-working", scans);
 
   // Away to Data and back: the same progress is shown, and the button stays busy.

@@ -12,6 +12,8 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from fpl_agent.llm.backends import ProviderStatus
+from fpl_agent.llm.status import subscription_status
 from fpl_agent.workflow.service import DEFAULT_LLM_CONFIG
 
 settings_router = APIRouter()
@@ -125,6 +127,11 @@ def _settings(request: Request) -> Settings:
 @settings_router.get("/settings")
 def get_settings(request: Request) -> dict[str, Any]:
     return _settings(request).model_dump()
+
+
+@settings_router.post("/settings/llm-status")
+def check_llm_status() -> dict[str, ProviderStatus]:
+    return subscription_status()
 
 
 @settings_router.put("/settings")

@@ -132,3 +132,23 @@ test("projection inputs have independent persisted switches and a configurable b
   fireEvent.click(minutesSwitch);
   await waitFor(() => expect(settings.projection_minutes_from_starts).toBe(false));
 });
+
+test("checks subscriptions on demand and shows how to renew an expired sign-in", async () => {
+  const fetch = vi.mocked(globalThis.fetch);
+  const baseFetch = fetch.getMockImplementation()!;
+  const check = vi.fn(() => Response.json({ claude: "token_expired", codex: "available" }));
+  fetch.mockImplementation(async (input, init) => {
+    const url = String(input);
+    if (url.endsWith("/api/settings/llm-status") && init?.method === "POST") return check();
+    if (url.endsWith("/api/settings")) return Response.json({ backend_order: ["claude", "codex"] });
+    return baseFetch(input, init);
+  });
+
+  renderSettings("/settings/ai");
+  const button = await screen.findByRole("button", { name: "Check subscriptions" });
+  expect(check).not.toHaveBeenCalled();
+  fireEvent.click(button);
+  expect(await screen.findByText("Claude Code · Sign-in expired")).toBeTruthy();
+  expect(screen.getByText("Codex · Available")).toBeTruthy();
+  expect(screen.getByText("make llm-login")).toBeTruthy();
+});

@@ -134,9 +134,10 @@ def workflow_notifications(request: Request, response: Response) -> list[Workflo
     progress = _progress(request, run)
     if run and progress and (pause := progress["pause"]):
         # Derived like the progress card, so it goes away once the Run moves on.
+        key = pause.get("notification_key", pause["action"]["stage"])
         notifications.append(
             {
-                "id": f"run_paused:{run.run_id}:{pause['action']['stage']}",
+                "id": f"run_paused:{run.run_id}:{key}",
                 "kind": "run_paused",
                 "gameweek": progress["gameweek"],
                 "run_id": run.run_id,

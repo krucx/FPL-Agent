@@ -18,7 +18,7 @@ from typing import Any
 import jsonschema
 from opentelemetry.trace import Tracer
 
-from fpl_agent.llm.backends import Backend, BackendError, UsageLimitError, redact
+from fpl_agent.llm.backends import Backend, BackendError, ProviderStatus, UsageLimitError, redact
 from fpl_agent.telemetry import llm_cost, record_llm_metrics
 
 MAX_GROUNDING_ATTEMPTS = 2
@@ -37,6 +37,10 @@ class RetryCapReached(LlmUnavailable):
 
 
 class AllProvidersFailed(LlmUnavailable):
+    pass
+
+
+class SubscriptionSetupRequired(AllProvidersFailed):
     pass
 
 
@@ -155,8 +159,10 @@ class Router:
         system: str | None,
         schema: dict[str, Any] | None,
     ) -> tuple[CallRecord, RouterResult | None]:
+        failures: set[ProviderStatus] = set()
         for choice in chain:
             if choice.provider in self._exhausted:
+                failures.add(ProviderStatus.USAGE_LIMIT)
                 continue
             if self._calls >= self.config.call_cap:
                 raise CallCapReached("LLM call cap reached; continue with no narrative")
@@ -177,8 +183,10 @@ class Router:
                     outcome = "ok"
                 except UsageLimitError:
                     outcome = "usage_limit"
+                    failures.add(ProviderStatus.USAGE_LIMIT)
                     self._exhausted.add(choice.provider)
-                except BackendError:
+                except BackendError as e:
+                    failures.add(e.status)
                     outcome = "error"
                 except ValueError:
                     outcome = "invalid_output"
@@ -209,6 +217,12 @@ class Router:
                     return rec, RouterResult(text, data, choice.provider, choice.model)
                 if outcome == "invalid_output":
                     return rec, None
+        if failures and failures <= {
+            ProviderStatus.CLI_MISSING,
+            ProviderStatus.NOT_LOGGED_IN,
+            ProviderStatus.TOKEN_EXPIRED,
+        }:
+            raise SubscriptionSetupRequired("LLM not set up or sign-in expired")
         raise AllProvidersFailed("no provider could answer; continue with no narrative")
 
     def _amend(self, rec: CallRecord, outcome: str) -> None:

@@ -1,15 +1,13 @@
 """Why the current Run is paused and what the owner does about it.
 
-The progress card and the in-app notification both show these words. A Run pauses only for an
-owner wait (FPL sign-in, a prior Retrospective, Strategy, Swipes) or an Apply with no FPL
-read-back yet.
+The progress card and the in-app notification both show these words.
 Commands are written in backticks.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any, TypedDict
+from typing import Any, NotRequired, TypedDict
 
 from fpl_agent.applier import LOGIN_HINT
 
@@ -23,6 +21,7 @@ class Pause(TypedDict):
     reason: str
     steps: list[str]
     action: PauseAction
+    notification_key: NotRequired[str]
 
 
 def _pause(reason: str, steps: list[str], label: str, stage: str) -> Pause:
@@ -30,6 +29,16 @@ def _pause(reason: str, steps: list[str], label: str, stage: str) -> Pause:
 
 
 LOGIN_STEP = "Run `make fpl-login` in your FPL-Agent folder."
+LLM_SETUP = _pause(
+    "LLM not set up or sign-in expired.",
+    [
+        "Run `make llm-login` in your FPL-Agent folder.",
+        "Then press Continue with this Strategy.",
+    ],
+    "Go to Strategy",
+    "strategy",
+)
+LLM_SETUP["notification_key"] = "llm_setup"
 OWNER_WAITS: dict[str, Pause] = {
     "data": _pause(
         "FPL sign-in needed.",

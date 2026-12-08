@@ -8,23 +8,50 @@ key or token reaches a log or trace.
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
+from enum import StrEnum
 from pathlib import Path
 from typing import Any, Protocol
 
 import httpx
 
 
+class ProviderStatus(StrEnum):
+    AVAILABLE = "available"
+    CLI_MISSING = "cli_missing"
+    NOT_LOGGED_IN = "not_logged_in"
+    TOKEN_EXPIRED = "token_expired"
+    USAGE_LIMIT = "usage_limit"
+    UNAVAILABLE = "unavailable"
+
+
 class BackendError(Exception):
     """A backend failed; the router tries the next provider."""
+
+    status = ProviderStatus.UNAVAILABLE
+
+
+class CliMissingError(BackendError):
+    status = ProviderStatus.CLI_MISSING
+
+
+class NotLoggedInError(BackendError):
+    status = ProviderStatus.NOT_LOGGED_IN
+
+
+class TokenExpiredError(BackendError):
+    status = ProviderStatus.TOKEN_EXPIRED
 
 
 class UsageLimitError(BackendError):
     """The subscription or free tier is out of quota."""
+
+    status = ProviderStatus.USAGE_LIMIT
 
 
 @dataclass(frozen=True)
@@ -56,7 +83,19 @@ class ProcResult:
 
 Runner = Callable[[list[str], str, float], ProcResult]
 
-_LIMIT = re.compile(r"usage limit|rate.?limit|limit reached|quota|too many requests", re.I)
+_LIMIT = re.compile(
+    r"usage limit|rate.?limit|limit reached|hit your limit|quota|too many requests", re.I
+)
+_EXPIRED = re.compile(
+    r"(?:token|session) (?:has )?expired|expired (?:oauth |access |refresh )?(?:token|session)|"
+    r"refresh_token_(?:reused|invalidated)|token (?:has been )?revoked",
+    re.I,
+)
+_LOGIN = re.compile(
+    r"not logged in|not signed in|run .{0,12}login|authentication required|"
+    r"unauthorized|invalid (?:bearer|oauth|access|api) (?:token|key)|\b401\b",
+    re.I,
+)
 _SECRET = re.compile(
     r"(sk-[\w-]{8,}|Bearer\s+[\w.~+/=-]+|(?:api[_-]?key|token)[\"'=:\s]+[\w.-]{8,})", re.I
 )
@@ -66,24 +105,53 @@ def redact(text: str, limit: int = 300) -> str:
     return _SECRET.sub("[redacted]", text)[:limit]
 
 
-def run_subprocess(argv: list[str], stdin: str, timeout: float) -> ProcResult:
+def run_subprocess(
+    argv: list[str], stdin: str, timeout: float, *, env: dict[str, str] | None = None
+) -> ProcResult:
     try:
-        p = subprocess.run(argv, input=stdin, capture_output=True, text=True, timeout=timeout)
+        p = subprocess.run(
+            argv, input=stdin, capture_output=True, text=True, timeout=timeout, env=env
+        )
+    except FileNotFoundError:
+        raise CliMissingError(f"{argv[0]} CLI is missing") from None
     except (OSError, subprocess.TimeoutExpired) as e:
-        raise BackendError(f"{argv[0]} could not run: {type(e).__name__}") from e
+        raise BackendError(f"{argv[0]} could not run: {type(e).__name__}") from None
     return ProcResult(p.returncode, p.stdout, p.stderr)
 
 
+def run_claude(argv: list[str], stdin: str, timeout: float) -> ProcResult:
+    path = os.environ.get("FPL_CLAUDE_OAUTH_TOKEN_FILE")
+    if path is None:
+        return run_subprocess(argv, stdin, timeout)
+    try:
+        token = Path(path).read_text().strip()
+    except FileNotFoundError:
+        token = ""
+    except (OSError, UnicodeError):
+        raise BackendError("Claude Code could not read the subscription token file") from None
+    if not token:
+        raise NotLoggedInError("Claude Code subscription token is missing")
+    return run_subprocess(
+        argv, stdin, timeout, env={**os.environ, "CLAUDE_CODE_OAUTH_TOKEN": token}
+    )
+
+
 def _fail(what: str, detail: str) -> BackendError:
-    cls = UsageLimitError if _LIMIT.search(detail) else BackendError
-    return cls(f"{what}: {redact(detail)}")
+    for pattern, error in (
+        (_LIMIT, UsageLimitError),
+        (_EXPIRED, TokenExpiredError),
+        (_LOGIN, NotLoggedInError),
+    ):
+        if pattern.search(detail):
+            return error(f"{what}: {error.status}")
+    return BackendError(what)
 
 
 class ClaudeCodeBackend:
     name = "claude"
 
     def __init__(
-        self, *, runner: Runner = run_subprocess, binary: str = "claude", timeout: float = 180
+        self, *, runner: Runner = run_claude, binary: str = "claude", timeout: float = 180
     ) -> None:
         self._run, self._bin, self._timeout = runner, binary, timeout
 
@@ -108,8 +176,10 @@ class ClaudeCodeBackend:
             body = json.loads(proc.stdout)
         except json.JSONDecodeError:
             raise _fail(f"claude exited {proc.returncode}", proc.stderr or proc.stdout) from None
+        if not isinstance(body, dict):
+            raise _fail("claude returned an unexpected response", proc.stderr or proc.stdout)
         if proc.returncode != 0 or body.get("is_error"):
-            raise _fail("claude failed", str(body.get("result") or proc.stderr))
+            raise _fail("claude failed", f"{body.get('result', '')}\n{proc.stderr}")
         structured = body.get("structured_output")
         text = json.dumps(structured) if structured is not None else str(body.get("result", ""))
         usage = body.get("usage") or {}
@@ -132,9 +202,29 @@ class CodexBackend:
         schema: dict[str, Any] | None,
         model: str | None,
     ) -> BackendResult:
+        subscription_only = os.environ.get("FPL_CODEX_SUBSCRIPTION_ONLY") == "1"
+        codex_home = os.environ.get("CODEX_HOME")
+        if subscription_only and (not codex_home or not (Path(codex_home) / "auth.json").is_file()):
+            raise NotLoggedInError("Codex ChatGPT sign-in file is missing")
         with tempfile.TemporaryDirectory(prefix="fpl-codex-") as d:
             out = Path(d) / "last.txt"
             argv = [self._bin, "exec", "--skip-git-repo-check", "--ephemeral", "-s", "read-only"]
+            if subscription_only:
+                argv += [
+                    "--ignore-user-config",
+                    "-c",
+                    'cli_auth_credentials_store="file"',
+                    "-c",
+                    'forced_login_method="chatgpt"',
+                    "-c",
+                    'web_search="disabled"',
+                    "--disable",
+                    "shell_tool",
+                    "--disable",
+                    "unified_exec",
+                    "--disable",
+                    "apps",
+                ]
             if model:
                 argv += ["-m", model]
             if schema:

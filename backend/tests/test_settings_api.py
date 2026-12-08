@@ -1,10 +1,67 @@
 """Settings API safety, persistence, and current-run configuration."""
 
 import json
+import shlex
 
+import pytest
 from fastapi.testclient import TestClient
 
 from fpl_agent.api import create_app
+
+
+@pytest.mark.parametrize(
+    ("diagnostic", "status"),
+    [
+        (None, "cli_missing"),
+        ("Not logged in. Please run /login", "not_logged_in"),
+        ("Refresh token expired [private test value]", "token_expired"),
+        ("You've hit your limit · resets at noon", "usage_limit"),
+        ("", "available"),
+    ],
+)
+def test_subscription_check_reports_only_safe_statuses(tmp_path, monkeypatch, diagnostic, status):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    monkeypatch.setenv("PATH", str(bin_dir))
+    monkeypatch.delenv("FPL_CLAUDE_OAUTH_TOKEN_FILE", raising=False)
+    if diagnostic is not None:
+        claude = bin_dir / "claude"
+        body = shlex.quote(json.dumps({"is_error": bool(diagnostic), "result": diagnostic or "OK"}))
+        claude.write_text(f"#!/bin/sh\nprintf '%s\\n' {body}\nexit {int(bool(diagnostic))}\n")
+        claude.chmod(0o700)
+        codex = bin_dir / "codex"
+        command = (
+            "#!/bin/sh\n"
+            'while [ "$#" -gt 1 ] && [ "$1" != \'-o\' ]; do shift; done\n'
+            'printf OK > "$2"\n'
+        )
+        if diagnostic:
+            command = f"#!/bin/sh\nprintf '%s\\n' {shlex.quote(diagnostic)} >&2\nexit 1\n"
+        codex.write_text(command)
+        codex.chmod(0o700)
+
+    client = TestClient(create_app(tmp_path), base_url="http://localhost")
+    response = client.post("/api/settings/llm-status")
+    assert response.status_code == 200
+    assert response.json() == {"claude": status, "codex": status}
+
+
+def test_claude_reads_the_private_token_file_again_after_setup(tmp_path, monkeypatch):
+    claude = tmp_path / "claude"
+    claude.write_text(
+        "#!/bin/sh\n"
+        '[ "$CLAUDE_CODE_OAUTH_TOKEN" = "fake-subscription-token" ] || exit 1\n'
+        """printf '%s\\n' '{"result":"OK"}'\n"""
+    )
+    claude.chmod(0o700)
+    token = tmp_path / "claude-oauth-token"
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setenv("FPL_CLAUDE_OAUTH_TOKEN_FILE", str(token))
+    client = TestClient(create_app(tmp_path), base_url="http://localhost")
+
+    assert client.post("/api/settings/llm-status").json()["claude"] == "not_logged_in"
+    token.write_text("fake-subscription-token\n")
+    assert client.post("/api/settings/llm-status").json()["claude"] == "available"
 
 
 def test_settings_are_readable_and_persisted_to_existing_stores(tmp_path):

@@ -138,6 +138,7 @@ class State(TypedDict, total=False):
     reactions: list[dict[str, Any]]
     waiting_for_swipes: bool
     waiting_for_strategy: bool
+    waiting_for_llm_setup: bool
     # Data could not sign in to FPL; only the owner's Continue tries again.
     waiting_for_sign_in: bool
     prior_retrospective_review: Review
@@ -394,6 +395,11 @@ class RecommendationWorkflow:
                     if known is not None:
                         known.status = "running"
                         cfg["configurable"]["update_run"] = known.to_dict()
+                    review_node = None
+                    if leaving_prior_review:
+                        review_node = "prior_retrospective"
+                    elif values.get("waiting_for_strategy"):
+                        review_node = "strategy_review"
                     self.graph.update_state(
                         cfg,
                         {
@@ -409,7 +415,7 @@ class RecommendationWorkflow:
                                 else {}
                             ),
                         },
-                        as_node="prior_retrospective" if leaving_prior_review else None,
+                        as_node=review_node,
                     )
                 run = self._drive(run_id)
             context = span.get_span_context()
@@ -478,6 +484,7 @@ class RecommendationWorkflow:
             "shortlist": [],
             "waiting_for_swipes": False,
             "waiting_for_strategy": False,
+            "waiting_for_llm_setup": False,
             # A Strategy override is for one Gameweek; the new Gameweek starts from the default.
             "strategy_override": None,
             "stale": [],
@@ -510,7 +517,15 @@ class RecommendationWorkflow:
         run.status = "running"
         cfg["configurable"]["update_run"] = run.to_dict()
         if values.get("waiting_for_strategy"):
-            self.graph.update_state(cfg, {"strategy_override": override, "strategy_review": review})
+            self.graph.update_state(
+                cfg,
+                {
+                    "strategy_override": override,
+                    "strategy_review": review,
+                    "waiting_for_llm_setup": False,
+                },
+                as_node="strategy_review",
+            )
             return True
         if stage_view(values, finished=False)[1]["strategy"] not in PASSED or not (
             values.get("waiting_for_swipes") or values.get("plan")
@@ -992,6 +1007,7 @@ class RecommendationWorkflow:
             "prior_retrospective_review": "",
             "strategy_review": "",
             "waiting_for_strategy": False,
+            "waiting_for_llm_setup": False,
             "swipes_review": "",
             "waiting_for_swipes": False,
             "stale": [],
@@ -1185,6 +1201,20 @@ class RecommendationWorkflow:
             self.store.save_last_good(last)
         calls = _calls(router) - before
         latency, rejections = _router_metrics(router, record_before)
+        if (
+            result.setup_required
+            and self._review_strategy
+            and s.get("strategy_review") != "bypassed"
+        ):
+            return {
+                "waiting_for_strategy": True,
+                "waiting_for_llm_setup": True,
+                "strategy_review": "waiting",
+                "paused_at": self._iso(),
+                "llm_calls": calls,
+                "llm_latency_s": latency,
+                "grounding_rejections": rejections,
+            }
         evidence_on = self.store.get_setting(HIT_EVIDENCE_SETTING, HIT_EVIDENCE_DEFAULT_ON)
         return {
             "rules": with_hit_evidence(result.rules, bool(evidence_on)),
@@ -1538,8 +1568,12 @@ def _guarded(
 
 def _next_unless_stopped(nxt: str) -> Callable[[State], str]:
     def route(s: State) -> str:
-        # A sign-in wait ends the graph here; Continue starts it again from Data.
-        return END if s.get("failure") or s.get("waiting_for_sign_in") else nxt
+        # Continue starts the paused sign-in step again.
+        return (
+            END
+            if s.get("failure") or s.get("waiting_for_sign_in") or s.get("waiting_for_llm_setup")
+            else nxt
+        )
 
     return route
 

@@ -43,6 +43,35 @@ the refresh token and stores only the rotated token in the private credential fi
 directory and a 0600 file. It also deletes the retired Keychain item once. The login command and Compose backend share that one file and its lock file (ADR 0007). The signed-in account supplies the team id
 from `/api/me/`; `FPL_TEAM_ID` is only an optional override.
 
+## Claude Code and Codex subscriptions
+
+The backend image includes both CLIs. On the host, install Claude Code and Codex, then sign in
+to Codex with ChatGPT and file-based credential storage:
+
+```sh
+codex -c 'cli_auth_credentials_store="file"' login
+make llm-login
+```
+
+Run `make llm-login` in a private terminal. It starts `claude setup-token` and asks you to
+authorize it in your browser, then paste the resulting token at a hidden prompt. It saves the
+Claude token and seeds a separate Codex home from `~/.codex/auth.json`. The files live under
+the external `FPL_CREDENTIAL_DIR` from your Compose configuration (usually
+`~/.config/fpl-agent`), with mode 0600. Codex refreshes its app copy in place. If a copied Codex
+session fails to refresh because its token was already rotated, sign in directly to the app
+home on the host using your actual credential directory:
+
+```sh
+CODEX_HOME="/absolute/path/to/credential-dir/codex" codex -c 'cli_auth_credentials_store="file"' login
+```
+
+The setup command verifies both subscriptions with a short prompt from inside Compose. To repeat
+that live check, run `make llm-smoke` or use **Settings → AI and Lessons → Check subscriptions**.
+Each check spends a small amount of subscription usage. CI uses fake CLIs. See
+[ADR 0002](docs/adr/0002-llm-access-through-provider-neutral-router.md).
+
+## Optional odds signal
+
 The optional post-Gameweek odds shadow signal uses [The Odds API](https://the-odds-api.com/).
 Create a free account and API key, then run `make odds-key` to save it securely at
 `~/.config/fpl-agent/odds-api-key` (0600). The key is never stored in this repository or `.env`.
@@ -50,6 +79,8 @@ Docker reads that file from the shared `FPL_CREDENTIAL_DIR`; restart the app aft
 Without the file, Runs continue normally and log that odds are disabled. The shadow report
 compares implied clean-sheet probability with finished fixture results and the projection's
 clean-sheet points term.
+
+## Apply and end-to-end checks
 
 Apply is dry-run by default. To enable an approved apply locally, create the ignored
 `data/apply-settings.json` with `{"dry_run": false}`. Transfers remain on the manual checklist
@@ -72,8 +103,8 @@ bets (Lock or Ban, optionally until a Gameweek), formation limits, Hit policy an
 in `data/agent.db`. **Start now** in Data fetches the Snapshot and your squad. After Strategy and
 Swipes, the Run turns the strategy text into validated solver rules, applies Lessons, optimises
 the Plan and checks the explanation against the Snapshot.
-If the LLM fails, the run still finishes: the last good rules plus presets, or a plain summary,
-with a notice. Any other failure shows the step and the manual fallback. LLM calls go to Claude
-Code, then Codex; put a router config in `data/llm.json` to change that. Runs are checkpointed in
-SQLite, so one cut off by a restart carries on when the app starts. The review page uses the
-latest Run's rules.
+When every configured provider needs setup or renewed sign-in to interpret Strategy, the Run
+pauses there. Run `make llm-login` in the project folder, then select **Continue with this
+Strategy**. If the LLM is unavailable for the Plan explanation, the Plan uses a plain summary.
+LLM calls go to Claude Code, then Codex. Change the order in **Settings → AI and Lessons**.
+Runs interrupted by a restart resume from their saved checkpoint.

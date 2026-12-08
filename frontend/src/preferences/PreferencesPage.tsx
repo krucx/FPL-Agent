@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
 import * as Dialog from "@radix-ui/react-dialog";
 import { api } from "../api";
+import { usePageTiming } from "../pageTiming";
 import { LoadError } from "../ui/LoadError";
 import { useThemeSetting, type Theme } from "../theme";
 import { Avatar, PlayerSearch } from "../players/PlayerSearch";
@@ -87,6 +88,7 @@ export function PreferencesPage() {
     persist(previous, current); setUndoValue(null);
   };
   const playerById = useMemo(() => new Map(players.map((player) => [player.id, player])), [players]);
+  usePageTiming(items.some((item) => item.id === active) ? `settings.${active}` : null, prefs !== null);
 
   if (error.startsWith("Could not load") && !prefs) return <LoadError label="Settings could not be loaded" message={error} onRetry={loadPreferences} />;
   if (!prefs) return <p>Loading preferences…</p>;

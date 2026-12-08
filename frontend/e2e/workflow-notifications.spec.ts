@@ -34,7 +34,10 @@ test("new notifications arrive while the app is open and following them keeps Ru
   }] }));
   const writes: string[] = [];
   page.on("request", (request) => {
-    if (request.method() !== "GET" && new URL(request.url()).pathname.startsWith("/api/")) writes.push(request.url());
+    const { pathname } = new URL(request.url());
+    if (request.method() !== "GET" && pathname.startsWith("/api/") && !pathname.startsWith("/api/telemetry/")) {
+      writes.push(request.url());
+    }
   });
 
   await page.goto("/?stage=data");

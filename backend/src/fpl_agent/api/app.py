@@ -20,6 +20,7 @@ from starlette.exceptions import HTTPException
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.responses import Response
 
+from fpl_agent.api.performance import performance_router
 from fpl_agent.api.retro import retro_router
 from fpl_agent.api.review import review_router
 from fpl_agent.api.settings import settings_router
@@ -349,6 +350,7 @@ def create_app(
         }
 
     app.include_router(retro_router, prefix="/api")
+    app.include_router(performance_router, prefix="/api")
     if os.getenv("FPL_METRICS_ENABLED") == "1":
 
         @app.get("/metrics", include_in_schema=False)

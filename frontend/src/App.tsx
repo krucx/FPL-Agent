@@ -1,10 +1,11 @@
-import { useRef } from "react";
+import { useRef, type ReactNode } from "react";
 import { NavLink, Navigate, Route, Routes } from "react-router-dom";
 import { PreferencesPage } from "./preferences/PreferencesPage";
 import { WorkflowPage } from "./workflow/WorkflowPage";
 import { WorkflowNotifications } from "./workflow/WorkflowNotifications";
 import { ComponentGallery } from "./ui/ComponentGallery";
 import { ThemeProvider, useThemeSetting, type Theme } from "./theme";
+import { usePageTiming } from "./pageTiming";
 
 export function App() {
   return <ThemeProvider><AppShell /></ThemeProvider>;
@@ -27,7 +28,13 @@ function AppShell() {
       <Route path="/swipe" element={<Navigate to="/?stage=swipes" replace />} /><Route path="/run" element={<Navigate to="/?stage=data" replace />} />
       <Route path="/history" element={<Navigate to="/?stage=data" replace />} /><Route path="/retrospective" element={<Navigate to="/?stage=retrospective" replace />} />
       <Route path="/settings/*" element={<PreferencesPage />} /><Route path="/preferences" element={<Navigate to="/settings/strategy" replace />} />
-      <Route path="/components" element={<ComponentGallery />} /><Route path="*" element={<p>Page not found.</p>} />
+      <Route path="/components" element={<StaticPage page="components"><ComponentGallery /></StaticPage>} />
+      <Route path="*" element={<StaticPage page="not-found"><p>Page not found.</p></StaticPage>} />
     </Routes></main>
   </div>;
+}
+
+function StaticPage({ page, children }: { page: "components" | "not-found"; children: ReactNode }) {
+  usePageTiming(page, true);
+  return children;
 }

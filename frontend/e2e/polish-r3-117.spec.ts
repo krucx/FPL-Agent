@@ -15,6 +15,7 @@ test("choose a chip, make an edit, return to the Plan and approve with separate 
   let plan: PlanShape | undefined;
   let approveBody: unknown;
   let manualEdit: unknown;
+  let approved = false;
 
   await page.route("**/api/review", async (route) => {
     const response = await route.fetch();
@@ -33,7 +34,8 @@ test("choose a chip, make an edit, return to the Plan and approve with separate 
   await page.route("**/api/runs/latest", (route) => route.fulfill({ json: {
     run_id: "chip-choice-run", status: "done", started_at: "2026-12-04T12:00:00Z", gameweek: 14,
     plan: { transfers: [] }, rules: null, explanation: null, notices: [], lessons_applied: [],
-    failure: null, llm_calls: 0, finished_at: "2026-12-04T12:01:00Z", elapsed_s: 60, approved: false,
+    failure: null, llm_calls: 0, finished_at: "2026-12-04T12:01:00Z", elapsed_s: 60, approved,
+    apply_outcome: approved ? { plan_id: "plan", phase: "approved" } : null,
   } }));
   await page.route("**/api/runs", (route) => route.fulfill({ json: [] }));
   await page.route("**/api/plans/*/edit", async (route) => {
@@ -52,6 +54,7 @@ test("choose a chip, make an edit, return to the Plan and approve with separate 
   await page.route("**/api/plans/*/check", (route) => route.fulfill({ json: { valid: true, reasons: [] } }));
   await page.route("**/api/plans/*/approve", async (route) => {
     approveBody = route.request().postDataJSON();
+    approved = true;
     await route.fulfill({ json: { plan_id: "plan", phase: "approved" } });
   });
 

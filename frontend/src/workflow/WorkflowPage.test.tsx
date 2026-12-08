@@ -50,7 +50,6 @@ beforeEach(() => {
     "GET /api/runs?limit=500": () => ({ json: [run(), pastRun] }),
     "GET /api/review": () => ({ json: review }),
     "POST /api/review/revalidate": () => ({ json: { stale: false, reasons: [] } }),
-    "POST /api/plans/plan1/check": () => ({ json: { valid: true, reasons: [] } }),
     "POST /api/plans/plan1/approve": () => {
       routes["GET /api/runs/latest"] = () => ({ json: run({ approved: true, apply_outcome: { plan_id: "plan1", phase: "approved" } }) });
       return { json: applyState() };

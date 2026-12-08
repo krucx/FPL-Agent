@@ -72,9 +72,11 @@ class Snapshot:
         return SeasonRules.from_bootstrap(self.bootstrap)
 
 
-def build_snapshot(client: FplClient, *, include_recent_minutes: bool = False) -> Snapshot:
+def build_snapshot(
+    client: FplClient, *, include_recent_minutes: bool = False, fresh: bool = False
+) -> Snapshot:
     """Fetch the responses; raises StaleSnapshotError if they are malformed or have no next GW."""
-    responses = {p: client.get(p) for p in PATHS}
+    responses = {p: client.get(p, fresh=fresh) for p in PATHS}
     try:
         rules = SeasonRules.from_bootstrap(responses["/bootstrap-static/"].body)
     except (KeyError, TypeError) as e:
@@ -91,7 +93,7 @@ def build_snapshot(client: FplClient, *, include_recent_minutes: bool = False) -
         )[-5:]
         for gameweek in prior_gameweeks:
             path = f"/event/{gameweek}/live/"
-            responses[path] = client.get(path)
+            responses[path] = client.get(path, fresh=fresh)
     taken = max(r.fetched_at for r in responses.values())
     return Snapshot(rules.next_gameweek, taken, responses)
 

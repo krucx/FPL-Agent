@@ -3,6 +3,7 @@ import { ApiError, api } from "../api";
 import { money } from "../review/format";
 import type { ApplyState } from "../review/types";
 import { LoadError } from "../ui/LoadError";
+import { clearReviewMemoryCache } from "../review/ReviewPage";
 import { ActionProgress, BusyButton } from "../ui/ActionProgress";
 import { useServerAction } from "../ui/useServerAction";
 
@@ -70,8 +71,15 @@ export function ApplyStage({ onChanged, onApprove }: { onChanged: () => void; on
         failure,
       }));
       setConfirmed(false);
-    } catch {
-      load();
+    } catch (e) {
+      const reasons = e instanceof ApiError && e.status === 409 ? (e.detail as { reasons?: string[] } | null)?.reasons : undefined;
+      if (reasons) {
+        // FPL changed: nothing was written and the Approval is withdrawn. Keep the differences
+        // on screen, and let Approval open on the data just read.
+        clearReviewMemoryCache();
+        setConfirmed(false);
+        setState((shown) => shown && { ...shown, valid: false, reasons });
+      } else load();
     } finally { onChanged(); }
   }
 
@@ -133,7 +141,7 @@ export function ApplyStage({ onChanged, onApprove }: { onChanged: () => void; on
     </section>
 
     {writing.view && <ActionProgress {...writing.view} headingLevel={3} completedNoun="step">
-      {writing.view.status === "failed" && <p>Nothing more is sent to FPL. Check the Apply status above, then try again or use the checklist below.</p>}
+      {writing.view.status === "failed" && <p>{state.valid ? "Nothing more is sent to FPL. Check the Apply status above, then try again or use the checklist below." : "Nothing was sent to FPL. Approve the Plan again before Apply."}</p>}
     </ActionProgress>}
 
     {phase !== "verified" && <fieldset className="grid gap-2 rounded-lg border border-border p-3" disabled={busy || writing.busy}>

@@ -6,11 +6,13 @@ each step through /api/actions/approve so the page can show it, also after navig
 
 from __future__ import annotations
 
+import copy
 import threading
 import time
 from pathlib import Path
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 from test_approval_apply import TEST_NOW, FakeAccount, players, write_data
 
@@ -19,6 +21,7 @@ from fpl_agent.applier import PlanApplier
 from fpl_agent.fpl_client import FplClient
 from fpl_agent.snapshot import SnapshotStore
 from fpl_agent.workflow.graph import live_snapshot
+from plan_helpers import OWNED_IDS
 from run_support import finish_run
 
 
@@ -51,45 +54,64 @@ def make_client(tmp_path: Path) -> tuple[TestClient, GatedSnapshots]:
     return TestClient(app, base_url="http://localhost"), snapshots
 
 
-def test_confirm_approval_reads_fpl_at_most_once(tmp_path):
-    """It used to download FPL's data three times, each with a fresh uncached client."""
+@pytest.mark.parametrize("changed", [False, True])
+def test_each_action_makes_exactly_one_live_fpl_read(tmp_path, changed):
+    """Confirm Approval and Apply each read FPL once, never from the client's cache (#178),
+    whether or not anything changed. Opening either stage reads nothing."""
     write_data(tmp_path, players())
     snap = SnapshotStore(tmp_path).latest()
     finish_run(tmp_path, snap, lambda: TEST_NOW)
+    bodies = {path: copy.deepcopy(response.body) for path, response in snap.responses.items()}
     seen: list[str] = []
 
     def fpl(request: httpx.Request) -> httpx.Response:
         seen.append(request.url.path)
-        return httpx.Response(200, json=snap.responses[request.url.path.removeprefix("/api")].body)
+        return httpx.Response(200, json=bodies[request.url.path.removeprefix("/api")])
 
-    clock = [0.0]
     fpl_client = FplClient(
         transport=httpx.MockTransport(fpl),
-        monotonic=lambda: clock[0],
+        monotonic=lambda: 0.0,  # no cached response ever expires
         sleep=lambda _s: None,
         wall_clock=lambda: TEST_NOW,
     )
+    snapshots = live_snapshot(fpl_client, now=lambda: TEST_NOW)
     app = create_app(
         tmp_path,
         now=lambda: TEST_NOW,
-        fetch_snapshot=live_snapshot(fpl_client, now=lambda: TEST_NOW),
-        plan_applier=PlanApplier(FakeAccount(players())),  # type: ignore[arg-type]
+        fetch_snapshot=snapshots,
+        plan_applier=PlanApplier(FakeAccount(players()), dry_run=False),  # type: ignore[arg-type]
     )
     client = TestClient(app, base_url="http://localhost")
+    snapshots()  # fill the cache, as any other read would
+    seen.clear()
     pid = client.get("/api/review").json()["plan"]["id"]
-    assert client.post(f"/api/plans/{pid}/check").json()["valid"] is True
-    seen.clear()
+    assert seen == []
+    once = ["/api/bootstrap-static/", "/api/fixtures/"]
 
-    right_after = client.post(f"/api/plans/{pid}/approve")
-    requests_right_after = list(seen)
-    clock[0] += 61  # the owner read the Approval screen for a while
-    seen.clear()
-    later = client.post(f"/api/plans/{pid}/approve")
+    def reprice() -> None:
+        elements = bodies["/bootstrap-static/"]["elements"]
+        next(p for p in elements if p["id"] == OWNED_IDS[-1])["now_cost"] += 1
 
-    assert right_after.status_code == 200 and right_after.json()["valid"] is True
-    assert requests_right_after == []  # the check a moment ago is reused
-    assert later.status_code == 200
-    assert sorted(seen) == ["/api/bootstrap-static/", "/api/fixtures/"]
+    def act(path: str, **body: object) -> int:
+        seen.clear()
+        response = client.post(path, json=body or None)
+        assert sorted(seen) == once, (path, response.text)
+        return response.status_code
+
+    if changed:
+        reprice()
+        assert act(f"/api/plans/{pid}/approve") == 409
+        pid = client.get("/api/review").json()["plan"]["id"]
+    assert act(f"/api/plans/{pid}/approve") == 200
+    seen.clear()
+    assert client.get("/api/apply").json()["valid"] is True and seen == []
+    if changed:
+        reprice()
+    assert act("/api/apply/confirm", plan_id=pid, confirm=True) == (409 if changed else 200)
+    # What an action read is kept for everyone else.
+    seen.clear()
+    snapshots()
+    assert seen == []
 
 
 def test_confirm_approval_reports_its_steps_and_blocks_nothing_else(tmp_path):

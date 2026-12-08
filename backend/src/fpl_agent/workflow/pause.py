@@ -73,6 +73,27 @@ OWNER_WAITS: dict[str, Pause] = {
 }
 
 
+def _fpl_wait(reason: str) -> Pause:
+    pause = _pause(
+        reason,
+        [
+            "Check that the FPL website is up, and wait a few minutes.",
+            "Then press Continue in Data.",
+        ],
+        "Go to Data",
+        "data",
+    )
+    pause["notification_key"] = "fpl_wait"
+    return pause
+
+
+# Keyed by the Run's `waiting_for_fpl`.
+FPL_WAITS: dict[str, Pause] = {
+    "unavailable": _fpl_wait("FPL is unavailable."),
+    "rate_limited": _fpl_wait("FPL is limiting requests."),
+}
+
+
 def apply_pause(checkpoint: Mapping[str, Any]) -> Pause:
     """A write may have reached FPL; only a read-back resolves it."""
     outcome = checkpoint.get("outcome") or {}

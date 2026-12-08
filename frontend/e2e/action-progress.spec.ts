@@ -33,7 +33,7 @@ test("Confirm approval shows its steps, survives navigating away and ends with w
   const scans: Record<string, string> = {};
   // The server seeds a finished Run; this spec never starts another one (others rely on it).
   await page.goto("/?stage=approval");
-  await expect(page.getByText("Plan is still valid.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Confirm approval" })).toBeVisible();
 
   // Hold the request where FPL is being read, as a slow FPL would; never approve for real.
   let action: object | null = null;
@@ -75,7 +75,7 @@ test("Confirm approval shows its steps, survives navigating away and ends with w
 
 test("Confirm approval reports an error with what to do next and can be pressed again", async ({ page }) => {
   await page.goto("/?stage=approval");
-  await expect(page.getByText("Plan is still valid.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Confirm approval" })).toBeVisible();
   await page.route("**/api/plans/*/approve", (route) => route.fulfill({ status: 503, json: { detail: "FPL API unreachable: ConnectTimeout" } }));
 
   await page.getByRole("button", { name: "Confirm approval" }).click();

@@ -41,10 +41,12 @@ from fpl_agent.progress import IMAGE_WARMUP_STAGE, progress_for
 from fpl_agent.retro import RetrospectiveService
 from fpl_agent.review.apply import ApplyService
 from fpl_agent.review.service import ReviewService, load_team
+from fpl_agent.run_data import Account, read_signed_account
 from fpl_agent.schedule import REVIEW_URL, Scheduler
+from fpl_agent.single_flight import SingleFlight
 from fpl_agent.telemetry import metrics_text, setup_tracing, shutdown_metrics
 from fpl_agent.workflow.api import workflow_router
-from fpl_agent.workflow.graph import SnapshotSource, TeamSource, live_snapshot
+from fpl_agent.workflow.graph import FplSnapshots, SnapshotSource, TeamSource, live_snapshot
 from fpl_agent.workflow.service import WorkflowService, default_router_factory
 from fpl_agent.workflow.store import AgentStore
 
@@ -225,6 +227,13 @@ def create_app(
     def image_warmup_progress() -> dict[str, Any]:
         return cast(dict[str, Any], app.state.image_warm_progress)
 
+    account_reads: SingleFlight[Account] = SingleFlight()
+
+    def read_account() -> Account:
+        return account_reads.run(
+            "my-team", lambda: read_signed_account(account_reader, _team_id_override())
+        )
+
     def fetch_used_chips() -> list[UsedChip] | None:
         try:
             signed_team = account_reader.my_team(_team_id_override())
@@ -250,7 +259,7 @@ def create_app(
         Path(data_dir),
         fetch_snapshot=snapshot_source,
         fetch_team=run_team,
-        account_reader=account_reader,
+        read_account=read_account,
         fetch_used_chips=fetch_used_chips,
         router_factory=router_factory,
         tracer=tracer,
@@ -277,21 +286,21 @@ def create_app(
 
     def fetch_account() -> tuple[Team, int | None, int | None, list[UsedChip] | None]:
         try:
-            signed_team = account_reader.my_team(_team_id_override())
-            team, captain, vice = signed_team.as_review_team()
-            try:
-                history = account_reader.manager_history_chips(signed_team.entry_id)
-            except Exception:
-                history = None
-            return team, captain, vice, cross_check_used_chips(signed_team, history)
+            account = read_account()
         except MissingCredentials:
             team, captain, vice = load_team(Path(data_dir) / "team.json")
             return team, captain, vice, load_used_chips(Path(data_dir) / "team.json")
+        return account.team, account.captain, account.vice_captain, account.used_chips
+
+    squad_reads: SingleFlight[Team] = SingleFlight()
 
     def fetch_current_team() -> Team:
         # An Approval compares the squad alone: no Chip history read is needed.
         try:
-            return account_reader.my_team(_team_id_override()).as_review_team()[0]
+            return squad_reads.run(
+                "my-team",
+                lambda: account_reader.my_team(_team_id_override()).as_review_team()[0],
+            )
         except MissingCredentials:
             return load_team(Path(data_dir) / "team.json")[0]
 
@@ -311,6 +320,10 @@ def create_app(
         transfers_write_verified=apply_settings["transfers_write_verified"],
         latest_run_id=latest_plan_key,
         fetch_team=fetch_current_team,
+        fetch_live=(
+            snapshot_source.live if isinstance(snapshot_source, FplSnapshots) else snapshot_source
+        ),
+        run_data=workflow.current_run_data,
         now=now,
     )
     app.state.apply = ApplyService(

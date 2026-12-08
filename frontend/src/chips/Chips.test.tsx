@@ -40,7 +40,6 @@ beforeEach(() => {
       failure: null, llm_calls: 1, finished_at: "2026-12-04T12:01:00Z", elapsed_s: 60,
       approved: false,
     }));
-    if (key === "POST /api/plans/plan1/check") return new Response(JSON.stringify({ valid: true, reasons: [] }));
     if (key === "POST /api/plans/plan1/approve") {
       bodies.push(init?.body ? JSON.parse(init.body as string) : undefined);
       return new Response(JSON.stringify({ plan_id: "plan1", phase: "approved" }));
@@ -125,7 +124,7 @@ test("a Plan with a Chip cannot be approved until the Chip is confirmed", async 
   const user = userEvent.setup();
   render(<ReviewPage />);
   await user.click(await screen.findByRole("button", { name: "Approve" }));
-  await screen.findByText("Plan is still valid.");
+  await screen.findByRole("button", { name: "Confirm approval" });
   expect(screen.getByText("Chip: Bench Boost", { exact: false })).toBeTruthy();
   const box = screen.getByRole("checkbox", { name: /playing Bench Boost/i }) as HTMLInputElement;
   expect(box.checked).toBe(false);
@@ -137,7 +136,7 @@ test("confirming the Chip approves the Plan with it and nothing is applied", asy
   const user = userEvent.setup();
   render(<ReviewPage />);
   await user.click(await screen.findByRole("button", { name: "Approve" }));
-  await screen.findByText("Plan is still valid.");
+  await screen.findByRole("button", { name: "Confirm approval" });
   await user.click(screen.getByRole("checkbox", { name: /playing Bench Boost/i }));
   await user.click(screen.getByRole("button", { name: "Confirm approval" }));
   expect(await screen.findByRole("link", { name: "Go to Apply" })).toBeTruthy();
@@ -148,7 +147,7 @@ test("declining the Chip returns to a recalculated no-Chip Plan before Approval"
   const user = userEvent.setup();
   render(<ReviewPage />);
   await user.click(await screen.findByRole("button", { name: "Approve" }));
-  await screen.findByText("Plan is still valid.");
+  await screen.findByRole("button", { name: "Confirm approval" });
   await user.click(screen.getByRole("button", { name: "Decline Bench Boost and recalculate" }));
   expect(await screen.findByText(/Chip declined\. The Plan was recalculated without it/)).toBeTruthy();
   expect(edits).toEqual([{ chip: null }]);

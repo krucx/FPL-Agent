@@ -20,22 +20,28 @@ const signInPause = {
   action: { label: "Go to Data", stage: "data" },
 };
 
-for (const [name, stage, shown] of [["data-sign-in", "Data", signInPause], ["swipes", "Swipes", swipesPause], ["apply-sign-in", "Apply", pause]] as const) {
-  test(`a Run paused at ${stage} says what unblocks it, in both themes and widths`, async ({ page }) => {
+const fplPause = {
+  reason: "FPL is limiting requests.",
+  steps: ["Check that the FPL website is up, and wait a few minutes.", "Then press Continue in Data."],
+  action: { label: "Go to Data", stage: "data" },
+};
+
+for (const [name, stage, shown] of [["data-sign-in", "Data", signInPause], ["data-fpl", "Data", fplPause], ["swipes", "Swipes", swipesPause], ["apply-sign-in", "Apply", pause]] as const) {
+  test(`a Run paused at ${stage} (${name}) says what unblocks it, in both themes and widths`, async ({ page }) => {
     const detail = `Nothing is running. ${shown.reason}`;
     const apply = stage === "Apply";
-    const signIn = stage === "Data";
+    const atData = stage === "Data";
     await page.route("**/api/preferences/options", (route) => route.fulfill({ json: { gameweek: 15, positions: [] } }));
     await page.route("**/api/runs/latest", (route) => route.fulfill({ json: {
-      run_id: "paused-run", gameweek: 15, status: "paused", stage: signIn ? "data" : apply ? "plan" : "swipes", approved: apply,
-      stages: signIn ? { data: "waiting", strategy: "pending", swipes: "pending", plan: "pending" }
+      run_id: "paused-run", gameweek: 15, status: "paused", stage: atData ? "data" : apply ? "plan" : "swipes", approved: apply,
+      stages: atData ? { data: "waiting", strategy: "pending", swipes: "pending", plan: "pending" }
         : { data: "done", strategy: "done", swipes: apply ? "done" : "waiting", plan: apply ? "done" : "pending" },
       started_at: "2026-12-05T09:00:00Z", plan: null, rules: null, explanation: null,
       notices: [], lessons_applied: [], failure: null, llm_calls: 1, finished_at: null, elapsed_s: null, shortlist: [], swipes: [],
     } }));
     await page.route("**/api/workflow/progress", (route) => route.fulfill({ json: [{
       run_id: "paused-run", gameweek: 15, stage, status: "waiting", detail, attempt: 1,
-      completed_tasks: signIn ? [] : ["Fetched FPL data and team", "Prepared Shortlist"], percent: null, estimate: null, pause: shown,
+      completed_tasks: atData ? [] : ["Fetched FPL data and team", "Prepared Shortlist"], percent: null, estimate: null, pause: shown,
     }] }));
     await page.route("**/api/workflow/notifications", (route) => route.fulfill({ json: [{
       id: `run_paused:paused-run:${shown.action.stage}`, kind: "run_paused", gameweek: 15, run_id: "paused-run",
@@ -50,7 +56,7 @@ for (const [name, stage, shown] of [["data-sign-in", "Data", signInPause], ["swi
     await expect(page.getByText(/Finding the best|· Running/)).toHaveCount(0);
     const data = page.getByRole("region", { name: "Data stage" });
     await expect(data).toBeVisible();
-    if (signIn) await expect(data.getByRole("button", { name: "Continue", exact: true })).toBeVisible();
+    if (atData) await expect(data.getByRole("button", { name: "Continue", exact: true })).toBeVisible();
 
     const shots = process.env.FPL_PAUSED_SCREENSHOTS;
     if (shots) mkdirSync(shots, { recursive: true });

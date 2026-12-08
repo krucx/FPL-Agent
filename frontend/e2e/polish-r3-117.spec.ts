@@ -51,7 +51,6 @@ test("choose a chip, make an edit, return to the Plan and approve with separate 
     }
     await route.fulfill({ json: plan });
   });
-  await page.route("**/api/plans/*/check", (route) => route.fulfill({ json: { valid: true, reasons: [] } }));
   await page.route("**/api/plans/*/approve", async (route) => {
     approveBody = route.request().postDataJSON();
     approved = true;

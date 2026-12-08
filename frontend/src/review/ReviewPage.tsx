@@ -102,6 +102,12 @@ export function ReviewPage({ view, onView, onApproved, onEdited }: { view?: Plan
       });
   }, []);
   useEffect(load, [load]);
+  // A check adopted newer FPL data: read the review again, keeping the screen as it is.
+  const refresh = useCallback(() => {
+    api<Review>("/review")
+      .then((r) => { cachedReview = r; setReview(r); setPlan((shown) => (shown?.id === r.plan.id ? r.plan : shown)); })
+      .catch(() => { cachedReview = null; });
+  }, []);
   useEffect(() => {
     if (waiting?.code !== "gameweek_not_open") return;
     const timer = window.setTimeout(load, PAST_DEADLINE_RETRY_MS);
@@ -197,6 +203,7 @@ export function ReviewPage({ view, onView, onApproved, onEdited }: { view?: Plan
         dryRun={review.dry_run}
         transfersWriteVerified={review.transfers_write_verified}
         onApproved={(result) => { if (onApproved) onApproved(result); else setApprovedHere(true); }}
+        onRefreshed={refresh}
         onUpdatedPlan={(updated) => {
           setPlan(updated);
           if (cachedReview) cachedReview = { ...cachedReview, plan: updated };

@@ -12,9 +12,9 @@ import httpx
 import pytest
 from wf_support import GOOD_EXPLANATION, NO_OPINION, league_snapshot, reply, router_factory
 
-from fpl_agent.fpl_client import FplApiError, FplClient
+from fpl_agent.fpl_client import FplClient
 from fpl_agent.llm.backends import BackendError
-from fpl_agent.snapshot import Snapshot, SnapshotStore, build_snapshot
+from fpl_agent.snapshot import Snapshot, SnapshotStore, StaleSnapshotError, build_snapshot
 from fpl_agent.workflow import (
     AgentStore,
     ConvictionBet,
@@ -283,11 +283,11 @@ def test_interpretation_failure_still_gives_a_plan_and_tells_the_owner(tmp_path:
     assert len(run.notices) == 1 and "could not be interpreted" in run.notices[0]
 
 
-def test_fetch_failure_retries_then_fails_with_the_manual_fallback(tmp_path: Path) -> None:
+def test_unusable_fpl_data_retries_then_fails_with_the_manual_fallback(tmp_path: Path) -> None:
     sleeps: list[float] = []
 
     def down() -> Snapshot:
-        raise FplApiError("FPL API unreachable: ConnectError")
+        raise StaleSnapshotError(["bootstrap-static is malformed"])
 
     wf = make_workflow(tmp_path, [], fetch_snapshot=down, sleep=sleeps.append, retry_delay_s=5)
 

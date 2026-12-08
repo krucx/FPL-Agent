@@ -240,10 +240,8 @@ def test_an_upstream_change_after_approval_needs_fresh_approval(client, account,
     flagged = [dict(p, status="i") if p["id"] == OWNED_IDS[0] else p for p in players()]
     SnapshotStore(tmp_path).save(snapshot(flagged))
 
-    view = client.get("/api/apply").json()
     response = client.post("/api/apply/confirm", json={"plan_id": pid, "confirm": True})
 
-    assert view["valid"] is False and view["reasons"]
     assert response.status_code == 409 and response.json()["detail"]["reasons"]
     assert account.saved == []
     assert client.get("/api/apply").status_code == 404  # the Approval was withdrawn

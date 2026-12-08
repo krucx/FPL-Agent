@@ -105,3 +105,25 @@ test("an approval that no longer stands asks for a fresh Approval and cannot wri
   expect((screen.getByRole("button", { name: "Apply to FPL" }) as HTMLButtonElement).disabled).toBe(true);
   expect(screen.getAllByRole("button", { name: "Go to Approval" }).length).toBe(1);
 });
+
+test("opening Apply reads only what is stored", async () => {
+  show();
+  await screen.findByRole("region", { name: "Changes to make on FPL" });
+  expect(calls.filter((call) => call.key.startsWith("POST"))).toEqual([]);
+});
+
+test("a difference found by Apply stays on screen, and nothing more can be written", async () => {
+  const user = userEvent.setup();
+  replies["POST /api/apply/confirm"] = () => ({ status: 409, json: { detail: { reasons: ["Saka price changed from 10.0m to 9.9m"] } } });
+  show();
+  await user.click(await screen.findByRole("checkbox", { name: "I confirm writing these changes to my FPL team" }));
+  // The Approval is withdrawn by now.
+  replies["GET /api/apply"] = () => ({ status: 404, json: {} });
+  await user.click(screen.getByRole("button", { name: "Apply to FPL" }));
+  expect(await screen.findByRole("button", { name: "Go to Approval" })).toBeTruthy();
+  const listed = screen.getAllByRole("listitem").map((item) => item.textContent);
+  expect(listed).toContain("Saka price changed from 10.0m to 9.9m");
+  const consent = screen.getByRole("checkbox", { name: "I confirm writing these changes to my FPL team" }) as HTMLInputElement;
+  expect([consent.disabled, consent.checked]).toEqual([true, false]);
+  expect(screen.getByText("Nothing was sent to FPL. Approve the Plan again before Apply.")).toBeTruthy();
+});

@@ -61,6 +61,8 @@ export interface Plan {
   warnings: string[];
   chip_comparison?: { projected_points_without_chip: number; hit_cost_without_chip: number; projected_difference: number } | null;
   edited_by_owner?: boolean;
+  // FPL differences an Approval or Apply found, until the Plan is approved.
+  changes?: string[];
   has_manual_edits?: boolean;
   explanation_scope?: "current_plan" | "describes_agent_plan";
   lineup_limits?: { size: number; positions: Record<string, { minimum: number; maximum: number }> };

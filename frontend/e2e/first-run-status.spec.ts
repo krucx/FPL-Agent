@@ -37,8 +37,9 @@ test("no Plan opens before a Run generates it, and stale Approval remains explic
 
   await page.unroute("**/api/runs/latest");
   await page.route("**/api/runs/latest", (route) => route.fulfill({ json: completedRun }));
-  await page.route("**/api/plans/*/check", (route) => route.fulfill({
-    json: { valid: false, reasons: ["P99 price changed from £6.5m to £6.6m"] },
+  await page.route("**/api/plans/*/approve", (route) => route.fulfill({
+    status: 409,
+    json: { detail: { reasons: ["P99 price changed from £6.5m to £6.6m"] } },
   }));
   await page.reload();
   await expect(page.getByText(/Plan produced by Run · Dec 4, 2026/)).toBeVisible();
@@ -56,6 +57,7 @@ test("no Plan opens before a Run generates it, and stale Approval remains explic
       await expectNoSeriousA11yIssues(page);
 
       await page.getByRole("button", { name: /^Approve$/ }).click();
+      await page.getByRole("button", { name: "Confirm approval" }).click();
       await expect(page.getByText("This Plan no longer fits FPL's latest data.")).toBeVisible();
       await expect(page.getByText("P99 price changed from £6.5m to £6.6m")).toBeVisible();
       await expectNoHorizontalOverflow(page);

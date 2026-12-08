@@ -196,7 +196,7 @@ async function profile(browser) {
   const { plan: checkedPlan } = (await request("GET", "/api/review")).json;
   planId = checkedPlan.id;
   await measure("POST", planRoute + "/check", { path: currentPlan("check") });
-  await screen(browser, "Approval", "/?stage=approval", (page) => page.getByText("Plan is still valid."));
+  await screen(browser, "Approval", "/?stage=approval", (page) => page.getByRole("button", { name: "Confirm approval" }));
   const approval = await measure("POST", planRoute + "/approve", {
     path: currentPlan("approve"), body: { play_chip: Boolean(checkedPlan.chip) },
   });

@@ -13,8 +13,14 @@ from pydantic import BaseModel, ConfigDict
 
 from fpl_agent.actions import ActionBusy
 from fpl_agent.applier import ApplyError
+from fpl_agent.fpl_client import FplApiError
 from fpl_agent.plan import LocksClashError
-from fpl_agent.review.apply import ApplyConflict, ApplyService, ApprovalInvalid
+from fpl_agent.review.apply import (
+    ApplyConflict,
+    ApplyService,
+    ApprovalInvalid,
+    fpl_unreadable_message,
+)
 from fpl_agent.review.service import (
     ChipError,
     EditError,
@@ -23,7 +29,7 @@ from fpl_agent.review.service import (
     StalePlanError,
     UnknownPlanError,
 )
-from fpl_agent.snapshot import GameweekNotOpenError, not_open_message
+from fpl_agent.snapshot import GameweekNotOpenError, StaleSnapshotError, not_open_message
 
 review_router = APIRouter()
 
@@ -81,6 +87,10 @@ def _past_deadline(e: Exception) -> HTTPException:
     )
 
 
+def _fpl_unreadable(e: Exception) -> HTTPException:
+    return HTTPException(503, fpl_unreadable_message(e))
+
+
 def _svc(request: Request) -> ReviewService:
     svc: ReviewService = request.app.state.review
     return svc
@@ -105,6 +115,8 @@ def open_review(request: Request) -> dict[str, Any]:
         raise _past_deadline(e) from e
     except NoSnapshotError as e:
         raise HTTPException(503, str(e)) from e
+    except (FplApiError, StaleSnapshotError) as e:
+        raise _fpl_unreadable(e) from e
     except ApplyError as e:
         raise HTTPException(503, str(e)) from e
     except LocksClashError as e:
@@ -119,6 +131,8 @@ def revalidate_review(request: Request) -> dict[str, Any]:
         raise _past_deadline(e) from e
     except NoSnapshotError as e:
         raise HTTPException(503, str(e)) from e
+    except (FplApiError, StaleSnapshotError) as e:
+        raise _fpl_unreadable(e) from e
     except ApplyError as e:
         raise HTTPException(503, str(e)) from e
 
@@ -126,13 +140,15 @@ def revalidate_review(request: Request) -> dict[str, Any]:
 @review_router.post("/plans/{plan_id}/check")
 def check_plan(plan_id: str, request: Request) -> dict[str, Any]:
     try:
-        return _svc(request).check_and_refresh(plan_id)
+        return _apply(request).check_plan(plan_id)
     except GameweekNotOpenError as e:
         raise _past_deadline(e) from e
     except UnknownPlanError as e:
         raise HTTPException(404, "unknown plan") from e
     except NoSnapshotError as e:
         raise HTTPException(503, str(e)) from e
+    except (FplApiError, StaleSnapshotError) as e:
+        raise _fpl_unreadable(e) from e
     except ApplyError as e:
         raise HTTPException(503, str(e)) from e
     except LocksClashError as e:
@@ -191,11 +207,13 @@ def approve_plan(
     except ChipError as e:
         raise HTTPException(422, str(e)) from e
     except StalePlanError as e:
-        raise HTTPException(409, {"reasons": e.reasons}) from e
+        raise HTTPException(409, {"reasons": e.reasons, **e.found}) from e
     except ApplyConflict as e:
         raise _conflict(e) from e
     except NoSnapshotError as e:
         raise HTTPException(503, str(e)) from e
+    except (FplApiError, StaleSnapshotError) as e:
+        raise _fpl_unreadable(e) from e
     except ApplyError as e:
         raise HTTPException(503, str(e)) from e
 
@@ -227,6 +245,10 @@ def apply_confirm(body: ApplyRequest, request: Request) -> dict[str, Any]:
         return _apply(request).confirm(body.plan_id, check_id=body.check_id)
     except (ApplyConflict, ActionBusy) as e:
         raise _conflict(e) from e
+    except (FplApiError, StaleSnapshotError) as e:
+        raise _fpl_unreadable(e) from e
+    except (NoSnapshotError, ApplyError) as e:
+        raise HTTPException(503, str(e)) from e
 
 
 @review_router.put("/apply/checklist")

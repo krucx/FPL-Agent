@@ -1,5 +1,6 @@
 """One Retrospective per finished Gameweek: eligibility, choices, review and Lessons (#154)."""
 
+import json
 import threading
 
 import pytest
@@ -9,6 +10,7 @@ from retro_support import (
     GW,
     NAMES,
     PRE_RUN_TEAM,
+    RECORDED_BOOTSTRAP,
     applied,
     approve,
     final_gameweek,
@@ -16,7 +18,9 @@ from retro_support import (
 )
 
 from fpl_agent.api import create_app
-from fpl_agent.retro import RetrospectiveService
+from fpl_agent.llm.backends import BackendResult
+from fpl_agent.llm.router import NodeConfig, ProviderChoice, Router, RouterConfig
+from fpl_agent.retro import RETRO_NODE, RetrospectiveService
 from fpl_agent.workflow.lessons import Lesson
 
 
@@ -353,3 +357,45 @@ def test_completing_an_older_gameweek_later_does_not_shorten_lessons(service, ro
         service.run(gameweek)
 
     assert [x.expires_gw for x in AgentStore(tmp_path / "agent.db").load_lessons()] == [19]
+
+
+def test_the_narrative_is_stored_with_what_it_was_asked_and_never_asked_again(
+    make_client, routes, tmp_path
+):
+    asked = []
+
+    class Narrator:
+        def complete(self, prompt, *, system, schema, model):
+            asked.append(prompt)
+            return BackendResult(json.dumps({"went_well": [], "went_wrong": [], "improve": []}))
+
+    config = RouterConfig({RETRO_NODE: NodeConfig((ProviderChoice("fake"),))})
+    service = RetrospectiveService(
+        tmp_path,
+        client=make_client(cache_ttl_s=0),
+        entry_id=ENTRY,
+        router_factory=lambda: Router({"fake": Narrator()}, config),
+    )
+    app = create_app(tmp_path, frontend_dist=None)
+    app.state.retrospectives = service
+    api = TestClient(app, base_url="http://localhost")
+    final_gameweek(routes)
+    # Grounding reads the narrative against a whole bootstrap.
+    routes["/api/bootstrap-static/"] = {
+        **json.loads(RECORDED_BOOTSTRAP.read_text()),
+        **routes["/api/bootstrap-static/"],
+    }
+    routes["/api/fixtures/"] = []
+    save_run(tmp_path)
+
+    service.run(GW)
+    narrative = report(api)["narrative"]
+    service.run(GW)
+    service.run_finalized()
+    state(api)
+    report(api)
+
+    assert len(asked) == 1
+    assert narrative["source"] == "llm"
+    assert narrative["prompt_version"] == "retrospective-v1"
+    assert len(narrative["inputs_hash"]) == 64

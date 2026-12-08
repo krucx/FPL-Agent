@@ -33,6 +33,11 @@ if "--json-schema" in args:
 if "--output-schema" in args:
     schema = json.loads(Path(args[args.index("--output-schema") + 1]).read_text())
 fields = schema.get("properties", {})
+piece = {"reasons": "shortlist", "summary": "explain", "risk_aversion": "interpret"}
+asked = [name for field, name in piece.items() if field in fields]
+if asked:
+    with Path(os.environ["FPL_TEST_CLI_MODE"]).with_name("cli-calls").open("a") as log:
+        log.write(asked[0] + "\n")
 if "reasons" in fields:
     count = len(re.findall(r'''["']player_id["']\s*:''', prompt.split("Your previous answer")[0]))
     response = {"reasons": ["Form supports a closer look."] * count}

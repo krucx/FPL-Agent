@@ -22,7 +22,7 @@ It reads FPL's `/bootstrap-static/`, `/entry/{entry}/event/{gw}/picks/`, `/entry
 
 ## 3. Memory and reasoning
 
-**Deterministic code** decides eligibility and computes points, projection differences, choices, captain outcome, bench points, Chip outcome, the no-transfer baseline and attribution signals. **LLM** adds the narrative only, using prompt: `retrospective@v1`, grounding checked. Reports with their review status are in `retrospectives.json`; Lessons and the setting are in `agent.db`.
+**Deterministic code** decides eligibility and computes points, projection differences, choices, captain outcome, bench points, Chip outcome, the no-transfer baseline and attribution signals. **LLM** adds the narrative only, using prompt: `retrospective@v1`, grounding checked. The narrative is saved in the report with its prompt version and a hash of what the model was sent; because a saved report is never generated again, reading it never calls the LLM and a later prompt version does not rewrite it. Reports with their review status are in `retrospectives.json`; Lessons and the setting are in `agent.db`.
 
 ```mermaid
 flowchart LR

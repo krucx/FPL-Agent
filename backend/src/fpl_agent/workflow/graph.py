@@ -31,7 +31,7 @@ from fpl_agent.chips import ChipRules, UsedChip, load_used_chips
 from fpl_agent.chips import advise as advise_chips
 from fpl_agent.fpl_client import FplApiError, FplClient, FplRateLimited
 from fpl_agent.llm.backends import redact
-from fpl_agent.llm.router import Router
+from fpl_agent.llm.router import TIME_BUDGET_NOTICE, Answers, Router
 from fpl_agent.odds_api import MissingOddsApiKey
 from fpl_agent.plan import (
     LocksClashError,
@@ -76,7 +76,7 @@ from fpl_agent.workflow.checkpoint import (
     CurrentCheckpoint,
     start_config,
 )
-from fpl_agent.workflow.explain import deterministic_explanation, explain_plan
+from fpl_agent.workflow.explain import explain_plan
 from fpl_agent.workflow.interpret import LastGood, interpret_preferences
 from fpl_agent.workflow.lessons import apply_lessons
 from fpl_agent.workflow.preferences import (
@@ -174,6 +174,8 @@ class State(TypedDict, total=False):
     llm_calls: Annotated[int, operator.add]
     llm_latency_s: Annotated[float, operator.add]
     grounding_rejections: Annotated[int, operator.add]
+    # Every accepted LLM answer this Run has had, so a revisit never asks twice (llm.router).
+    llm_answers: Answers
     failure: dict[str, Any] | None
     chip_report: dict[str, Any]
     apply_checkpoint: ApplyCheckpoint
@@ -688,7 +690,13 @@ class RecommendationWorkflow:
             "rules": merged,
             "reactions": current,
             "plan": plan_doc(plan),
-            "explanation": deterministic_explanation(plan),
+            # Never a new call here: the Run's stored explanation of this Plan, else plain.
+            "explanation": explain_plan(
+                plan_from_doc(plan_doc(plan)),
+                snap,
+                self._stored_router(values),
+                prompt_version=self._prompt_version_for("explain"),
+            )[0],
             "notices": _replace_notices(values, "The Plan explanation", []),
             # A changed input withdraws the Approval: the new Plan needs its own Approval and Apply.
             "apply_checkpoint": None,
@@ -1325,6 +1333,7 @@ class RecommendationWorkflow:
             "llm_calls": calls,
             "llm_latency_s": latency,
             "grounding_rejections": rejections,
+            **_kept_answers(router),
         }
 
     def _project(self, s: State) -> State:
@@ -1529,6 +1538,7 @@ class RecommendationWorkflow:
             "llm_calls": _calls(router) - before,
             "llm_latency_s": latency,
             "grounding_rejections": rejections,
+            **_kept_answers(router),
         }
 
     def _swipe(self, s: State) -> State:
@@ -1556,6 +1566,7 @@ class RecommendationWorkflow:
             "llm_calls": _calls(router) - before,
             "llm_latency_s": latency,
             "grounding_rejections": rejections,
+            **_kept_answers(router),
         }
 
     # ---- helpers ------------------------------------------------------------------------
@@ -1567,22 +1578,37 @@ class RecommendationWorkflow:
         return self._snaps[path]
 
     def _router(self, s: State) -> Router | None:
-        """The Run's router, or None when too little of the time budget is left for the LLM."""
+        """The Run's router. With too little of the time budget left for the LLM it makes no
+        new call and only serves the Run's stored answers."""
         elapsed = (
             s.get("budget_elapsed_s", 0.0)
             + (
                 self._now() - datetime.fromisoformat(s.get("budget_started_at", s["started_at"]))
             ).total_seconds()
         )
-        if elapsed > self._budget - self._reserve:
-            return None
+        out_of_time = elapsed > self._budget - self._reserve
         run_id = s["run_id"]
         if run_id not in self._routers:
+            if out_of_time and not s.get("llm_answers"):
+                return None
             router = self._router_factory()
             if router is not None:
                 router.restore_call_count(s.get("llm_calls", 0))
+                router.answers = dict(s.get("llm_answers") or {})
             self._routers[run_id] = router
-        return self._routers[run_id]
+        router = self._routers[run_id]
+        if router is not None:
+            router.stored_only = TIME_BUDGET_NOTICE if out_of_time else None
+        return router
+
+    def _stored_router(self, values: Mapping[str, Any]) -> Router | None:
+        """A router that serves the Run's stored answers and never calls."""
+        answers = values.get("llm_answers")
+        router = self._router_factory() if answers else None
+        if router is not None:
+            router.answers = dict(answers or {})
+            router.stored_only = "No new LLM call is made for a Swipe change."
+        return router
 
     def _prompt_version_for(self, name: str) -> str | None:
         if self._prompt_versions is not None:
@@ -1647,6 +1673,10 @@ def _replace_notices(state: Mapping[str, Any], prefix: str, notices: list[str]) 
         *(notice for notice in state.get("notices", []) if not notice.startswith(prefix)),
         *notices,
     ]
+
+
+def _kept_answers(router: Router | None) -> State:
+    return {} if router is None or router.answers is None else {"llm_answers": dict(router.answers)}
 
 
 def _calls(router: Router | None) -> int:

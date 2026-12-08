@@ -725,21 +725,23 @@ class RetrospectiveService:
                 allowed = [float(x) for x in re.findall(r"\d+(?:\.\d+)?", json.dumps(doc))]
                 prompt = load_prompt("retrospective", self.prompt_version)
                 user_prompt, system_prompt = prompt.render({"comparison_json": json.dumps(doc)})
-                narrative = (
-                    self.router_factory()
-                    .call(
-                        RETRO_NODE,
-                        user_prompt,
-                        prompt_version=f"{prompt.name}-{prompt.version}",
-                        prompt_name=prompt.name,
-                        grounding_retry_template=prompt.grounding_retry_template,
-                        system=system_prompt,
-                        schema=RETRO_SCHEMA,
-                        validator=lambda out: check_grounding(out, snap, allowed_numbers=allowed),
-                    )
-                    .data
+                version = f"{prompt.name}-{prompt.version}"
+                result = self.router_factory().call(
+                    RETRO_NODE,
+                    user_prompt,
+                    prompt_version=version,
+                    prompt_name=prompt.name,
+                    grounding_retry_template=prompt.grounding_retry_template,
+                    system=system_prompt,
+                    schema=RETRO_SCHEMA,
+                    validator=lambda out: check_grounding(out, snap, allowed_numbers=allowed),
                 )
-                doc["narrative"] = {**narrative, "source": "llm"}
+                doc["narrative"] = {
+                    **result.data,
+                    "source": "llm",
+                    "prompt_version": version,
+                    "inputs_hash": result.inputs_hash,
+                }
             except Exception:
                 pass  # deterministic comparison remains available without a narrative
         complete("explain")

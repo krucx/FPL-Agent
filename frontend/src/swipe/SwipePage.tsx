@@ -21,7 +21,8 @@ const playerFor = (card: Card, index: Player[]): Player => {
 
 export const RUN_MOVED = "This Run changed since this page was shown, so it did not continue. The latest Swipes are shown: check them, then continue.";
 
-const sameSwipes = (a: Swipe[], b: Swipe[]) => JSON.stringify(a) === JSON.stringify(b);
+const swipeKey = (swipes: Swipe[]) => swipes.map((swipe) => `${swipe.player_id}:${swipe.kind}`).sort().join(",");
+const sameSwipes = (a: Swipe[], b: Swipe[]) => swipeKey(a) === swipeKey(b);
 
 export function SwipePage({ onRunChange, onOpenPlan }: { onRunChange?: () => void; onOpenPlan?: () => void } = {}) {
   const [preparing, setPreparing] = useState(false);
@@ -45,16 +46,16 @@ export function SwipePage({ onRunChange, onOpenPlan }: { onRunChange?: () => voi
   const undoFrame = useRef<{ index: number; swipes: Swipe[] } | null>(null);
   // The card position and the Swipes so far start from the server once per Run and Shortlist;
   // a quiet refresh of the same Run keeps the owner's place.
-  const started = useRef<string | null>(null);
+  const shownRun = useRef<string | null>(null);
   const showRun = useCallback((r: Run) => {
-    started.current = `${r.run_id}:${r.shortlist.length}`;
+    shownRun.current = `${r.run_id}:${r.shortlist.length}`;
     const initial = r.swipes ?? []; setSwipes(initial); saved.current = initial;
     const done = new Set(initial.map(x => x.player_id));
     const next = r.shortlist.findIndex(x => !done.has(x.player_id));
     setIndex(r.status === "done" && r.plan && !r.approved ? 0 : next < 0 ? r.shortlist.length : next);
   }, []);
   useEffect(() => {
-    if (run && started.current !== `${run.run_id}:${run.shortlist.length}`) showRun(run);
+    if (run && shownRun.current !== `${run.run_id}:${run.shortlist.length}`) showRun(run);
   }, [run, showRun]);
   useEffect(() => setPreparing(Boolean(run && run.status === "running" && !run.plan && !run.shortlist?.length)), [run]);
   useEffect(() => { if (runQuery.error && !run) setError(runQuery.error.message); }, [runQuery.error, run]);

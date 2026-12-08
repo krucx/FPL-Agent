@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useQuery } from "../data/query";
+import { invalidate, useQuery } from "../data/query";
 import type { Options, Run } from "../preferences/types";
 import type { RetroState } from "./stages";
 
@@ -27,13 +27,16 @@ export function useWorkflow(refreshKey: string, watchChanges: boolean) {
   const shouldPoll = latest?.status === "running" || watchChanges || awaitingApply;
   useEffect(() => setPollLatest(shouldPoll), [shouldPoll]);
 
-  // Bumped when a Run finishes, so the open Plan is read again.
+  // Bumped when a Run finishes, so the open Plan is read again; its saved copy is out of date.
   const [finished, setFinished] = useState(0);
   const previous = useRef<Run | null>(latest);
   useEffect(() => {
     const before = previous.current;
     previous.current = latest;
-    if (before && latest?.status === "done" && (before.run_id !== latest.run_id || before.status !== "done")) setFinished((value) => value + 1);
+    if (before && latest?.status === "done" && (before.run_id !== latest.run_id || before.status !== "done")) {
+      void invalidate(["/review", "/apply"]);
+      setFinished((value) => value + 1);
+    }
   }, [latest]);
 
   const refreshLatest = latestQuery.refresh;

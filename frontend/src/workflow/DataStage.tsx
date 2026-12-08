@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../api";
-import { afterMutation, useQuery } from "../data/query";
+import { afterMutation, RUN_CHANGED, runStillAt, useQuery } from "../data/query";
 import { RunHistory } from "../history/RunHistory";
 import { RunDetails } from "../preferences/RunPanel";
 import type { DataSource, PlayersIndex, Position, Run } from "../preferences/types";
@@ -32,7 +32,11 @@ export function DataStage({ gameweek, run, positions, onStarted, onChanged }: {
 
   async function act(path: string, after: () => void) {
     setBusy(path); setError("");
-    try { await api(path, { method: "POST" }); await afterMutation("continue"); after(); }
+    try {
+      // Continue and Retry act on the Run the owner saw: read it again first.
+      if (run && path !== "/runs" && !(await runStillAt(run))) { setError(RUN_CHANGED); return; }
+      await api(path, { method: "POST" }); await afterMutation("continue"); after();
+    }
     catch (e) { setError((e as Error).message); }
     finally { setBusy(null); }
   }

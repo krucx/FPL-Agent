@@ -188,10 +188,13 @@ do not show it. Its invalidation rules, each covered by tests:
   interval;
 - a mutation's answer replaces the saved copy, and any read started before it is dropped;
 - each mutation invalidates only the reads it changes (`afterMutation`): for example, a Swipe
-  refreshes the Run but not the Plan, and a Preferences save refreshes nothing else;
+  refreshes the Run, the Plan it may reopen and Apply but not Settings, while a Preferences save
+  or a checklist tick changes only its own answer; these refetches are quiet;
+- a Run that finishes invalidates the Plan and Apply;
 - a 4xx answer replaces the saved copy; a network or 5xx failure keeps it;
-- Approve, Apply and Continue read the server again before acting (`stillCurrent`) and send
-  nothing when the Plan, Run, Swipes or Apply state moved since it was shown.
+- Approve, Apply and Continue (in Data, Prior Retrospective and Swipes, and Retry) read the
+  server again before acting (`stillCurrent`) and send nothing when the Plan, Run, Swipes or Apply
+  state moved since it was shown.
 
 The progress polling of a running action (`/api/actions/{kind}` and Retrospective jobs) stays with
 the action, because it follows that request rather than screen data.

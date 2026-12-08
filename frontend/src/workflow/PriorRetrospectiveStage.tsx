@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { api } from "../api";
+import { RUN_CHANGED, runStillAt } from "../data/query";
 import type { Run } from "../preferences/types";
 import { RetrospectivePage } from "../retro/RetrospectivePage";
 import { BusyButton } from "../ui/ActionProgress";
@@ -18,6 +19,7 @@ export function PriorRetrospectiveStage({ run, reviewed, onContinued, onReviewCh
   async function resolve(action: "reviewed" | "bypass") {
     setBusy(true); setError("");
     try {
+      if (!(await runStillAt(run))) { setError(RUN_CHANGED); return; }
       await api(`/runs/${run.run_id}/prior-retrospective`, { method: "POST", body: { action, acknowledged: action === "bypass" && acknowledged } });
       onContinued();
     } catch (e) { setError((e as Error).message); }

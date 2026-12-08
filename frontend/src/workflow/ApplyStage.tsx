@@ -50,8 +50,8 @@ export function ApplyStage({ onChanged, onApprove }: { onChanged: () => void; on
       setError(failure(e));
       load();
     } finally {
+      // A checklist tick changes only the Apply state, which the answer already holds.
       setBusy(false);
-      void afterMutation("apply");
       onChanged();
     }
   }
@@ -60,10 +60,12 @@ export function ApplyStage({ onChanged, onApprove }: { onChanged: () => void; on
   async function work(kind: "confirm" | "check", body: unknown) {
     setPressed(kind); setError("");
     if (kind === "confirm" && state) {
+      setBusy(true);
       // A write acts on the state the owner saw: read it again first, and stop if it moved.
       const shown = state;
       const same = await stillCurrent<ApplyState>("/apply", (fresh) => fresh.plan_id === shown.plan_id && fresh.phase === shown.phase
         && fresh.valid === shown.valid && fresh.outcome?.check_id === shown.outcome?.check_id).catch((e: unknown) => { setError(failure(e)); return null; });
+      setBusy(false);
       if (!same) {
         setConfirmed(false);
         if (same === false) setError(APPLY_CHANGED);
@@ -164,7 +166,7 @@ export function ApplyStage({ onChanged, onApprove }: { onChanged: () => void; on
           <input type="checkbox" checked={confirmed} disabled={!writable} onChange={(event) => setConfirmed(event.target.checked)} />
           {phase === "incomplete" ? "I confirm writing the remaining changes above to my FPL team" : "I confirm writing these changes to my FPL team"}
         </label>
-        <p><BusyButton className="button-primary" busy={writing.busy && !checking} busyLabel="Applying…" disabled={!writable || !confirmed || writing.busy} onClick={() => void work("confirm", { plan_id: state.plan_id, confirm: true, check_id: phase === "incomplete" ? outcome?.check_id : undefined })}>
+        <p><BusyButton className="button-primary" busy={(writing.busy || (busy && pressed === "confirm")) && !checking} busyLabel="Applying…" disabled={!writable || !confirmed || writing.busy} onClick={() => void work("confirm", { plan_id: state.plan_id, confirm: true, check_id: phase === "incomplete" ? outcome?.check_id : undefined })}>
           {phase === "incomplete" ? "Apply remaining changes" : "Apply to FPL"}
         </BusyButton></p>
       </>}

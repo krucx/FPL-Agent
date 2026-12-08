@@ -52,6 +52,8 @@ export function ApproveScreen({
 }) {
   const [playChip, setPlayChip] = useState(false);
   const [busy, setBusy] = useState(false);
+  // Reading the Plan and Run again before Approval.
+  const [checking, setChecking] = useState(false);
   // A refusal is about the Plan shown when it was pressed, which stays on screen beside it even
   // after the review re-reads the newer data.
   const [refused, setRefused] = useState<(Refusal & { before: Plan }) | null>(null);
@@ -76,12 +78,14 @@ export function ApproveScreen({
   async function confirm() {
     setError(null);
     setRefused(null);
+    setChecking(true);
     // Approval acts on what the owner saw: read the Plan and the Run again first.
     const shown = currentPlan;
     const current = await Promise.all([
       stillCurrent<{ plan: Plan }>("/review", (fresh) => fresh.plan.id === shown.id),
       stillCurrent<{ run_id: string; status: string }>("/runs/latest", (fresh) => fresh.run_id === runId && fresh.status === "done"),
     ]).then((checks) => checks.every(Boolean), (e: Error) => { setError(`Nothing was approved: ${e.message}`); return null; });
+    setChecking(false);
     if (current === false) setError(PLAN_MOVED);
     if (!current) return;
     try {
@@ -217,9 +221,9 @@ export function ApproveScreen({
       </button>{" "}
       <BusyButton
         className="button-primary"
-        busy={approval.busy}
+        busy={approval.busy || checking}
         busyLabel="Approving…"
-        disabled={stale !== null || busy || (chipLabel !== null && !playChip)}
+        disabled={stale !== null || busy || checking || (chipLabel !== null && !playChip)}
         onClick={() => void confirm()}
       >
         Confirm approval

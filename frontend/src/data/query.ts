@@ -133,6 +133,14 @@ export async function stillCurrent<T>(path: string, same: (fresh: T) => boolean)
   return same(await fetchFresh<T>(path));
 }
 
+export const RUN_CHANGED = "This Run changed since this page was shown, so nothing was done. Its latest state is shown: check it, then try again.";
+
+/** Continue, Retry and similar Run actions: is the Run still where the owner saw it? */
+export function runStillAt(shown: { run_id: string; status: string; stages?: Record<string, string> | null }): Promise<boolean> {
+  return stillCurrent<typeof shown>("/runs/latest", (fresh) => fresh.run_id === shown.run_id && fresh.status === shown.status
+    && JSON.stringify(fresh.stages ?? null) === JSON.stringify(shown.stages ?? null));
+}
+
 /** The cached copy, if any. */
 export function getQueryData<T>(path: string): T | undefined {
   return entries.get(path)?.state.data as T | undefined;
@@ -161,7 +169,8 @@ export function invalidate(patterns: readonly string[]): Promise<unknown> {
     if (!patterns.some((pattern) => matches(pattern, path))) continue;
     found.version++;
     found.inflight = null;
-    if (found.mounted > 0) refetches.push(load(path).catch(() => undefined));
+    // The action that caused it shows its own progress, so these refetches are quiet.
+    if (found.mounted > 0) refetches.push(load(path, { quiet: true }).catch(() => undefined));
   }
   return Promise.all(refetches);
 }
@@ -172,7 +181,8 @@ export function invalidate(patterns: readonly string[]): Promise<unknown> {
 const AFFECTS = {
   // A new Strategy makes Swipes and the Plan stale and can withdraw an Approval.
   strategy: ["/runs*", "/review", "/apply", "/workflow/progress"],
-  swipes: ["/runs*", "/workflow/progress"],
+  // A Swipe on a finished Plan reopens it, which builds a new Plan and withdraws Approval.
+  swipes: ["/runs*", "/review", "/apply", "/workflow/progress"],
   // Continue, Start, Retry and the Prior Retrospective move the Run and can produce a new Plan.
   continue: ["/runs*", "/review", "/workflow/progress"],
   // The edited Plan itself is written by the caller; a new revision withdraws the Approval.
@@ -181,8 +191,6 @@ const AFFECTS = {
   approve: ["/runs*", "/workflow/progress", "/workflow/notifications"],
   apply: ["/runs*", "/workflow/progress", "/workflow/notifications"],
   retrospective: ["/retrospectives*", "/workflow/notifications"],
-  // Preferences apply from the next Run, so their own answer is all that changes.
-  preferences: [],
   // "Apply Lessons" is shown with the Retrospective's Lessons too.
   settings: ["/retrospectives"],
 } as const;
@@ -195,6 +203,8 @@ export function afterMutation(mutation: Mutation): Promise<unknown> {
 
 /** Forget everything (tests, and the hooks they used before this layer). */
 export function resetQueries() {
+  const listeners = [...entries.values()].flatMap((found) => [...found.listeners]);
   entries.clear();
+  listeners.forEach((listener) => listener());
   anyListeners.forEach((listener) => listener());
 }

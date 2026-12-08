@@ -65,8 +65,15 @@ test("a Settings revisit renders from the cache while the server is slow, then s
       if (SHOTS) await page.screenshot({ path: `${SHOTS}/updating-${theme}-${width}.png`, animations: "disabled" });
     }
   }
-  // The refresh ends and the marker goes; the page did not move.
+  // The owner scrolls while the refresh runs; the newer data swaps in without moving the page.
+  await page.getByRole("link", { name: "Conviction bets" }).click();
+  await page.getByRole("link", { name: "Strategy and presets" }).click();
+  await expect(marker).toBeVisible();
+  await page.evaluate(() => window.scrollTo(0, 400));
+  const scrolled = await page.evaluate(() => window.scrollY);
+  expect(scrolled).toBeGreaterThan(0);
   await expect(marker).toHaveCount(0, { timeout: SLOW_MS * 4 });
+  expect(await page.evaluate(() => window.scrollY)).toBe(scrolled);
 });
 
 test("back from Apply to Approval is instant", async ({ page }) => {

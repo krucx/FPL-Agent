@@ -113,8 +113,8 @@ describe("what each mutation invalidates", () => {
     return fetch.mock.calls.slice(paths.length).map(([path]) => path.replace("/api", "")).sort();
   }
 
-  it("a swipe refreshes the Run but not the Plan or Settings", async () => {
-    expect(await refetchedAfter("swipes")).toEqual(["/runs/abc", "/runs/latest"]);
+  it("a swipe refreshes the Run, the Plan it may reopen and Apply, but not Settings", async () => {
+    expect(await refetchedAfter("swipes")).toEqual(["/apply", "/review", "/runs/abc", "/runs/latest"]);
   });
 
   it("Continue refreshes the Run and the Plan", async () => {
@@ -125,10 +125,6 @@ describe("what each mutation invalidates", () => {
     expect(await refetchedAfter("approve")).toEqual(["/runs/abc", "/runs/latest"]);
     resetQueries();
     expect(await refetchedAfter("apply")).toEqual(["/runs/abc", "/runs/latest"]);
-  });
-
-  it("a Preferences save refreshes nothing else: they apply from the next Run", async () => {
-    expect(await refetchedAfter("preferences")).toEqual([]);
   });
 
   it("a Settings save refreshes the Retrospective's Lessons switch", async () => {

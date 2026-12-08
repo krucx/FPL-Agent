@@ -77,8 +77,8 @@ export function PreferencesPage() {
         const result = await api<{ preferences: Preferences }>("/preferences", { method: "PUT", body: next });
         if (sequence.current === id) {
           synced.current = result.preferences; latest.current = result.preferences; setPrefs(result.preferences); setStatus("saved");
+          // Preferences apply from the next Run, so their own answer is all that changes.
           setQueryData<{ preferences: Preferences; presets: Preset[] }>("/preferences", (current) => current && { ...current, preferences: result.preferences });
-          void afterMutation("preferences");
         }
       } catch (reason) {
         if (sequence.current === id) {

@@ -12,8 +12,9 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from fpl_agent.actions import ActionBusy, ActionTracker
 from fpl_agent.llm.backends import ProviderStatus
-from fpl_agent.llm.status import subscription_status
+from fpl_agent.llm.status import LABELS, subscription_status
 from fpl_agent.workflow.service import DEFAULT_LLM_CONFIG
 
 settings_router = APIRouter()
@@ -130,8 +131,14 @@ def get_settings(request: Request) -> dict[str, Any]:
 
 
 @settings_router.post("/settings/llm-status")
-def check_llm_status() -> dict[str, ProviderStatus]:
-    return subscription_status()
+def check_llm_status(request: Request) -> dict[str, ProviderStatus]:
+    actions: ActionTracker = request.app.state.actions
+    try:
+        with actions.track("llm-check", title="Checking subscriptions", total=2) as progress:
+            progress.step("Asking Claude Code and Codex for a one-word reply…")
+            return subscription_status(lambda name: progress.complete(f"Checked {LABELS[name]}"))
+    except ActionBusy as e:
+        raise HTTPException(409, str(e)) from e
 
 
 @settings_router.put("/settings")

@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { api } from "../api";
 import { LoadError } from "../ui/LoadError";
 import type { Preferences, Preset, Run, StrategyOverride } from "../preferences/types";
+import { BusyButton, Spinner } from "../ui/ActionProgress";
 
 // The Strategy a Run plans with: the saved default from Settings, or a Gameweek-only override.
 // Continuing unchanged keeps the default. An override never changes Settings.
@@ -65,7 +66,7 @@ export function StrategyStage({ run, onChanged }: { run: Run | null; onChanged: 
       </label>
       {saveError && <p role="alert" className="error">{saveError}</p>}
       <div className="flex flex-wrap gap-2">
-        <button type="submit" className="button-primary" disabled={busy}>Use for this Gameweek</button>
+        <button type="submit" className="button-primary busy-button" disabled={busy} aria-busy={busy}>{busy && <Spinner />}{busy ? "Saving…" : "Use for this Gameweek"}</button>
         <button type="button" className="button-quiet" disabled={busy} onClick={() => setEditing(null)}>Cancel</button>
       </div>
     </form> : <>
@@ -76,7 +77,7 @@ export function StrategyStage({ run, onChanged }: { run: Run | null; onChanged: 
       </dl>
       {saveError && <p role="alert" className="error">{saveError}</p>}
       <div className="mt-4 flex flex-wrap gap-2">
-        {waiting && <button type="button" className="button-primary" disabled={busy} onClick={() => void choose(override ? { override } : {})}>Continue with this Strategy</button>}
+        {waiting && <BusyButton className="button-primary" busy={busy} busyLabel="Continuing…" onClick={() => void choose(override ? { override } : {})}>Continue with this Strategy</BusyButton>}
         {changeable && <button type="button" className="button-secondary" disabled={busy} onClick={() => setEditing(active)}>Change for this Gameweek</button>}
         {changeable && override && <button type="button" className="button-quiet" disabled={busy} onClick={() => void choose({ override: null })}>Use the saved default</button>}
         <Link className="button-quiet" to="/settings/strategy">Edit defaults in Settings</Link>

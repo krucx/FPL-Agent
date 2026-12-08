@@ -6,6 +6,7 @@ Never sends credentials; signed-in endpoints belong to the applier module, not h
 from __future__ import annotations
 
 import re
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -71,6 +72,8 @@ class FplClient:
         self._wall = wall_clock
         self._cache: dict[str, tuple[float, FplResponse]] = {}
         self._last_request: float | None = None
+        # One request at a time: concurrent readers of the same path then share the cached body.
+        self._lock = threading.Lock()
         self._tracer = trace.get_tracer("fpl_agent.fpl_client")
 
     def set_tracer(self, tracer: trace.Tracer) -> None:
@@ -79,6 +82,10 @@ class FplClient:
     def get(self, path: str) -> FplResponse:
         if not any(p.match(path) for p in _ALLOWED):
             raise ValueError(f"path not allowed for the read-only client: {path}")
+        with self._lock:
+            return self._get(path)
+
+    def _get(self, path: str) -> FplResponse:
         hit = self._cache.get(path)
         if hit and self._monotonic() - hit[0] < self._ttl:
             return hit[1]

@@ -1,5 +1,7 @@
-import "./progress.css";
+import { ActionProgress, type ActionStatus } from "./ActionProgress";
 
+// Progress of a background job (a Run stage, a Retrospective, image warm-up) in its weighted
+// stage terms, shown with the shared progress component.
 export interface ProgressInfo {
   stage: string;
   context: string;
@@ -20,18 +22,26 @@ const STAGE_LABELS: Record<string, string> = {
   "image warm-up": "Preparing player images",
 };
 
+const STATUS: Record<NonNullable<ProgressInfo["state"]>, ActionStatus> = {
+  idle: "waiting",
+  running: "running",
+  complete: "succeeded",
+  failed: "failed",
+};
+
 function stageLabel(stage: string): string {
   return STAGE_LABELS[stage] ?? stage.replace(/\b\w/g, (letter) => letter.toUpperCase());
 }
 
 export function ProgressIndicator({ progress }: { progress: ProgressInfo }) {
-  const percent = Math.max(0, Math.min(100, progress.percent));
-  const label = stageLabel(progress.stage);
-  return <section className={`job-progress${progress.state === "failed" ? " is-failed" : ""}`} data-work-stage={progress.stage} aria-label="Work progress">
-    <div className="job-progress-heading"><strong>{label}</strong><span>{percent}%</span></div>
-    <div className="job-progress-bar" role="progressbar" aria-label="Progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
-      <span style={{ width: `${percent}%` }} />
-    </div>
-    <p aria-live="polite" aria-atomic="true"><span className="sr-only">{label}. </span>{progress.context}</p>
-  </section>;
+  return <ActionProgress
+    title={stageLabel(progress.stage)}
+    label="Work progress"
+    status={STATUS[progress.state ?? "running"]}
+    detail={progress.context}
+    percent={progress.percent}
+    showBar
+    className="job-progress"
+    stage={progress.stage}
+  />;
 }

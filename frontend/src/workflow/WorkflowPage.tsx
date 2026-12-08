@@ -16,6 +16,7 @@ import { StrategyStage } from "./StrategyStage";
 import { WorkflowProgress } from "./WorkflowProgress";
 import { currentStage, currentWeekStages, LABELS, pastWeekStages, runFor, type RetroState, type StageId } from "./stages";
 import { clearWorkflowCache, useWorkflow, type RunRecord } from "./useWorkflow";
+import { BusyButton } from "../ui/ActionProgress";
 
 export function clearWorkflowMemory() { clearWorkflowCache(); }
 
@@ -192,7 +193,7 @@ function BypassStrategy({ run, onChanged, go }: { run: Run; onChanged: () => voi
     <button type="button" className="button-secondary" onClick={() => go("strategy")}>Review Strategy</button>
     <div className="warnings mt-4" role="group" aria-label="Continue without Strategy review">
       <label className="flex min-h-11 items-center gap-2"><input type="checkbox" checked={acknowledged} onChange={(event) => setAcknowledged(event.target.checked)} />I understand this Run uses the {run.strategy_override ? "Gameweek's" : "saved"} Strategy without review</label>
-      <button type="button" className="button-primary" disabled={busy || !acknowledged} onClick={() => void bypass()}>Continue without Strategy review</button>
+      <BusyButton className="button-primary" busy={busy} busyLabel="Continuing…" disabled={!acknowledged} onClick={() => void bypass()}>Continue without Strategy review</BusyButton>
     </div>
     {error && <p role="alert" className="error">{error}</p>}
   </div>;

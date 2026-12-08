@@ -186,3 +186,4 @@ button.primary, a.primary { border-radius: .6rem; padding: .55rem 1rem; text-dec
 .plan-chip-choice select { min-height:2.75rem; padding:.45rem .65rem; border:1px solid var(--border); border-radius:.55rem; background:var(--surface); color:var(--foreground); font:inherit; }
 .plan-chip-choice select:focus-visible { outline:3px solid var(--primary); outline-offset:2px; }
 .plan-chip-delta { font-weight:700; }
+.approve-progress { margin-top: 1rem; }

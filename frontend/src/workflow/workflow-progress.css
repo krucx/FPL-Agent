@@ -4,44 +4,8 @@
   margin-block: 0 1rem;
 }
 
-.workflow-progress-run {
-  display: grid;
-  gap: .35rem;
-  padding: .75rem 1rem;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--surface);
-  overflow-wrap: anywhere;
-}
-
-.workflow-progress-heading, .workflow-progress-meter {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: .75rem;
-}
-
-.workflow-progress-heading h2 { margin: 0; font-size: 1rem; font-weight: 700; }
-.workflow-progress-heading span { flex-shrink: 0; }
-.workflow-progress p, .workflow-progress ul { margin: 0; }
-.workflow-progress p, .workflow-progress details, .workflow-progress-heading span { color: var(--muted); font-size: .875rem; }
-.workflow-progress-meter { font-size: .875rem; font-variant-numeric: tabular-nums; }
-.workflow-progress-track { flex: 1; height: .5rem; overflow: hidden; border-radius: 999px; background: var(--accent); }
-.workflow-progress-track > span { display: block; height: 100%; border-radius: inherit; background: var(--primary); }
-.workflow-progress-track:not([aria-valuenow]) > span { width: 30%; animation: workflow-progress-slide 1.6s ease-in-out infinite alternate; }
-.workflow-progress summary { width: fit-content; min-height: 1.5rem; cursor: pointer; }
-.workflow-progress details[open] + .workflow-progress-latest { display: none; }
+.workflow-progress p { margin: 0; color: var(--muted); font-size: .875rem; }
 .workflow-stage-content .job-progress:not([data-work-stage="image warm-up"]) { display: none; }
-
-@keyframes workflow-progress-slide { to { transform: translateX(233.33%); } }
-
-@media (prefers-reduced-motion: reduce) {
-  .workflow-progress-track:not([aria-valuenow]) > span {
-    width: 100%;
-    animation: none;
-    background: repeating-linear-gradient(135deg, var(--primary) 0 4px, var(--accent) 4px 10px);
-  }
-}
 
 .pause-steps { display: grid; gap: .5rem; font-size: .875rem; overflow-wrap: anywhere; }
 .pause-steps code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 600; }

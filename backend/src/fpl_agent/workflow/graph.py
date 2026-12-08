@@ -194,10 +194,14 @@ def live_snapshot(
     Raises GameweekNotOpenError (a StaleSnapshotError) while FPL lags behind a passed Deadline.
     """
 
+    # One client for the life of the source: its short response cache lets checks made seconds
+    # apart (opening Approval, then Confirm Approval) share one read instead of each paying
+    # for the full set of rate-limited requests again.
+    api = client or FplClient()
+    if tracer is not None:
+        api.set_tracer(tracer)
+
     def fetch() -> Snapshot:
-        api = client or FplClient()
-        if tracer is not None:
-            api.set_tracer(tracer)
         snap = build_snapshot(api, include_recent_minutes=include_recent_minutes())
         check_open(snap, now=now())
         problems = validate(snap, now=now())

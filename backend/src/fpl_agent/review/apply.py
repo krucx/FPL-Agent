@@ -19,10 +19,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
+from fpl_agent.actions import ActionTracker
 from fpl_agent.applier import ApplyError, ApplyOutcome, PlanApplier, team_differences
 from fpl_agent.chips import label
 from fpl_agent.plan import OwnedPlayer, Plan, Team
 from fpl_agent.review.service import (
+    ChipError,
     ReviewService,
     StalePlanError,
     UnknownPlanError,
@@ -55,6 +57,24 @@ class Checkpoints(Protocol):
 
 UNVERIFIED = UNVERIFIED_APPLY
 
+# The steps each long action reports while it works (fpl_agent.actions).
+CHECKING_FIT = "Checking the Plan still fits…"
+SAVING_APPROVAL = "Saving the approved Plan…"
+CHECKING_APPROVAL = "Checking the approved Plan is still current…"
+RECORDING_ATTEMPT = "Recording the attempt before writing…"
+WRITING = "Writing to FPL, then reading your team back…"
+SAVING_RESULT = "Saving the result…"
+READING_BACK = "Reading your team back from FPL…"
+
+
+def action_message(error: BaseException) -> str:
+    """What stopped an Approval or Apply, in the words the page shows."""
+    if isinstance(error, StalePlanError | ApprovalInvalid):
+        return "This Plan no longer fits FPL's latest data: " + "; ".join(error.reasons) + "."
+    if isinstance(error, ApplyConflict | ChipError | ApplyError):
+        return str(error)
+    return f"It stopped unexpectedly ({type(error).__name__})."
+
 
 class ApplyService:
     def __init__(
@@ -65,12 +85,14 @@ class ApplyService:
         checkpoints: Checkpoints,
         applier: PlanApplier | None,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
+        actions: ActionTracker | None = None,
     ) -> None:
         self._dir = Path(data_dir)
         self._review = review
         self._checkpoints = checkpoints
         self._applier = applier
         self._now = now
+        self.actions = actions or ActionTracker(now=now)
         self._lock = threading.RLock()
         # before_write attempts read back since this process started.
         self._recovered: set[str] = set()
@@ -80,44 +102,59 @@ class ApplyService:
     # ---- Approval ---------------------------------------------------------------------------
 
     def approve(self, plan_id: str, *, play_chip: bool) -> dict[str, Any]:
-        """Record Approval of this exact Plan revision and Chip choice. Nothing is sent to FPL."""
-        with self._lock:
+        """Record Approval of this exact Plan revision and Chip choice. Nothing is sent to FPL.
 
-            def gate(gameweek: int) -> None:
+        FPL is read once, before the Apply lock is taken, so the Apply stage and Plan views stay
+        responsive while it is read. Each step is reported as the `approve` action.
+        """
+        with self.actions.track(
+            "approve", title="Approving the Plan", total=4, message=action_message
+        ) as progress:
+            with self._lock:
+                started = self._current()
+                if (
+                    started is not None
+                    and started["plan_id"] == plan_id
+                    and started["phase"] in ("incomplete", "verified")
+                ):
+                    # Apply of this revision has begun: keep its read-back and differences.
+                    return self._view(started)
+            self._review.check_chip(plan_id, play_chip)
+            current = self._review.read_current(plan_id, include_team=True, step=progress.step)
+            progress.step(CHECKING_FIT)
+            with self._lock:
+
+                def gate(gameweek: int) -> None:
+                    run = self._run()
+                    if run.gameweek != gameweek:
+                        raise ApplyConflict("Approve the Plan this Gameweek's Run produced.")
+                    pending = self._checkpoints.get_apply_checkpoint(run.run_id)
+                    if pending is not None and pending["phase"] == "before_write":
+                        raise ApplyConflict(UNVERIFIED)
+
+                approved = self._review.approve(
+                    plan_id, play_chip=play_chip, gate=gate, current=current
+                )
+                progress.step(SAVING_APPROVAL)
                 run = self._run()
-                if run.gameweek != gameweek:
-                    raise ApplyConflict("Approve the Plan this Gameweek's Run produced.")
-                pending = self._checkpoints.get_apply_checkpoint(run.run_id)
-                if pending is not None and pending["phase"] == "before_write":
-                    raise ApplyConflict(UNVERIFIED)
-
-            started = self._current()
-            if (
-                started is not None
-                and started["plan_id"] == plan_id
-                and started["phase"] in ("incomplete", "verified")
-            ):
-                # Apply of this revision has begun: keep its read-back and the differences shown.
-                return self._view(started)
-            approved = self._review.approve(plan_id, play_chip=play_chip, gate=gate)
-            run = self._run()
-            view = approved["view"]
-            checkpoint: ApplyCheckpoint = {
-                "plan_id": plan_id,
-                "phase": "approved",
-                "approval": {
-                    "gameweek": approved["gameweek"],
-                    "approved_at": self._now().isoformat(),
-                    "chip": view["chip"],
-                    "plan": approved["plan"],
-                    "team": approved["team"],
-                    "changes": _changes(view),
-                    "checklist": approved["checklist"],
-                },
-                "checklist_done": [],
-            }
-            self._save(run.run_id, checkpoint)
-            return self._view(checkpoint)
+                view = approved["view"]
+                checkpoint: ApplyCheckpoint = {
+                    "plan_id": plan_id,
+                    "phase": "approved",
+                    "approval": {
+                        "gameweek": approved["gameweek"],
+                        "approved_at": self._now().isoformat(),
+                        "chip": view["chip"],
+                        "plan": approved["plan"],
+                        "team": approved["team"],
+                        "changes": _changes(view),
+                        "checklist": approved["checklist"],
+                    },
+                    "checklist_done": [],
+                }
+                self._save(run.run_id, checkpoint)
+                # Just checked against FPL above: the view needs no second read.
+                return self._view(checkpoint, reasons=[])
 
     def change_plan(self, plan_id: str, edit: Callable[[], dict[str, Any]]) -> dict[str, Any]:
         """Make a Plan edit; a new revision withdraws the Approval. An applied team stays.
@@ -164,75 +201,88 @@ class ApplyService:
 
     def check(self, plan_id: str) -> dict[str, Any]:
         """Read the FPL team back and compare it with the approved Plan (no write)."""
-        with self._lock:
-            return self._view(self._read_back(self._approved(plan_id)))
+        with self.actions.track(
+            "apply", title="Checking FPL", total=2, message=action_message
+        ) as progress:
+            with self._lock:
+                progress.step(READING_BACK)
+                checkpoint = self._read_back(self._approved(plan_id))
+                progress.step(CHECKING_APPROVAL)
+                return self._view(checkpoint)
 
     def confirm(self, plan_id: str, *, check_id: str | None = None) -> dict[str, Any]:
         """The explicit Apply confirmation: write what remains of the approved Plan to FPL."""
-        with self._lock:
-            checkpoint = self._approved(plan_id)
-            phase = checkpoint["phase"]
-            outcome = checkpoint.get("outcome") or {}
-            if phase == "before_write":
-                raise ApplyConflict(UNVERIFIED)
-            if phase == "verified":
-                raise ApplyConflict("FPL already matches the approved Plan.")
-            if phase == "incomplete" and (
-                outcome.get("status") != "mismatch" or outcome.get("check_id") != check_id
-            ):
-                raise ApplyConflict(
-                    "Read the FPL team back and review the remaining differences before "
-                    "confirming again."
-                )
-            reasons = self._invalid_reasons(checkpoint)
-            if reasons:
-                self.withdraw()
-                raise ApprovalInvalid(reasons)
-            if self._applier is None or self._applier.dry_run:
-                raise ApplyConflict(
-                    "Dry run is on, so nothing is sent to FPL. Use the manual checklist, then "
-                    "check FPL."
-                )
-            run_id = self._run().run_id
-            approval = checkpoint["approval"]
-            attempt: ApplyCheckpoint = {
-                **checkpoint,
-                "phase": "before_write",
-                "outcome": {
-                    "status": "writing",
-                    "message": "Writing to FPL. The result is checked by reading FPL back.",
-                    "attempted_at": self._now().isoformat(),
-                },
-            }
-            # The durable boundary: from here a restart starts with a read-back, never a write.
-            self.writing = True
-            self._save(run_id, attempt)
-            try:
-                result = self._applier.apply(
-                    _plan(approval), team=_team(approval), chip=approval["chip"]
-                )
-            except Exception as error:  # the write may have reached FPL: stay unverified
-                result = ApplyOutcome(
-                    False,
-                    f"The write ended unexpectedly ({type(error).__name__}); "
-                    "the result is unverified.",
-                    sent=True,
-                    readback="unavailable",
-                )
-            finally:
-                self.writing = False
-            after_phase = _phase_after(result.readback, sent=result.sent, previous=phase)
-            updated: ApplyCheckpoint = {
-                **attempt,
-                "phase": after_phase,
-                "outcome": self._outcome(result.readback, result.message, result.differences),
-            }
-            if after_phase == "before_write":
-                updated["outcome"]["attempted_at"] = attempt["outcome"]["attempted_at"]
-            self._save(run_id, updated)
-            if result.sent or after_phase == "verified":
-                self._record_event(updated)
-            return self._view(updated)
+        with self.actions.track(
+            "apply", title="Applying to FPL", total=4, message=action_message
+        ) as progress:
+            with self._lock:
+                progress.step(CHECKING_APPROVAL)
+                checkpoint = self._approved(plan_id)
+                phase = checkpoint["phase"]
+                outcome = checkpoint.get("outcome") or {}
+                if phase == "before_write":
+                    raise ApplyConflict(UNVERIFIED)
+                if phase == "verified":
+                    raise ApplyConflict("FPL already matches the approved Plan.")
+                if phase == "incomplete" and (
+                    outcome.get("status") != "mismatch" or outcome.get("check_id") != check_id
+                ):
+                    raise ApplyConflict(
+                        "Read the FPL team back and review the remaining differences before "
+                        "confirming again."
+                    )
+                reasons = self._invalid_reasons(checkpoint)
+                if reasons:
+                    self.withdraw()
+                    raise ApprovalInvalid(reasons)
+                if self._applier is None or self._applier.dry_run:
+                    raise ApplyConflict(
+                        "Dry run is on, so nothing is sent to FPL. Use the manual checklist, then "
+                        "check FPL."
+                    )
+                run_id = self._run().run_id
+                approval = checkpoint["approval"]
+                attempt: ApplyCheckpoint = {
+                    **checkpoint,
+                    "phase": "before_write",
+                    "outcome": {
+                        "status": "writing",
+                        "message": "Writing to FPL. The result is checked by reading FPL back.",
+                        "attempted_at": self._now().isoformat(),
+                    },
+                }
+                # The durable boundary: from here a restart starts with a read-back, never a write.
+                progress.step(RECORDING_ATTEMPT)
+                self.writing = True
+                self._save(run_id, attempt)
+                progress.step(WRITING)
+                try:
+                    result = self._applier.apply(
+                        _plan(approval), team=_team(approval), chip=approval["chip"]
+                    )
+                except Exception as error:  # the write may have reached FPL: stay unverified
+                    result = ApplyOutcome(
+                        False,
+                        f"The write ended unexpectedly ({type(error).__name__}); "
+                        "the result is unverified.",
+                        sent=True,
+                        readback="unavailable",
+                    )
+                finally:
+                    self.writing = False
+                progress.step(SAVING_RESULT)
+                after_phase = _phase_after(result.readback, sent=result.sent, previous=phase)
+                updated: ApplyCheckpoint = {
+                    **attempt,
+                    "phase": after_phase,
+                    "outcome": self._outcome(result.readback, result.message, result.differences),
+                }
+                if after_phase == "before_write":
+                    updated["outcome"]["attempted_at"] = attempt["outcome"]["attempted_at"]
+                self._save(run_id, updated)
+                if result.sent or after_phase == "verified":
+                    self._record_event(updated)
+                return self._view(updated)
 
     def save_checklist(self, plan_id: str, done: list[int]) -> dict[str, Any]:
         """Keep the manual checklist's ticked steps with the Approval."""
@@ -344,13 +394,16 @@ class ApplyService:
         except Exception as error:
             return [f"Current FPL data could not be checked ({type(error).__name__})."]
 
-    def _view(self, checkpoint: ApplyCheckpoint) -> dict[str, Any]:
+    def _view(
+        self, checkpoint: ApplyCheckpoint, *, reasons: list[str] | None = None
+    ) -> dict[str, Any]:
         approval = checkpoint["approval"]
-        reasons = (
-            self._invalid_reasons(checkpoint)
-            if checkpoint["phase"] in ("approved", "incomplete")
-            else []
-        )
+        if reasons is None:
+            reasons = (
+                self._invalid_reasons(checkpoint)
+                if checkpoint["phase"] in ("approved", "incomplete")
+                else []
+            )
         chip = approval["chip"]
         return {
             "plan_id": checkpoint["plan_id"],

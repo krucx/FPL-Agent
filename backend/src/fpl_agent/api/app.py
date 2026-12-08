@@ -20,6 +20,7 @@ from starlette.exceptions import HTTPException
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.responses import Response
 
+from fpl_agent.actions import KINDS, ActionTracker, ActionView
 from fpl_agent.api.performance import performance_router
 from fpl_agent.api.retro import retro_router
 from fpl_agent.api.review import review_router
@@ -209,6 +210,17 @@ def create_app(
         (IMAGE_WARMUP_STAGE,), "image warm-up", 0, state="idle"
     )
 
+    app.state.actions = ActionTracker(now=now)
+
+    @app.get("/api/actions/{kind}")
+    def action_progress(kind: str, response: Response) -> ActionView:
+        """The latest long owner action of this kind and the step it is on (#175)."""
+        response.headers["Cache-Control"] = "no-store"
+        action = app.state.actions.get(kind) if kind in KINDS else None
+        if action is None:
+            raise HTTPException(404, "no such action has run")
+        return cast(ActionView, action)
+
     @app.get("/api/images/warmup")
     def image_warmup_progress() -> dict[str, Any]:
         return cast(dict[str, Any], app.state.image_warm_progress)
@@ -276,6 +288,13 @@ def create_app(
             team, captain, vice = load_team(Path(data_dir) / "team.json")
             return team, captain, vice, load_used_chips(Path(data_dir) / "team.json")
 
+    def fetch_current_team() -> Team:
+        # An Approval compares the squad alone: no Chip history read is needed.
+        try:
+            return account_reader.my_team(_team_id_override()).as_review_team()[0]
+        except MissingCredentials:
+            return load_team(Path(data_dir) / "team.json")[0]
+
     def latest_plan_key() -> str | None:
         # A Run recomputes its Plan after a revisited Strategy or Swipes: that is a new Plan,
         # so the review (and any owner edits to the old Plan) starts again.
@@ -291,10 +310,16 @@ def create_app(
         dry_run=apply_settings["dry_run"],
         transfers_write_verified=apply_settings["transfers_write_verified"],
         latest_run_id=latest_plan_key,
+        fetch_team=fetch_current_team,
         now=now,
     )
     app.state.apply = ApplyService(
-        Path(data_dir), review=app.state.review, checkpoints=workflow, applier=applier, now=now
+        Path(data_dir),
+        review=app.state.review,
+        checkpoints=workflow,
+        applier=applier,
+        now=now,
+        actions=app.state.actions,
     )
     app.include_router(review_router, prefix="/api")
     app.include_router(settings_router, prefix="/api")

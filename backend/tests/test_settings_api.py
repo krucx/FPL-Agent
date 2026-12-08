@@ -44,6 +44,10 @@ def test_subscription_check_reports_only_safe_statuses(tmp_path, monkeypatch, di
     response = client.post("/api/settings/llm-status")
     assert response.status_code == 200
     assert response.json() == {"claude": status, "codex": status}
+    # The page shows each subscription's check as it finishes (#175).
+    progress = client.get("/api/actions/llm-check").json()
+    assert progress["status"] == "succeeded" and progress["percent"] == 100
+    assert {"Checked Claude Code", "Checked Codex"} <= set(progress["completed"])
 
 
 def test_claude_reads_the_private_token_file_again_after_setup(tmp_path, monkeypatch):

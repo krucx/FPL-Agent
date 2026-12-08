@@ -8,6 +8,7 @@ import { useSchedule } from "../preferences/useSchedule";
 import { CollapsibleSection } from "../ui/CollapsibleSection";
 import { ImageWarmupStatus } from "../ui/ImageWarmupStatus";
 import { ProgressIndicator } from "../ui/ProgressIndicator";
+import { BusyButton } from "../ui/ActionProgress";
 
 const STATUS: Record<DataSource["status"], string> = { ok: "Ready", warning: "Warning", failed: "Unavailable", disabled: "Off", pending: "Not checked" };
 
@@ -20,7 +21,8 @@ export function DataStage({ gameweek, run, positions, onStarted, onChanged }: {
   const schedule = useSchedule();
   useEffect(() => { void api<PlayersIndex>("/players").then(setPlayers).catch(() => undefined); }, []);
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
+  // The request that is starting work; the Run's own progress shows above once it runs.
+  const [busy, setBusy] = useState<string | null>(null);
   const label = (id: number) => players?.players.find((player) => player.id === id)?.web_name ?? `player ${id}`;
   const active = run?.status === "running" || run?.status === "paused";
   const dataFailed = run?.status === "failed" && (run.stages?.data === "failed" || run.failure?.stage === "fetch");
@@ -28,10 +30,10 @@ export function DataStage({ gameweek, run, positions, onStarted, onChanged }: {
   const missedSchedule = gameweek !== null && schedule?.missed_gameweek === gameweek && !active && !dataFailed;
 
   async function act(path: string, after: () => void) {
-    setBusy(true); setError("");
+    setBusy(path); setError("");
     try { await api(path, { method: "POST" }); after(); }
     catch (e) { setError((e as Error).message); }
-    finally { setBusy(false); }
+    finally { setBusy(null); }
   }
 
   const sources = run?.sources ?? [];
@@ -41,8 +43,8 @@ export function DataStage({ gameweek, run, positions, onStarted, onChanged }: {
     <section className="panel" aria-labelledby="data-heading">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 id="data-heading" className="m-0">Data</h2>
-        {!active && !dataFailed && <button type="button" className="button-primary" disabled={busy} onClick={() => void act("/runs", onStarted)}>Start now</button>}
-        {signInNeeded && <button type="button" className="button-primary" disabled={busy} onClick={() => void act(`/runs/${run.run_id}/continue`, onChanged)}>Continue</button>}
+        {!active && !dataFailed && <BusyButton className="button-primary" busy={busy === "/runs"} busyLabel="Starting the Run…" disabled={busy !== null} onClick={() => void act("/runs", onStarted)}>Start now</BusyButton>}
+        {signInNeeded && <BusyButton className="button-primary" busy={busy === `/runs/${run.run_id}/continue`} busyLabel="Checking FPL sign-in…" disabled={busy !== null} onClick={() => void act(`/runs/${run.run_id}/continue`, onChanged)}>Continue</BusyButton>}
       </div>
       <p className="muted">A Run starts here, whether you start it now or the schedule does. It fetches current FPL data and your squad, then waits for your Strategy.</p>
       {error && <p role="alert" className="error">{error}</p>}
@@ -53,7 +55,7 @@ export function DataStage({ gameweek, run, positions, onStarted, onChanged }: {
         <strong>{dataFailed ? "Required data is unavailable, so the Plan cannot be prepared." : `The Run failed at the ${run.failure.stage} step.`}</strong>
         <p>{run.failure.message}</p>
         <p>{run.failure.manual_fallback.text} <a href={run.failure.manual_fallback.url} target="_blank" rel="noreferrer">Open FPL transfers</a></p>
-        <button type="button" className="button-primary" disabled={busy} onClick={() => void act(`/runs/${run.run_id}/retry`, onChanged)}>{dataFailed ? "Retry data" : "Retry run"}</button>
+        <BusyButton className="button-primary" busy={busy === `/runs/${run.run_id}/retry`} busyLabel="Starting the retry…" disabled={busy !== null} onClick={() => void act(`/runs/${run.run_id}/retry`, onChanged)}>{dataFailed ? "Retry data" : "Retry run"}</BusyButton>
       </div>}
       {sources.length > 0 && <div className="overflow-x-auto">
         <table aria-label="Data sources" className="w-full text-left text-sm">

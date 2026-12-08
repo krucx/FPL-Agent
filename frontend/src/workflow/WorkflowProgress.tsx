@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
+import { ActionProgress } from "../ui/ActionProgress";
 import { PauseSteps, type Pause } from "./PauseSteps";
 import "./workflow-progress.css";
 
@@ -97,29 +98,23 @@ export function WorkflowProgress({ gameweek, onRunChange }: { gameweek: number |
     <div role="status" className="sr-only">{announcement}{disconnected && announcement && " Reconnecting to progress."}</div>
     {visible.length > 0 && <section aria-label="Workflow progress" className="workflow-progress">
       {disconnected && <p>Reconnecting to progress…</p>}
-      {visible.map((run) => {
-        const count = run.completed_tasks.length;
-        const percent = displayPercent(run, Math.max(0, (now - (reading?.at ?? now)) / 1000));
-        return <div key={run.run_id} className="workflow-progress-run">
-          <div className="workflow-progress-heading">
-            <h2>{heading(run)}</h2>
-            {run.gameweek !== null && <span>GW {run.gameweek}</span>}
-          </div>
-          <p>{run.detail}</p>
-          {run.pause && <PauseSteps pause={run.pause} />}
-          {(run.status === "running" || run.status === "succeeded") && <div className="workflow-progress-meter">
-            <div className="workflow-progress-track" role="progressbar" aria-label={`${run.stage} progress`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
-              <span style={percent === undefined ? undefined : { width: `${percent}%` }} />
-            </div>
-            {percent !== undefined && <span aria-hidden="true">{percent}%</span>}
-          </div>}
-          {count > 0 && <details>
-            <summary>{count} completed {count === 1 ? "task" : "tasks"}</summary>
-            <ul className="list-disc pl-5">{run.completed_tasks.map((task) => <li key={task}>{task}</li>)}</ul>
-          </details>}
-          {count > 0 && <p className="workflow-progress-latest">Latest completed · {run.completed_tasks.at(-1)}</p>}
-        </div>;
-      })}
+      {visible.map((run) => <ActionProgress
+        key={run.run_id}
+        className="workflow-progress-run"
+        title={heading(run)}
+        headingLevel={2}
+        barLabel={`${run.stage} progress`}
+        meta={run.gameweek !== null && <span>GW {run.gameweek}</span>}
+        status={run.status}
+        detail={run.detail}
+        percent={displayPercent(run, Math.max(0, (now - (reading?.at ?? now)) / 1000))}
+        completed={run.completed_tasks}
+        completedNoun="task"
+        // The status line above announces this work.
+        live={false}
+      >
+        {run.pause && <PauseSteps pause={run.pause} />}
+      </ActionProgress>)}
     </section>}
   </>;
 }

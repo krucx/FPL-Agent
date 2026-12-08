@@ -27,3 +27,16 @@ test("a preloaded page renders at once and a failed load is tried again", async 
   expect(screen.getByRole("heading", { name: "Second try" })).toBeTruthy();
   expect(load).toHaveBeenCalledTimes(2);
 });
+
+test("a chunk that fails to load says so and loads again on Retry", async () => {
+  let fail = true;
+  const Page = lazyPage(async () => {
+    if (fail) throw new Error("Failed to fetch dynamically imported module");
+    return function Loaded() { return <h1>After retry</h1>; };
+  });
+  render(<Page />);
+  expect((await screen.findByRole("alert")).textContent).toContain("Failed to fetch");
+  fail = false;
+  act(() => { screen.getByRole("button", { name: "Retry" }).click(); });
+  expect(await screen.findByRole("heading", { name: "After retry" })).toBeTruthy();
+});

@@ -28,7 +28,7 @@ const firstLoads = [
   { path: "/settings/strategy", ready: null },
 ];
 // What the first page load fetches (the entry script and its styles): 158,962 bytes before
-// Settings and the component reference were split out (#182), 138,056 after. Every chunk
+// Settings and the component reference were split out (#182), 138,115 after. Every chunk
 // together is a little larger than one file was, because each file is compressed on its own.
 const firstLoadBundleBytes = 140_000;
 const bundleBudgetBytes = 163_000;

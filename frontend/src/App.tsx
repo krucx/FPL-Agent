@@ -8,7 +8,7 @@ import { UpdatingMarker } from "./ui/UpdatingMarker";
 import { lazyPage } from "./ui/lazyPage";
 
 // Their own chunks, so the Workflow's first load does not parse them (#182). Settings is fetched
-// once the first screen is idle, so opening it from the Workflow does not wait for the network.
+// 1.5 s after the app opens, so opening it from the Workflow does not wait for the network.
 const PreferencesPage = lazyPage(() => import("./preferences/PreferencesPage").then((m) => m.PreferencesPage));
 const ComponentGallery = lazyPage(() => import("./ui/ComponentGallery").then((m) => m.ComponentGallery));
 const IDLE_PRELOAD_MS = 1_500;

@@ -1,4 +1,5 @@
 import { useEffect, useState, type ComponentType } from "react";
+import { LoadError } from "./LoadError";
 
 /**
  * A page loaded from its own chunk the first time it is shown (#182). Unlike React.lazy it does
@@ -15,13 +16,19 @@ export function lazyPage(load: () => Promise<ComponentType>) {
   ));
   function LazyPage() {
     const [Page, setPage] = useState<ComponentType | undefined>(() => loaded);
+    const [failed, setFailed] = useState<string | null>(null);
     useEffect(() => {
-      if (Page) return;
+      if (Page || failed) return;
       let current = true;
-      void preload().then((page) => { if (current) setPage(() => page); });
+      preload().then(
+        (page) => { if (current) setPage(() => page); },
+        (error: Error) => { if (current) setFailed(error.message || "The page could not be loaded."); },
+      );
       return () => { current = false; };
-    }, [Page]);
-    return Page ? <Page /> : <p className="hint" role="status">Loading…</p>;
+    }, [Page, failed]);
+    if (Page) return <Page />;
+    if (failed) return <LoadError label="Could not load this page" message={failed} onRetry={() => setFailed(null)} />;
+    return <p className="hint" role="status">Loading…</p>;
   }
   return Object.assign(LazyPage, { preload });
 }

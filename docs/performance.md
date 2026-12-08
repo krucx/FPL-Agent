@@ -173,6 +173,7 @@ contexts per screen, on an Apple M5. Before is `52fa7c0`; after is this change o
 | `GET /api/runs/latest` (finished Run) | 2.1 | 1.1 | 85,878 | 13,065 / 3,042 |
 | `PUT /api/runs/{run_id}/swipes` | 10.9 | 8.4 | 79,723 | 6,910 / 1,777 |
 | `GET /api/players` | 11.4 | 12.3 | 218,326 | 218,326 / 26,165 |
+| `GET /api/preferences/options` | 10.5 | 9.6 | 300 | 300 |
 
 - **Cold Review.** Projections, Chip advice and the optimiser took about 45 ms of the 200 ms; the
   rest was saving `review-state.json` twice, each time with `json.dump`, which writes the
@@ -183,6 +184,9 @@ contexts per screen, on an Apple M5. Before is `52fa7c0`; after is this change o
 - **Summary reads.** Every Run read, history included, leaves out the Projection of every player.
   SQLite removes it (`json_remove`) before Python decodes the document; the saved Run keeps it
   for the Retrospective. An index on `runs(started_at)` serves the newest-first reads.
+- **Options and image status** no longer decode anything large: the Run's Snapshot is decoded
+  once per process and kept, and the latest Run is read without its Projections. What remains of
+  their ~10 ms is the request thread and the Run checkpoint read.
 - **Image status** lists the photo directory once and reads the negative entries once, instead of
   reading and CRC-checking every cached photo twice. A photo is still validated when it is served.
 - **Compression.** Responses of 1 KB or more are gzipped (level 6) for clients that accept it;
@@ -190,21 +194,23 @@ contexts per screen, on an Apple M5. Before is `52fa7c0`; after is this change o
   `Cache-Control: public, max-age=31536000, immutable`; the page itself with `no-cache`.
 - **First load.** Settings and the component reference are separate chunks, loaded without
   React Suspense (its reveal throttle made a direct Settings load take 820 ms). Settings is
-  fetched once the first screen has been idle for 1.5 s. The players index (218 KB) is read only
+  fetched 1.5 s after the app opens; a chunk that fails to load says so and offers Retry. The players index (218 KB) is read only
   when Conviction bets are opened. All 19 screens' first renders took 59–125 ms and every SPA
   revisit took 22–51 ms on the replay.
 - `POST /api/plans/{plan_id}/check` was removed: nothing called it after #178, and Confirm
   approval makes the same live comparison.
 - Storage format was not the bottleneck, so it was not changed. `review-state.json` keeps a full
-  copy of the Run's Snapshot (5.3 MB on real data); saving it now takes about 15 ms. If that grows,
+  copy of the Run's Snapshot (5.3 MB on real data); saving it now takes about 15 ms. A cold
+  Review still computes projections, Chip advice and the optimiser once per Plan (about 45 ms);
+  revisits and restarts reopen the saved review. If that grows,
   storing a reference to the Run's Snapshot file instead is the owner's decision.
 
 CI budgets (`e2e/performance-budget.spec.ts`, fixture data): each API read's warmed median within
 25 ms (the agreed target is 200 ms on real data; fixture medians are 1–3 ms), now including image
 status; each first page load (Data, Plan, Approval and Settings in a new browser context) within
 1 s; Run reads without `projections` and large reads gzipped; the first-load bundle (entry
-script and styles) within 140,000 gzip bytes (138,056 measured, down from 158,962); every chunk
-together within 163,000 (162,127: each file is compressed on its own, so the split adds about
+script and styles) within 140,000 gzip bytes (138,115 measured, down from 158,962); every chunk
+together within 163,000 (162,184: each file is compressed on its own, so the split adds about
 3 KB in total).
 
 ## Regression checks and runtime panels

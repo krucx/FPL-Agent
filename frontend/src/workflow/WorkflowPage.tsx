@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api } from "../api";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { clearReviewMemoryCache, ReviewPage } from "../review/ReviewPage";
 import { SwipePage } from "../swipe/SwipePage";
 import { RetrospectivePage } from "../retro/RetrospectivePage";
@@ -22,26 +22,49 @@ export function clearWorkflowMemory() { clearWorkflowCache(); }
 export function WorkflowPage() {
   const [params] = useSearchParams();
   const navigate = useNavigate();
+  const { key: locationKey, state } = useLocation();
+  const viewedFrom: StageId | undefined = state?.viewedFrom;
+  const activeLocation = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    activeLocation.current = locationKey;
+    return () => { activeLocation.current = null; };
+  }, [locationKey]);
   const requestedStage = params.get("stage") as StageId | null;
   const requestedRun = params.get("run");
-  const { options, latest, runs, retrospectives, refreshRetrospectives, finished, refresh, ready } = useWorkflow(params.toString());
+  const watchChanges = requestedStage === "approval" || viewedFrom !== undefined;
+  const { options, latest, runs, retrospectives, refreshRetrospectives, finished, refresh, ready } = useWorkflow(params.toString(), watchChanges);
   const current = options.gameweek ?? latest?.gameweek ?? null;
   const requestedWeek = Number(params.get("gw")) || null;
   const past = requestedWeek !== null && (current === null || requestedWeek < current);
   const savedRunView = requestedRun !== null && requestedRun !== latest?.run_id;
   const archived = past || savedRunView;
   const gameweek = archived ? requestedWeek : current;
+  const run = runFor(latest, current);
+  const runStage = currentStage(run);
+  // Approval starts in the UI, before the Run has an Approval checkpoint.
+  const approvalFlow = !archived && requestedStage === "approval" && params.get("follow") === "1";
+  const canOpenApproval = !archived && runStage === "plan" && run?.status === "done";
+  const activeStage = approvalFlow && canOpenApproval ? "approval" : runStage;
 
-  const href = (stage: StageId) => {
-    const next = new URLSearchParams();
+  const href = (stage: StageId, existing?: URLSearchParams) => {
+    const next = new URLSearchParams(existing);
+    for (const key of ["gw", "stage", "run", "follow"]) next.delete(key);
     if (archived && requestedWeek !== null) next.set("gw", String(requestedWeek));
-    next.set("stage", stage);
+    if (archived || stage !== runStage) next.set("stage", stage);
+    if (stage === "approval" && canOpenApproval) next.set("follow", "1");
     if (archived && requestedRun !== null) next.set("run", requestedRun);
-    return `/?${next}`;
+    return next.size ? `/?${next}` : "/";
   };
   const go = (stage: StageId) => navigate(href(stage));
+  const onAdvanced = async () => {
+    clearReviewMemoryCache();
+    await refresh();
+    // A response may arrive after the owner has navigated elsewhere.
+    if (requestedStage !== null && !approvalFlow && activeLocation.current === locationKey) {
+      navigate("/", { replace: true });
+    }
+  };
 
-  const run = runFor(latest, current);
   const weekRuns = archived ? (runs ?? []).filter((item) => item.gameweek === gameweek) : [];
   // A notification can name a specific Run. The Gameweek selector uses the approved Plan or the newest.
   const savedRun = requestedRun !== null
@@ -49,17 +72,21 @@ export function WorkflowPage() {
     : weekRuns.find((item) => item.approved && item.plan) ?? weekRuns.find((item) => item.plan);
   const stages = archived
     ? pastWeekStages({ runs: weekRuns.length > 0, plan: Boolean(savedRun), retrospective: gameweek === null ? undefined : retrospectives[gameweek] })
-    : currentWeekStages(run, current === null ? undefined : retrospectives[current]);
+    : currentWeekStages(run, current === null ? undefined : retrospectives[current], activeStage);
   // Data is the recovery stage for the current Run. Superseded Runs can be inspected in history.
-  const fallback = archived ? (requestedRun !== null && requestedStage === "data" ? "runs" : "plan") : currentStage(run);
-  const selected = stages.some((stage) => stage.id === requestedStage) ? requestedStage! : fallback;
+  const fallback = archived ? (requestedRun !== null && requestedStage === "data" ? "runs" : "plan") : activeStage;
+  const selected = !approvalFlow && stages.some((stage) => stage.id === requestedStage) ? requestedStage! : fallback;
+  const runMoved = ready && !archived && viewedFrom !== undefined && viewedFrom !== activeStage && selected !== activeStage;
 
-  // Pin the opening stage in the address, so a finishing Run does not swap the content away.
-  // A link to the current Run drops its Run id, so a newer Run does not turn it into a saved view.
-  const followedCurrent = requestedRun !== null && !archived;
+  // The root follows the Run's checkpoint, including after a reload.
+  // Drop a current Run's id so a later Run doesn't turn the link into an archive view.
+  const shouldReplace = selected !== requestedStage && (archived || requestedStage !== null)
+    || (!archived && requestedStage === runStage && viewedFrom === undefined)
+    || (!archived && requestedRun !== null);
+  const canonical = shouldReplace ? href(selected, params) : null;
   useEffect(() => {
-    if (ready && (requestedStage !== selected || followedCurrent)) navigate(href(selected), { replace: true });
-  }, [ready, requestedStage, selected, followedCurrent]);
+    if (ready && canonical) navigate(canonical, { replace: true });
+  }, [ready, canonical, navigate]);
 
   const weeks = current === null ? [] : Array.from({ length: current }, (_, index) => current - index);
   return <div className="workflow">
@@ -74,12 +101,16 @@ export function WorkflowPage() {
       </label>}
     </header>
     {ready && <StageMap stages={stages} selected={selected} href={(stage) => href(stage)} />}
+    <div className={runMoved ? "panel flex flex-wrap items-center justify-between gap-2" : "sr-only"}>
+      <p role="status" className="m-0">{runMoved && `Run moved to ${LABELS[activeStage]}.`}</p>
+      {runMoved && <Link className="button-secondary" to="/">Go there</Link>}
+    </div>
     <WorkflowProgress gameweek={gameweek} onRunChange={refresh} />
     {!ready ? <p role="status">Loading…</p> :
       <section className="workflow-stage-content" aria-label={`${stages.find((stage) => stage.id === selected)!.label} stage`}>
         {archived
           ? <PastStage stage={selected} gameweek={gameweek} runId={requestedRun} savedRun={savedRun} loading={runs === null} onReviewChanged={refreshRetrospectives} />
-          : <CurrentStage stage={selected} gameweek={current} run={run} retrospectives={retrospectives} positions={options.positions} finished={finished} go={go} refresh={refresh} onReviewChanged={refreshRetrospectives} />}
+          : <CurrentStage stage={selected} gameweek={current} run={run} retrospectives={retrospectives} positions={options.positions} finished={finished} go={go} refresh={refresh} onAdvanced={onAdvanced} onReviewChanged={refreshRetrospectives} />}
       </section>
     }
   </div>;
@@ -93,15 +124,15 @@ function PastStage({ stage, gameweek, runId, savedRun, loading, onReviewChanged 
   return <SavedPlan plan={savedRun.plan} startedAt={savedRun.started_at} approved={Boolean(savedRun.approved)} />;
 }
 
-function CurrentStage({ stage, gameweek, run, retrospectives, positions, finished, go, refresh, onReviewChanged }: {
+function CurrentStage({ stage, gameweek, run, retrospectives, positions, finished, go, refresh, onAdvanced, onReviewChanged }: {
   stage: StageId; gameweek: number | null; run: Run | null; retrospectives: Record<number, RetroState>;
   positions: Parameters<typeof DataStage>[0]["positions"]; finished: number;
-  go: (stage: StageId) => void; refresh: () => void; onReviewChanged: () => void;
+  go: (stage: StageId) => void; refresh: () => void; onAdvanced: () => void; onReviewChanged: () => void;
 }) {
-  if (stage === "data") return <DataStage gameweek={gameweek} run={run} positions={positions} onStarted={() => { clearReviewMemoryCache(); refresh(); }} onChanged={() => { clearReviewMemoryCache(); refresh(); }} />;
+  if (stage === "data") return <DataStage gameweek={gameweek} run={run} positions={positions} onStarted={onAdvanced} onChanged={onAdvanced} />;
   if (stage === "prior_retrospective" && run?.prior_retrospective_gameweek) {
     return <PriorRetrospectiveStage key={run.run_id} run={run} reviewed={retrospectives[run.prior_retrospective_gameweek] === "done"} onReviewChanged={onReviewChanged}
-      onContinued={() => { clearReviewMemoryCache(); go("strategy"); refresh(); }} />;
+      onContinued={onAdvanced} />;
   }
   if ((stage === "strategy" || stage === "swipes") && run?.stages?.prior_retrospective === "waiting") {
     return <Locked message={`Review Gameweek ${run.prior_retrospective_gameweek}'s Retrospective first, or acknowledge continuing without it.`} action="Go to Prior Retrospective" onAction={() => go("prior_retrospective")} />;
@@ -109,10 +140,10 @@ function CurrentStage({ stage, gameweek, run, retrospectives, positions, finishe
   if (stage === "swipes" && run?.stages?.data === "waiting") {
     return <Locked message="Sign in to FPL and press Continue in Data first. It prepares the Shortlist." action="Go to Data" onAction={() => go("data")} />;
   }
-  if (stage === "strategy") return <StrategyStage run={run} onChanged={() => { clearReviewMemoryCache(); refresh(); }} />;
+  if (stage === "strategy") return <StrategyStage run={run} onChanged={onAdvanced} />;
   if (stage === "swipes") {
     if (!run) return <Locked message="Start a Run in Data first. It prepares the Shortlist." action="Go to Data" onAction={() => go("data")} />;
-    if (run.stages?.strategy === "waiting") return <BypassStrategy run={run} onChanged={() => { clearReviewMemoryCache(); refresh(); }} go={go} />;
+    if (run.stages?.strategy === "waiting") return <BypassStrategy run={run} onChanged={onAdvanced} go={go} />;
     const swipes = run.stages?.swipes;
     if (run.status === "running" && (swipes === "pending" || swipes === "running" || swipes === "stale")) return <p className="panel" role="status">Preparing the Shortlist…</p>;
     return <SwipePage onRunChange={refresh} onOpenPlan={() => go("plan")} />;
@@ -121,10 +152,7 @@ function CurrentStage({ stage, gameweek, run, retrospectives, positions, finishe
   // An approved Plan stays open while its Apply waits for an FPL read-back (the Run is paused).
   if (stage === "plan" && !run?.approved && !(run?.status === "done" && (!run.stages || run.stages.plan === "done"))) return <PlanNotReady run={run} go={go} />;
   if (stage === "plan" || stage === "approval") {
-    return <ReviewPage key={finished} view={stage} onView={(view) => go(view)} onEdited={refresh} onApproved={() => {
-      go("apply");
-      refresh();
-    }} />;
+    return <ReviewPage key={finished} view={stage} onView={go} onEdited={refresh} onApproved={onAdvanced} />;
   }
   if (stage === "apply") {
     if (!run?.approved) return <Locked message="Approve the Plan before Apply." action="Go to Plan" onAction={() => go("plan")} />;

@@ -70,7 +70,7 @@ const sources = [
 const stages = (patch: Record<string, string>) => ({ data: "done", strategy: "done", swipes: "done", plan: "done", ...patch });
 const atStrategy = () => run({ status: "paused", plan: null, stage: "strategy", stages: stages({ strategy: "waiting", swipes: "pending", plan: "pending" }), sources, strategy_override: null });
 
-test("with no Run, Data offers a single Start now action that begins at Data", async () => {
+test("with no Run, Data offers a single Start now action and follows the Run to Strategy", async () => {
   const user = userEvent.setup();
   routes["GET /api/runs/latest"] = () => ({ status: 404, json: { detail: "no Run yet" } });
   routes["POST /api/runs"] = () => ({ json: { run_id: "r14" } });
@@ -80,7 +80,8 @@ test("with no Run, Data offers a single Start now action that begins at Data", a
   routes["GET /api/runs/latest"] = () => ({ json: atStrategy() });
   await user.click(start);
   expect(calls).toContain("POST /api/runs");
-  expect(await screen.findByRole("table", { name: "Data sources" })).toBeTruthy();
+  expect(await screen.findByRole("region", { name: "Strategy stage" })).toBeTruthy();
+  expect((await stageLink("Strategy")).getAttribute("aria-current")).toBe("step");
 });
 
 test("a missed schedule in Data waits for the owner to start the Run", async () => {
@@ -95,7 +96,7 @@ test("a missed schedule in Data waits for the owner to start the Run", async () 
   expect(calls).not.toContain("POST /api/runs");
   routes["GET /api/runs/latest"] = () => ({ json: atStrategy() });
   await user.click(screen.getByRole("button", { name: "Start now" }));
-  expect(await screen.findByRole("link", { name: "Continue to Strategy" })).toBeTruthy();
+  expect(await screen.findByRole("button", { name: "Continue with this Strategy" })).toBeTruthy();
   expect(calls.filter((call) => call === "POST /api/runs")).toHaveLength(1);
 });
 
@@ -128,14 +129,20 @@ test("unavailable required data blocks the Plan and can be retried", async () =>
 
 test("Strategy shows the saved default and continuing unchanged keeps it", async () => {
   const user = userEvent.setup();
-  routes["GET /api/runs/latest"] = () => ({ json: atStrategy() });
-  routes["POST /api/runs/r14/strategy"] = () => ({ json: run({ status: "running", plan: null, stage: "swipes", stages: stages({ swipes: "running", plan: "pending" }) }) });
+  let latest = atStrategy();
+  routes["GET /api/runs/latest"] = () => ({ json: latest });
+  routes["POST /api/runs/r14/strategy"] = () => {
+    latest = run({ status: "running", plan: null, stage: "swipes", stages: stages({ swipes: "running", plan: "pending" }) });
+    return { json: latest };
+  };
   open();
   expect((await stageLink("Strategy")).getAttribute("aria-current")).toBe("step");
   expect(await screen.findByText("Back secure starters.")).toBeTruthy();
   expect(screen.getByText("Saved default")).toBeTruthy();
   await user.click(screen.getByRole("button", { name: "Continue with this Strategy" }));
   expect(bodies["POST /api/runs/r14/strategy"]).toEqual({});
+  expect(await screen.findByRole("region", { name: "Swipes stage" })).toBeTruthy();
+  expect((await stageLink("Swipes")).getAttribute("aria-current")).toBe("step");
 });
 
 test("a Gameweek-only Strategy override is sent with the Run and never saved to Settings", async () => {
@@ -164,12 +171,19 @@ test("an active override is shown as this Gameweek's Strategy", async () => {
 
 test("changing Strategy after Swipes warns that later stages become stale", async () => {
   const user = userEvent.setup();
-  routes["POST /api/runs/r14/strategy"] = () => ({ json: run({ status: "running", stage: "swipes", stages: stages({ swipes: "stale", plan: "stale" }) }) });
-  open("/?stage=strategy");
+  routes["POST /api/runs/r14/strategy"] = () => {
+    const recomputing = run({ status: "running", stage: "swipes", stages: stages({ swipes: "stale", plan: "stale" }) });
+    routes["GET /api/runs/latest"] = () => ({ json: recomputing });
+    return { json: recomputing };
+  };
+  open();
+  await user.click(await stageLink("Strategy"));
   await user.click(await screen.findByRole("button", { name: "Change for this Gameweek" }));
   expect(screen.getByText(/Swipes and the Plan become stale/)).toBeTruthy();
   await user.click(screen.getByRole("button", { name: "Use for this Gameweek" }));
   expect(calls).toContain("POST /api/runs/r14/strategy");
+  expect(await screen.findByRole("region", { name: "Swipes stage" })).toBeTruthy();
+  expect((await stageLink("Swipes")).getAttribute("aria-current")).toBe("step");
 });
 
 test("the stage map names stale and bypassed stages", async () => {

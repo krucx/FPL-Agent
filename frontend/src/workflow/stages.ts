@@ -34,10 +34,10 @@ export function currentStage(run: Run | null): StageId {
   return run.shortlist?.length ? "plan" : "data";
 }
 
-export function currentWeekStages(run: Run | null, retrospective?: RetroState): Stage[] {
+export function currentWeekStages(run: Run | null, retrospective: RetroState | undefined, activeStage: StageId): Stage[] {
   // The prior Retrospective appears only for a Run that showed it.
   const ids = CURRENT_WEEK.filter((id) => id !== "prior_retrospective" || run?.stages?.prior_retrospective);
-  const current = ids.indexOf(currentStage(run));
+  const current = ids.indexOf(activeStage);
   return ids.map((id, index) => {
     const status = RUN_STAGES.includes(id as WorkflowStage) ? run?.stages?.[id as WorkflowStage] : undefined;
     const state: StageState = id === "retrospective" && retrospective ? retrospectiveState(retrospective)

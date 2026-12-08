@@ -28,9 +28,8 @@ test("run, review, approve, then Apply only through its own confirmation (dry ru
   const startResponse = await started;
   const { run_id: runId } = await startResponse.json();
   // Data, then the Run waits for Strategy; continuing unchanged keeps the saved default.
-  const sources = page.getByRole("table", { name: "Data sources" });
-  await expect(sources.getByRole("row", { name: /Your FPL team/ }).getByText("Ready")).toBeVisible();
-  await page.getByRole("link", { name: "Continue to Strategy" }).click();
+  const strategy = page.getByRole("region", { name: "Strategy stage" });
+  await expect(strategy).toBeVisible();
   await page.getByRole("button", { name: "Continue with this Strategy" }).click();
   await page.waitForResponse(async (response) => response.url().endsWith("/api/runs/latest") && (await response.json()).run_id === runId && (await response.json()).status === "done");
   await page.getByRole("navigation", { name: "Gameweek stages" }).getByRole("link", { name: /^Data/ }).click();

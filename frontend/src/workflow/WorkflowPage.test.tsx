@@ -155,6 +155,27 @@ test("shows one stage at a time and completed stages can be revisited", async ()
   expect(screen.queryByText("Back secure starters.")).toBeNull();
 });
 
+test("a background stage change leaves a completed stage open until the owner follows the Run", async () => {
+  const user = userEvent.setup();
+  let latest = run({ status: "running", stage: "strategy", stages: { data: "done", strategy: "running" } });
+  routes["GET /api/runs/latest"] = () => ({ json: latest });
+  open();
+  const map = await stageMap();
+  await user.click(within(map).getByRole("link", { name: "Data Done" }));
+  await screen.findByRole("region", { name: "Data stage" });
+  expect(screen.queryByRole("link", { name: "Go there" })).toBeNull();
+
+  latest = run({ status: "paused", plan: null, stage: "swipes", stages: { data: "done", strategy: "done", swipes: "waiting" } });
+  const follow = await screen.findByRole("link", { name: "Go there" }, { timeout: 3500 });
+  expect(screen.getByText("Run moved to Swipes.").getAttribute("role")).toBe("status");
+  expect(screen.getByRole("region", { name: "Data stage" })).toBeTruthy();
+  expect(within(map).getByRole("link", { name: "Swipes Current" }).getAttribute("aria-current")).toBe("step");
+
+  await user.click(follow);
+  await screen.findByRole("region", { name: "Swipes stage" });
+  expect(screen.queryByRole("link", { name: "Go there" })).toBeNull();
+});
+
 test("a Run waiting for Swipes makes Swipes the current stage", async () => {
   routes["GET /api/runs/latest"] = () => ({ json: run({ status: "paused", plan: null }) });
   open();
@@ -188,11 +209,15 @@ test("Approval moves on to Apply, which keeps the checklist when stages are revi
   const user = userEvent.setup();
   open("/?stage=plan");
   await user.click(await screen.findByRole("button", { name: "Approve" }));
-  routes["GET /api/runs/latest"] = () => ({ json: run({ approved: true, apply_outcome: { plan_id: "plan1", phase: "approved" } }) });
+  const map = await stageMap();
+  expect(within(map).getByRole("link", { name: /^Approval/ }).getAttribute("aria-current")).toBe("step");
+  routes["POST /api/plans/plan1/approve"] = () => {
+    routes["GET /api/runs/latest"] = () => ({ json: run({ approved: true, apply_outcome: { plan_id: "plan1", phase: "approved" } }) });
+    return { json: applyState() };
+  };
   await user.click(await screen.findByRole("button", { name: "Confirm approval" }));
   expect(await screen.findByRole("checkbox", { name: /Make the transfer/ })).toBeTruthy();
   expect(calls.filter((call) => call.startsWith("POST /api/apply"))).toEqual([]);
-  const map = await stageMap();
   await waitFor(() => expect(within(map).getByRole("link", { name: /^Apply/ }).getAttribute("aria-current")).toBe("step"));
   expect(within(map).getByRole("link", { name: /^Approval/ }).textContent).toContain("Done");
   await user.click(within(map).getByRole("link", { name: /^Data/ }));
@@ -201,12 +226,20 @@ test("Approval moves on to Apply, which keeps the checklist when stages are revi
 });
 
 test("a verified Apply completes the Apply stage and moves on to the Retrospective", async () => {
-  routes["GET /api/runs/latest"] = () => ({ json: run({ approved: true, apply_outcome: { plan_id: "plan1", phase: "verified", status: "matched" } }) });
-  open();
+  const user = userEvent.setup();
+  let latest = run({ approved: true, apply_outcome: { plan_id: "plan1", phase: "approved" } });
+  routes["GET /api/runs/latest"] = () => ({ json: latest });
+  routes["POST /api/apply/check"] = () => {
+    latest = run({ approved: true, apply_outcome: { plan_id: "plan1", phase: "verified", status: "matched" } });
+    return { json: applyState({ phase: "verified" }) };
+  };
+  open("/?stage=apply");
+  await user.click(await screen.findByRole("button", { name: "Check FPL" }));
+  expect(await screen.findByRole("region", { name: "Retrospective stage" })).toBeTruthy();
   const map = await stageMap();
-  await waitFor(() => expect(within(map).getByRole("link", { name: /^Retrospective/ }).getAttribute("aria-current")).toBe("step"));
+  expect(within(map).getByRole("link", { name: /^Retrospective/ }).getAttribute("aria-current")).toBe("step");
   expect(within(map).getByRole("link", { name: /^Apply/ }).textContent).toContain("Done");
-})
+});
 
 test("the Gameweek selector opens a past week's saved Plan read-only", async () => {
   const user = userEvent.setup();

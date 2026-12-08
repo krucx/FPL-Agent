@@ -138,6 +138,7 @@ function AgentSettingsSection({ active }: { active: string }) {
       <p className="hint">The main Run remains at 24 hours before the Deadline; the Plan re-check stays at 3 hours.</p>
     </>}
     {active === "ai" && <>
+      <LlmStatus />
       <label className="agent-setting-field">Backend order <select aria-label="Backend order" value={settings.backend_order.join(",")} onChange={(e) => void save({ backend_order: e.target.value.split(",") })}><option value="claude,codex">Claude Code, then Codex</option><option value="codex,claude">Codex, then Claude Code</option></select></label>
       <label className="agent-setting-field">LLM calls per Run <input type="number" aria-label="LLM calls per Run" min={1} max={50} value={callCapDraft} onChange={(e) => setCallCapDraft(e.target.value)} onBlur={() => { const value = Number(callCapDraft); if (Number.isInteger(value) && value >= 1 && value <= 50) void save({ call_cap: value }); else setCallCapDraft(String(settings.call_cap)); }} /></label>
       <label className="agent-setting-field">Retry cap <input type="number" aria-label="Retry cap" min={0} max={10} value={retryCapDraft} onChange={(e) => setRetryCapDraft(e.target.value)} onBlur={() => { const value = Number(retryCapDraft); if (Number.isInteger(value) && value >= 0 && value <= 10) void save({ retry_cap: value }); else setRetryCapDraft(String(settings.retry_cap)); }} /></label>
@@ -155,6 +156,52 @@ function AgentSettingsSection({ active }: { active: string }) {
     {error && <p className="inline-error" role="alert">Not saved: {error}</p>}{undo && <div className="save-toast" role="status"><span>Saved</span><button type="button" onClick={() => { void save(undo); setUndo(null); }}>Undo</button></div>}
     <Dialog.Root open={confirmDryRun} onOpenChange={setConfirmDryRun}><Dialog.Portal><Dialog.Overlay className="dialog-overlay"/><Dialog.Content className="settings-dialog"><Dialog.Title>Allow real FPL writes?</Dialog.Title><Dialog.Description>Turning off dry-run means the agent will be able to write changes to your real FPL team after you approve a Plan.</Dialog.Description><div className="dialog-actions"><Dialog.Close asChild><button type="button" className="button-secondary">Cancel</button></Dialog.Close><button type="button" className="button-primary" onClick={() => { setConfirmDryRun(false); void save({ dry_run: false, confirm_live_writes: true }); }}>Turn off dry-run</button></div></Dialog.Content></Dialog.Portal></Dialog.Root>
   </section>;
+}
+
+const providerStatusLabel = {
+  available: "Available",
+  cli_missing: "CLI missing",
+  not_logged_in: "Sign-in required",
+  token_expired: "Sign-in expired",
+  usage_limit: "Usage limit reached",
+  unavailable: "Check failed",
+};
+
+type SubscriptionStatus = Record<"claude" | "codex", keyof typeof providerStatusLabel>;
+
+function LlmStatus() {
+  const [statuses, setStatuses] = useState<SubscriptionStatus | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [failed, setFailed] = useState(false);
+
+  async function check() {
+    setChecking(true);
+    setFailed(false);
+    setStatuses(null);
+    try {
+      setStatuses(await api<SubscriptionStatus>("/settings/llm-status", { method: "POST" }));
+    } catch {
+      setFailed(true);
+    } finally {
+      setChecking(false);
+    }
+  }
+
+  return <div className="agent-status">
+    <strong>LLM subscriptions</strong>
+    <div aria-live="polite">
+      {failed && <span>Could not check the subscriptions. Try again.</span>}
+      {statuses && <>
+        <div>Claude Code · {providerStatusLabel[statuses.claude]}</div>
+        <div>Codex · {providerStatusLabel[statuses.codex]}</div>
+        {Object.values(statuses).some((s) => s === "not_logged_in" || s === "token_expired") &&
+          <p className="hint">Run <code>make llm-login</code> to set up or renew sign-in.</p>}
+      </>}
+    </div>
+    <button type="button" className="button-secondary" onClick={() => void check()} disabled={checking}>
+      {checking ? "Checking subscriptions…" : "Check subscriptions"}
+    </button>
+  </div>;
 }
 
 function Strategy({ prefs, presets, help, setHelp, onText, onTextBlur, onPreset }: { prefs: Preferences; presets: Preset[]; help: string | null; setHelp: (key: string | null) => void; onText: (text: string) => void; onTextBlur: () => void; onPreset: (key: string) => void }) {

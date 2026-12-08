@@ -8,5 +8,7 @@ data
 **/.pytest_cache
 **/test-results
 **/playwright-report
+**/claude-oauth-token
+**/auth.json
 docs
 evals

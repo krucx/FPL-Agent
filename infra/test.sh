@@ -12,7 +12,7 @@ if command -v docker >/dev/null 2>&1; then
   [ "$eval_services" = "backend grafana phoenix prometheus tempo " ] || { echo "unexpected evaluation services: $eval_services"; exit 1; }
 fi
 grep -q 'FPL_DRY_RUN: "1"' ../compose.yaml
-grep -q '127.0.0.1:8080:8000' ../compose.yaml
+grep -Fq '127.0.0.1:${FPL_APP_PORT:-8080}:8000' ../compose.yaml
 grep -q 'FPL_CREDENTIAL_DIR' ../compose.yaml
 if grep -Eq 'restart:|FPL_NOTIFICATION_QUEUE_DIR' ../compose.yaml; then
   echo "Compose starts manually and does not queue host notifications"; exit 1

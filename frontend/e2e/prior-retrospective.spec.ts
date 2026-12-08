@@ -11,7 +11,6 @@ test("review the same prior Retrospective from both Gameweeks and acknowledge By
   test.setTimeout(90_000);
   await page.goto("/?stage=data");
   await page.getByRole("button", { name: "Start now" }).click();
-  await page.getByRole("link", { name: "Review Gameweek 13 Retrospective" }).click();
   const gate = page.getByRole("region", { name: "Prior Retrospective stage" });
   const report = gate.getByRole("button", { name: /Gameweek 13 · Points and decisions/ });
   await expect(report).toBeVisible();
@@ -61,7 +60,6 @@ test("review the same prior Retrospective from both Gameweeks and acknowledge By
   await expect.poll(async () => (await latest()).status, { timeout: 30_000 }).toBe("done");
   await page.goto("/?stage=data");
   await page.getByRole("button", { name: "Start now" }).click();
-  await page.getByRole("link", { name: "Review Gameweek 13 Retrospective" }).click();
   await gate.getByRole("button", { name: "Done", exact: true }).click();
   await gate.getByRole("button", { name: "Continue to Strategy" }).click();
   await expect(page.getByRole("button", { name: "Continue with this Strategy" })).toBeVisible();

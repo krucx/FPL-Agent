@@ -52,5 +52,6 @@ test("Run progress is stage-based, accessible and responsive", async ({ page }) 
   const tablet = await page.evaluate(() => ({ viewport: document.documentElement.clientWidth, content: Math.max(document.body.scrollWidth, document.documentElement.scrollWidth) }));
   expect(tablet.content).toBeLessThanOrEqual(tablet.viewport);
   completeRun = true;
-  await expect(page.getByRole("link", { name: "Open the proposed Plan" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Plan stage" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Plan Current" })).toHaveAttribute("aria-current", "step");
 });

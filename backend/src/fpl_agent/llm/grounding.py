@@ -17,7 +17,8 @@ from fpl_agent.chips.model import label
 from fpl_agent.snapshot import Snapshot
 
 _NUMBER = re.compile(r"\d+(?:\.\d+)?")
-_WORD = re.compile(r"[A-Z][\w.'’-]*")
+# Treat the FPL statistic as one token so it can be allowed where its value is supplied.
+_WORD = re.compile(r"\bxGI\b|[A-Z][\w.'’-]*")
 _SENTENCE_START = re.compile(r"(?:^|[.!?:;]\s+|\n)\s*$")
 _BASE_NAMES = {"Gameweek", "GW", "FPL", "Swipe", "Plan", "Snapshot", "Horizon", "Deadline", "I"}
 

@@ -27,6 +27,7 @@ class ProviderStatus(StrEnum):
     NOT_LOGGED_IN = "not_logged_in"
     TOKEN_EXPIRED = "token_expired"
     USAGE_LIMIT = "usage_limit"
+    TIMED_OUT = "timed_out"
     UNAVAILABLE = "unavailable"
 
 
@@ -52,6 +53,10 @@ class UsageLimitError(BackendError):
     """The subscription or free tier is out of quota."""
 
     status = ProviderStatus.USAGE_LIMIT
+
+
+class BackendTimeoutError(BackendError):
+    status = ProviderStatus.TIMED_OUT
 
 
 @dataclass(frozen=True)
@@ -114,7 +119,9 @@ def run_subprocess(
         )
     except FileNotFoundError:
         raise CliMissingError(f"{argv[0]} CLI is missing") from None
-    except (OSError, subprocess.TimeoutExpired) as e:
+    except subprocess.TimeoutExpired:
+        raise BackendTimeoutError(f"{argv[0]} timed out") from None
+    except OSError as e:
         raise BackendError(f"{argv[0]} could not run: {type(e).__name__}") from None
     return ProcResult(p.returncode, p.stdout, p.stderr)
 
@@ -279,6 +286,8 @@ class OpenAICompatBackend:
         try:
             with httpx.Client(transport=self._transport, timeout=self._timeout) as c:
                 r = c.post(self._url, json=body, headers={"Authorization": f"Bearer {self._key()}"})
+        except httpx.TimeoutException:
+            raise BackendTimeoutError(f"{self.name} timed out") from None
         except httpx.HTTPError as e:
             raise BackendError(f"{self.name} request failed: {type(e).__name__}") from e
         if r.status_code == 429:

@@ -15,7 +15,12 @@ from typing import Any
 
 from fpl_agent.llm.grounding import check_grounding
 from fpl_agent.llm.prompts import load_prompt
-from fpl_agent.llm.router import LlmUnavailable, Router, SubscriptionSetupRequired
+from fpl_agent.llm.router import (
+    TIME_BUDGET_NOTICE,
+    LlmUnavailable,
+    Router,
+    SubscriptionSetupRequired,
+)
 from fpl_agent.snapshot import Snapshot
 from fpl_agent.workflow.preferences import Preferences, Rules, merge_rules
 
@@ -95,7 +100,7 @@ def interpret_preferences(
     text = prefs.strategy.strip()
     if not text:
         return Interpretation(merge_rules(prefs, {}, snap.gameweek), None)
-    reason = "the time budget for LLM calls ran out"
+    reason = TIME_BUDGET_NOTICE
     if router is not None:
         try:
             prompt = load_prompt(PROMPT_NAME, prompt_version)
@@ -134,7 +139,7 @@ def _fallback(
             "bans": last_good.output.get("bans", []) if same_gw else [],
         }
         used = f"the rules last interpreted on {last_good.at} plus your saved presets"
-    notice = f"Your strategy text could not be interpreted ({reason}); this Plan uses {used}."
+    notice = f"Your strategy text could not be interpreted. This Plan uses {used}. {reason}"
     return Interpretation(merge_rules(prefs, output, snap.gameweek), None, [notice])
 
 

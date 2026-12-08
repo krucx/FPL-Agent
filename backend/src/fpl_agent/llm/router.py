@@ -22,6 +22,27 @@ from fpl_agent.llm.backends import Backend, BackendError, ProviderStatus, UsageL
 from fpl_agent.telemetry import llm_cost, record_llm_metrics
 
 MAX_GROUNDING_ATTEMPTS = 2
+TIME_BUDGET_NOTICE = (
+    "The Run's time budget for LLM calls was used up. Start a fresh Run to try again."
+)
+
+_SETUP_FAILURES = {
+    ProviderStatus.CLI_MISSING,
+    ProviderStatus.NOT_LOGGED_IN,
+    ProviderStatus.TOKEN_EXPIRED,
+}
+_RECOVERY = {
+    ProviderStatus.CLI_MISSING: ("CLI missing", "Rebuild the backend with make up"),
+    ProviderStatus.NOT_LOGGED_IN: ("sign-in required", "Run make llm-login"),
+    ProviderStatus.TOKEN_EXPIRED: ("sign-in expired", "Run make llm-login"),
+    ProviderStatus.USAGE_LIMIT: ("usage limit reached", "Try again or wait for the limit to reset"),
+    ProviderStatus.TIMED_OUT: (
+        "timed out",
+        "Check the connection and retry the Plan from Strategy",
+    ),
+    ProviderStatus.UNAVAILABLE: ("request failed", "Check subscriptions in Settings and try again"),
+}
+_PROVIDER_LABELS = {"claude": "Claude Code", "codex": "Codex"}
 
 
 class LlmUnavailable(Exception):
@@ -102,6 +123,10 @@ class Router:
         self._retries = 0
         self._exhausted: set[str] = set()
 
+    def restore_call_count(self, previous_calls: int) -> None:
+        """Carry the Run's consumed call budget into a new router after a checkpoint."""
+        self._calls = previous_calls
+
     def call(
         self,
         node: str,
@@ -118,35 +143,42 @@ class Router:
         chain = self.config.nodes[node].providers
         rejections = 0
         text = prompt
+
+        def validate(data: Any) -> list[str]:
+            if validator is None:
+                return []
+            if on_grounding_check:
+                on_grounding_check()
+            if self.tracer is None:
+                return validator(data)
+            with self.tracer.start_as_current_span("grounding.validate") as span:
+                problems = validator(data)
+                span.set_attribute("grounding.valid", not problems)
+                span.set_attribute("grounding.rejected", bool(problems))
+                return problems
+
         while True:
-            outcome, result = self._attempt(
-                node, chain, text, prompt_version, prompt_name or node, system, schema
+            result, problems = self._attempt(
+                node, chain, text, prompt_version, prompt_name or node, system, schema, validate
             )
-            if result is not None and validator is not None:
-                if on_grounding_check:
-                    on_grounding_check()
-                if self.tracer is None:
-                    problems = validator(result.data)
-                else:
-                    with self.tracer.start_as_current_span("grounding.validate") as span:
-                        problems = validator(result.data)
-                        span.set_attribute("grounding.valid", not problems)
-                        span.set_attribute("grounding.rejected", bool(problems))
-                if problems:
-                    self._amend(outcome, "ungrounded")
-                    rejections += 1
-                    if rejections >= MAX_GROUNDING_ATTEMPTS:
-                        raise GroundingRejected("output was ungrounded twice; no narrative")
-                    text = _with_feedback(prompt, problems, grounding_retry_template)
-                    self._use_retry()
-                    continue
             if result is not None:
                 return result
-            self._use_retry()  # invalid output: try again
+            if problems:
+                rejections += 1
+                if rejections >= MAX_GROUNDING_ATTEMPTS:
+                    raise GroundingRejected(
+                        "The model's replies failed the FPL data checks. Try again to "
+                        "generate a grounded reply."
+                    )
+                text = _with_feedback(prompt, problems, grounding_retry_template)
+            self._use_retry()
 
     def _use_retry(self) -> None:
         if self._retries >= self.config.retry_cap:
-            raise RetryCapReached("retry cap reached; continue with no narrative")
+            raise RetryCapReached(
+                "The LLM retry cap was used up after replies failed validation. "
+                "Try again with a fresh Run or raise the retry cap in Settings."
+            )
         self._retries += 1
 
     def _attempt(
@@ -158,14 +190,20 @@ class Router:
         prompt_name: str,
         system: str | None,
         schema: dict[str, Any] | None,
-    ) -> tuple[CallRecord, RouterResult | None]:
-        failures: set[ProviderStatus] = set()
+        validate: Callable[[Any], list[str]],
+    ) -> tuple[RouterResult | None, list[str]]:
+        failures: dict[str, ProviderStatus] = {}
+        invalid_reply = False
+        grounding_problems: list[str] = []
         for choice in chain:
             if choice.provider in self._exhausted:
-                failures.add(ProviderStatus.USAGE_LIMIT)
+                failures[choice.provider] = ProviderStatus.USAGE_LIMIT
                 continue
             if self._calls >= self.config.call_cap:
-                raise CallCapReached("LLM call cap reached; continue with no narrative")
+                raise CallCapReached(
+                    "The LLM call cap was used up. Start a fresh Run or raise the call cap "
+                    "in Settings."
+                )
             self._calls += 1
             backend = self.backends[choice.provider]
             span_scope = (
@@ -183,20 +221,27 @@ class Router:
                     outcome = "ok"
                 except UsageLimitError:
                     outcome = "usage_limit"
-                    failures.add(ProviderStatus.USAGE_LIMIT)
+                    failures[choice.provider] = ProviderStatus.USAGE_LIMIT
                     self._exhausted.add(choice.provider)
                 except BackendError as e:
-                    failures.add(e.status)
+                    failures[choice.provider] = e.status
                     outcome = "error"
                 except ValueError:
                     outcome = "invalid_output"
+                latency = self.clock() - start
+                if outcome == "ok":
+                    problems = validate(data)
+                    if problems:
+                        grounding_problems.extend(problems)
+                        outcome = "ungrounded"
+                invalid_reply |= outcome in {"invalid_output", "ungrounded"}
                 rec = CallRecord(
                     node,
                     prompt_name,
                     choice.provider,
                     choice.model,
                     version,
-                    self.clock() - start,
+                    latency,
                     tokens[0],
                     tokens[1],
                     outcome,
@@ -214,19 +259,20 @@ class Router:
                     output_tokens=rec.output_tokens,
                 )
                 if outcome == "ok":
-                    return rec, RouterResult(text, data, choice.provider, choice.model)
-                if outcome == "invalid_output":
-                    return rec, None
-        if failures and failures <= {
-            ProviderStatus.CLI_MISSING,
-            ProviderStatus.NOT_LOGGED_IN,
-            ProviderStatus.TOKEN_EXPIRED,
-        }:
-            raise SubscriptionSetupRequired("LLM not set up or sign-in expired")
-        raise AllProvidersFailed("no provider could answer; continue with no narrative")
-
-    def _amend(self, rec: CallRecord, outcome: str) -> None:
-        self.records[self.records.index(rec)] = CallRecord(**{**rec.__dict__, "outcome": outcome})
+                    return RouterResult(text, data, choice.provider, choice.model), []
+        if invalid_reply:
+            return None, list(dict.fromkeys(grounding_problems))
+        details = []
+        steps = []
+        for provider, status in failures.items():
+            reason, step = _RECOVERY[status]
+            details.append(f"{_PROVIDER_LABELS.get(provider, provider)} {reason}")
+            if step not in steps:
+                steps.append(step)
+        message = ". ".join([*details, *steps]) + "."
+        if failures and set(failures.values()) <= _SETUP_FAILURES:
+            raise SubscriptionSetupRequired(message)
+        raise AllProvidersFailed(message)
 
     def _record(self, rec: CallRecord) -> None:
         self.records.append(rec)

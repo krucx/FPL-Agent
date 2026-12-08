@@ -568,7 +568,7 @@ def test_with_no_llm_provider_a_run_still_gets_through_strategy_to_swipes(tmp_pa
 
     assert (run["status"], run["stage"]) == ("paused", "swipes")
     assert run["stages"]["strategy"] == "done" and run["shortlist"]
-    assert any("could not be used" in notice for notice in run["notices"])
+    assert any("request failed" in notice for notice in run["notices"])
 
 
 def test_a_run_cut_off_during_strategy_work_resumes_when_the_app_starts(tmp_path: Path) -> None:

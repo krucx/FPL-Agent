@@ -164,6 +164,7 @@ const providerStatusLabel = {
   not_logged_in: "Sign-in required",
   token_expired: "Sign-in expired",
   usage_limit: "Usage limit reached",
+  timed_out: "Timed out",
   unavailable: "Check failed",
 };
 

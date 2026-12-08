@@ -153,7 +153,7 @@ def test_call_cap_signals_continue_without_narrative(fake: Callable[..., FakeBac
     r.call("explain", "x", prompt_version="v")
     with pytest.raises(CallCapReached) as e:
         r.call("explain", "x", prompt_version="v")
-    assert isinstance(e.value, LlmUnavailable) and "no narrative" in str(e.value)
+    assert isinstance(e.value, LlmUnavailable) and "raise the call cap in Settings" in str(e.value)
     assert len(a.calls) == 2
 
 

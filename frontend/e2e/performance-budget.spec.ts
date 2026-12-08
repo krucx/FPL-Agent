@@ -2,23 +2,25 @@ import { readdirSync, readFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import { expect, test } from "@playwright/test";
 
-// Seeded in docs/performance.md. Use the median of warmed requests to limit CI jitter.
-const readBudgetsMs = {
-  "/api/preferences": 6,
-  "/api/preferences/options": 6,
-  "/api/players": 6,
-  "/api/runs/latest": 6,
-  "/api/runs?limit=500": 6,
-  "/api/workflow/progress": 6,
-  "/api/workflow/notifications": 6,
-  "/api/review": 6,
-  "/api/retrospectives": 6,
-  "/api/settings": 6,
-};
+// Seeded in docs/performance.md. Quiet fixture medians are 1-1.5 ms; the ceiling leaves room for
+// parallel E2E workers and slower CI runners while catching a read that starts doing real work.
+const readBudgetMs = 25;
+const readRoutes = [
+  "/api/preferences",
+  "/api/preferences/options",
+  "/api/players",
+  "/api/runs/latest",
+  "/api/runs?limit=500",
+  "/api/workflow/progress",
+  "/api/workflow/notifications",
+  "/api/review",
+  "/api/retrospectives",
+  "/api/settings",
+];
 const bundleBudgetBytes = 156_000;
 
-test("key API reads stay within their fixture budgets", async ({ request }) => {
-  for (const [route, budget] of Object.entries(readBudgetsMs)) {
+test("key API reads stay within their fixture budgets", async ({ request }, testInfo) => {
+  for (const route of readRoutes) {
     const samples: number[] = [];
     for (let i = 0; i < 10; i++) {
       const start = performance.now();
@@ -30,7 +32,9 @@ test("key API reads stay within their fixture budgets", async ({ request }) => {
       await response.dispose();
     }
     samples.sort((a, b) => a - b);
-    expect.soft(samples[4]!, route).toBeLessThanOrEqual(budget);
+    const median = samples[4]!;
+    testInfo.annotations.push({ type: "median-ms", description: `${route} ${median.toFixed(1)}` });
+    expect.soft(median, route).toBeLessThanOrEqual(readBudgetMs);
   }
 });
 

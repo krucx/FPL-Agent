@@ -146,8 +146,11 @@ this offline sample.
 ## Regression checks and runtime panels
 
 The frontend E2E job and `make check` exercise the guard rails with the existing
-fixture-data server. The initial fixture medians were roughly 1.0–1.5 ms across ten routes; each
-route gets a 6 ms ceiling for its median of nine warmed HTTP samples to allow for runner jitter.
+fixture-data server. The initial fixture medians were roughly 1.0–1.5 ms across ten routes on a
+quiet machine and rose to 6–10 ms with parallel E2E workers. Each route gets a 25 ms ceiling for the
+median of nine warmed HTTP samples. That leaves room for runner load and still fails a read that
+starts doing real work, such as recomputing the Review. The test records each median as an
+annotation so follow-up issues can tighten the ceiling from CI numbers.
 The production bundle ceiling is 156,000 gzip bytes across all JS and CSS, rounded up from
 154,709 bytes. This is a build-size measure. Uvicorn in the baseline served uncompressed bodies.
 The real-data table remains the baseline for tightening budgets as the follow-up issues land.

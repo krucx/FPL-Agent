@@ -11,7 +11,9 @@ from pathlib import Path
 
 
 def credential_directory() -> Path:
-    config = subprocess.check_output(["docker", "compose", "config", "--format", "json"])
+    config = subprocess.check_output(
+        ["docker", "compose", "-f", "compose.yaml", "config", "--format", "json"]
+    )
     binds = json.loads(config)["services"]["backend"]["volumes"]
     source = next(bind["source"] for bind in binds if bind["target"] == "/run/secrets/fpl")
     directory = Path(source).resolve()
@@ -50,11 +52,21 @@ def main() -> None:
     print("Authorize Claude Code in your browser and copy the setup token it displays.", flush=True)
     try:
         subprocess.run(["claude", "setup-token"], check=True)
+        token = getpass.getpass("Paste the Claude setup token (hidden): ").strip()
     except FileNotFoundError:
         raise SystemExit("Install Claude Code on the host first.") from None
-    token = getpass.getpass("Paste the Claude setup token (hidden): ").strip()
+    except subprocess.CalledProcessError:
+        raise SystemExit(
+            "Claude setup-token failed. No Claude token was saved. Run make llm-login again."
+        ) from None
+    except (EOFError, KeyboardInterrupt):
+        raise SystemExit(
+            "\nClaude setup was cancelled. No Claude token was saved. Run make llm-login again."
+        ) from None
     if not token.startswith("sk-ant-oat") or any(c.isspace() for c in token):
-        raise SystemExit("Expected the subscription token from claude setup-token.")
+        raise SystemExit(
+            "No Claude token was saved. Paste the subscription token from claude setup-token."
+        )
 
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     codex_home = directory / "codex"
@@ -65,6 +77,7 @@ def main() -> None:
     write_secret(directory / "claude-oauth-token", token + "\n")
     auth["OPENAI_API_KEY"] = None
     write_secret(codex_home / "auth.json", json.dumps(auth) + "\n")
+    print(f"Saved both subscription sign-ins under {directory}. Checking from Compose next.")
 
 
 if __name__ == "__main__":

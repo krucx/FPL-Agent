@@ -143,6 +143,22 @@ this offline sample.
 | 3 | History returned 322 KB for four Runs and the active Run alone was 86 KB. Both include projections for the player pool. Settings also loaded a 218 KB player index outside the bets tab. | Serve summaries to the stage map and history list and fetch details on demand. Dropping projection maps from summary reads could save more than 250 KB for this history. Defer the player index to skip 218 KB on Settings visits that never open search. |
 | 4 | Image status took 73–87 ms for a 72-byte response. It parses the Snapshot and reads cached photo contents just to count them. Preferences options took 13–22 ms with Snapshot replay. | Read cache metadata or reuse the warm-up counts and independent Snapshot freshness. Budget roughly 50 ms off image status initially and 10–20 ms per avoided Snapshot decode in local replay. Live FPL round trips would be additional. |
 
+## After preparing the next stage ahead (#181)
+
+Medians of five Runs on a private copy of the same data, with the offline replay server above and
+a fake LLM, waiting just over a second on each stage as an owner would. Before is `a426573`.
+
+| Request | Before (ms) | After (ms) |
+| --- | --- | --- |
+| `POST /api/runs/{run_id}/continue` (Swipes to Plan) | 129 | 83 |
+| First `GET /api/review` after the Plan | 249 | 16 |
+| Strategy confirmed to Shortlist ready | 76 | 78 |
+
+Projections and the Shortlist cost a few milliseconds, so preparing them changes little; the
+optimiser, Chip advice and the cold Review were the costs worth moving. With a real LLM the Plan
+explanation still dominates Swipes to Plan and shows as progress. The replay profiler's own action
+rows press Continue at once, before anything is prepared, so they do not show this gain.
+
 ## Regression checks and runtime panels
 
 The frontend E2E job and `make check` exercise the guard rails with the existing

@@ -194,6 +194,16 @@ class ReviewService:
         with self._state_lock:
             return self._review()
 
+    def prepare(self) -> bool:
+        """Open the review ahead of the owner (#181), only from what the Run kept: without
+        its signed-in read that would mean reading FPL, so nothing is done."""
+        with self._state_lock:
+            run = self._run_data()
+            if run is None or run.account is None:
+                return False
+            self._review()
+            return True
+
     def _review(self) -> dict[str, Any]:
         current_run_id = self._latest_run_id()
         if self._cached_review is not None and current_run_id != self._state_run_id:

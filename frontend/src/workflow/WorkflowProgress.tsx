@@ -15,6 +15,8 @@ interface Progress {
   percent: number | null;
   estimate: { elapsed_s: number; duration_s: number; next_percent: number } | null;
   pause?: Pause | null;
+  // What the backend prepared in the background for the next step (#181).
+  ready_ahead?: string | null;
 }
 
 const STATUS = {
@@ -113,6 +115,7 @@ export function WorkflowProgress({ gameweek, onRunChange }: { gameweek: number |
         live={false}
       >
         {run.pause && <PauseSteps pause={run.pause} />}
+        {run.ready_ahead && <p>{run.ready_ahead}</p>}
       </ActionProgress>)}
     </section>}
   </>;

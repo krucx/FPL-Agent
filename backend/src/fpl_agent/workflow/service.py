@@ -166,6 +166,25 @@ class WorkflowService:
         )
         self._background = background
         self._now = now
+        # Set by the app: opens the review of a finished Plan before the owner asks for it.
+        self.prepare_review: Callable[[], bool] | None = None
+        self.workflow.ahead.schedule(self._prepare_next, background=background)
+
+    # ---- preparing ahead (#181) ---------------------------------------------------------
+
+    def prepare_ahead(self) -> None:
+        """The current Run moved or an input changed: prepare its next stage again."""
+        self.workflow.ahead.poke()
+
+    def _prepare_next(self) -> tuple[str, list[str]] | None:
+        run = self.store.latest_run()
+        if run is None:
+            return None
+        if run.status == "paused":
+            return run.run_id, self.workflow.prepare(run.run_id)
+        if run.status == "done" and self.prepare_review is not None and self.prepare_review():
+            return run.run_id, ["review"]
+        return None
 
     # ---- Preferences --------------------------------------------------------------------
 
@@ -186,6 +205,7 @@ class WorkflowService:
         if bad:
             raise InvalidPreferences(f"unknown positions: {bad}")
         self.store.save_preferences(prefs)
+        self.prepare_ahead()
         return self.preferences()
 
     def options(self) -> dict[str, Any]:
@@ -348,6 +368,7 @@ class WorkflowService:
         def execute() -> None:
             with lease:
                 work()
+            self.prepare_ahead()
 
         if self._background:
             threading.Thread(target=execute, daemon=True).start()
@@ -392,7 +413,9 @@ class WorkflowService:
                         f"{left} Shortlist cards are not reviewed; acknowledge continuing "
                         "without them"
                     )
-            return self.workflow.submit_swipes(run_id, reactions).to_dict()
+            run = self.workflow.submit_swipes(run_id, reactions)
+        self.prepare_ahead()
+        return run.to_dict()
 
     def save_swipes(self, run_id: str, reactions: list[Reaction]) -> dict[str, Any]:
         with self.store.acquire_execution():
@@ -405,7 +428,8 @@ class WorkflowService:
             else:
                 run = self.workflow.save_swipes(run_id, reactions)
             self.store.save_run(run)
-            return run.to_dict()
+        self.prepare_ahead()
+        return run.to_dict()
 
     def continue_swipe(self, run_id: str, *, acknowledged: bool = False) -> dict[str, Any]:
         """Continue a paused Run: run Data again, or use the reactions saved so far."""
@@ -439,6 +463,7 @@ class WorkflowService:
                 cutoff = self.workflow.swipe_cutoff(run_id)
                 if cutoff is not None and cutoff <= now:
                     self.workflow.resume(run_id)
+                    self.prepare_ahead()
                     return [run_id]
         except RunInProgress:
             pass
@@ -460,6 +485,7 @@ class WorkflowService:
             lease.close()
             raise
         lease.close()
+        self.prepare_ahead()
 
     def get_run(self, run_id: str) -> dict[str, Any] | None:
         run = self.store.get_run(run_id)

@@ -81,4 +81,5 @@ def toggle_lesson(lesson_id: str, body: LessonToggle, request: Request) -> dict[
     updated = Lesson(**{**asdict(lesson), "enabled": body.enabled})
     store.save_lesson(updated)
     store.set_setting("lessons_enabled", all(x.enabled for x in store.load_lessons()))
+    request.app.state.workflow.prepare_ahead()
     return asdict(updated)

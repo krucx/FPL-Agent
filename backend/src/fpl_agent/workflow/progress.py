@@ -42,6 +42,15 @@ class WorkflowProgress(TypedDict):
     estimate: Estimate | None
     # Set while the Run is paused: why, and what unblocks it.
     pause: Pause | None
+    # What was prepared in the background for the owner's next step, still current.
+    ready_ahead: str | None
+
+
+READY_AHEAD = {
+    "shortlist": "Projections and the Shortlist are ready for your saved Strategy.",
+    "plan": "The Plan's numbers for your Swipes so far are ready.",
+    "review": "The Plan screen is ready.",
+}
 
 
 TASKS = {
@@ -85,6 +94,7 @@ def retrospective_progress(run: dict[str, Any]) -> WorkflowProgress:
         "percent": 100 if status == "succeeded" else None,
         "estimate": None,
         "pause": None,
+        "ready_ahead": None,
     }
 
 
@@ -162,4 +172,8 @@ def recommendation_progress(
         "percent": percent,
         "estimate": estimate,
         "pause": pause,
+        # Nothing is claimed ready while the Run works or after it fails.
+        "ready_ahead": None
+        if status not in ("waiting", "succeeded")
+        else " ".join(READY_AHEAD[kind] for kind in workflow.ahead.ready(run.run_id)) or None,
     }

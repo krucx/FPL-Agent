@@ -33,7 +33,15 @@ from fpl_agent.fpl_client import FplApiError, FplClient, FplRateLimited
 from fpl_agent.llm.backends import redact
 from fpl_agent.llm.router import Router
 from fpl_agent.odds_api import MissingOddsApiKey
-from fpl_agent.plan import LocksClashError, OwnedPlayer, Plan, Projection, Team, Transfer
+from fpl_agent.plan import (
+    LocksClashError,
+    OwnedPlayer,
+    Plan,
+    PlanRules,
+    Projection,
+    Team,
+    Transfer,
+)
 from fpl_agent.plan.optimiser import make_plan
 from fpl_agent.plan.projections import (
     AWAY_FACTOR,
@@ -61,6 +69,7 @@ from fpl_agent.snapshot import (
     validate,
 )
 from fpl_agent.telemetry import trace_url
+from fpl_agent.workflow.ahead import Ahead, Job
 from fpl_agent.workflow.checkpoint import (
     UNVERIFIED_APPLY,
     ApplyCheckpoint,
@@ -73,6 +82,8 @@ from fpl_agent.workflow.lessons import apply_lessons
 from fpl_agent.workflow.preferences import (
     HIT_EVIDENCE_DEFAULT_ON,
     HIT_EVIDENCE_SETTING,
+    Preferences,
+    merge_rules,
     to_plan_rules,
     with_hit_evidence,
     with_strategy,
@@ -283,6 +294,9 @@ class RecommendationWorkflow:
         self._open_attempts, self._open_delay = open_wait_attempts, open_retry_delay_s
         self._budget, self._reserve, self._now = time_budget_s, llm_reserve_s, now
         self._tracer = tracer or trace.get_tracer("fpl_agent.workflow")
+        # Deterministic results of the next stage, prepared while the owner is on this one.
+        self.ahead = Ahead(self._tracer)
+        self._reused_optimise: set[str] = set()
         self._prompt_version = prompt_version
         self._prompt_versions = dict(prompt_versions) if prompt_versions is not None else None
         self._swipe_cutoff_hours = swipe_cutoff_hours
@@ -995,7 +1009,8 @@ class RecommendationWorkflow:
                 # Estimate only local optimisation. FPL and provider latency vary too much.
                 if node == "optimise":
                     samples: list[float] = self.store.get_setting(OPTIMISE_DURATIONS, [])
-                    if outcome == "complete" and duration_s is not None:
+                    prepared = run_id in self._reused_optimise
+                    if outcome == "complete" and duration_s is not None and not prepared:
                         self.store.set_setting(OPTIMISE_DURATIONS, [*samples[-2:], duration_s])
                     if (
                         outcome == "running"
@@ -1129,6 +1144,7 @@ class RecommendationWorkflow:
         snap, priors = self._with_priors(s, snap, team)
         path = self.snapshots.save(snap)
         self._snaps[str(path)] = snap
+        self.ahead.discard()
         odds, odds_source, notices = self._fetch_odds(snap)
         return {
             "snapshot_path": str(path),
@@ -1312,19 +1328,7 @@ class RecommendationWorkflow:
         }
 
     def _project(self, s: State) -> State:
-        rules = to_plan_rules(s["rules"])
-        proj = project(
-            self._snap(s),
-            rules.horizon,
-            rules.risk_aversion,
-            minutes_from_starts=bool(
-                self.store.get_setting("projection_minutes_from_starts", True)
-            ),
-            team_strength=bool(self.store.get_setting("projection_team_strength", False)),
-            strength_blend_weight=float(
-                self.store.get_setting("projection_strength_blend_weight", 0.5)
-            ),
-        )
+        proj, _ = self.ahead.take(self._projection_job(s, to_plan_rules(s["rules"])))
         return {"projections": _proj_doc(proj)}
 
     def _lessons(self, s: State) -> State:
@@ -1342,51 +1346,133 @@ class RecommendationWorkflow:
         return {"projections": _proj_doc(proj), "lessons_applied": used}
 
     def _optimise(self, s: State) -> State:
+        self._reused_optimise.discard(s["run_id"])
         try:
-            with self._tracer.start_as_current_span("solver.run") as span:
-                plan = make_plan(
-                    self._snap(s),
-                    _team_from(s["team"]),
-                    to_plan_rules(s["rules"]),
-                    projections=_proj_from(s["projections"]),
-                )
-                span.set_attribute("solver.completed", True)
+            plan, reused = self.ahead.take(self._plan_job(s, s["rules"]))
         except LocksClashError as e:
             raise _Failure(
                 "These Locks and Bans cannot all hold: "
                 + "; ".join(e.clashing)
                 + ". Which Lock or Ban would you like to change in Preferences?"
             ) from e
+        if reused:
+            self._reused_optimise.add(s["run_id"])
         return {"plan": plan_doc(plan)}
 
     def _chips(self, s: State) -> State:
-        snap = self._snap(s)
-        rules = to_plan_rules(s["rules"])
-        team = _team_from(s["team"])
         account = s.get("account")
-        report = advise_chips(
-            snap,
-            team,
+        used = (
             self._fetch_used_chips()
             if account is None
-            else Account.from_doc(team, account).used_chips,
-            ChipRules(horizon=rules.horizon),
-            proj=_proj_from(s["projections"]),
+            else Account.from_doc(_team_from(s["team"]), account).used_chips
         )
+        report, _ = self.ahead.take(self._chips_job(s, s["rules"], used))
         return {"chip_report": json.loads(json.dumps(asdict(report)))}
+
+    # ---- deterministic jobs, run by their step and ahead of it --------------------------
+
+    def _projection_job(self, s: State, rules: PlanRules) -> Job:
+        snap = self._snap(s)
+        minutes_from_starts = bool(self.store.get_setting("projection_minutes_from_starts", True))
+        team_strength = bool(self.store.get_setting("projection_team_strength", False))
+        blend = float(self.store.get_setting("projection_strength_blend_weight", 0.5))
+        horizon, risk = rules.horizon, rules.risk_aversion
+        return Job(
+            "projections",
+            (s["snapshot_path"], horizon, risk, minutes_from_starts, team_strength, blend),
+            lambda: project(
+                snap,
+                horizon,
+                risk,
+                minutes_from_starts=minutes_from_starts,
+                team_strength=team_strength,
+                strength_blend_weight=blend,
+            ),
+        )
+
+    def _shortlist_job(self, s: State) -> Job:
+        snap = self._snap(s)
+        team = _team_from(s["team"])
+        points = {
+            pid: p.by_gameweek.get(snap.gameweek, 0.0)
+            for pid, p in _proj_from(s["projections"]).items()
+        }
+        return Job(
+            "shortlist",
+            (s["snapshot_path"], s["team"], points),
+            lambda: build_shortlist(snap, team, projected_points=points),
+        )
+
+    def _plan_job(self, s: State, rules: dict[str, Any]) -> Job:
+        snap = self._snap(s)
+        team = _team_from(s["team"])
+        projections = s["projections"]
+
+        def compute() -> Plan:
+            with self._tracer.start_as_current_span("solver.run") as span:
+                plan = make_plan(
+                    snap, team, to_plan_rules(rules), projections=_proj_from(projections)
+                )
+                span.set_attribute("solver.completed", True)
+                return plan
+
+        return Job("plan", (s["snapshot_path"], s["team"], rules, projections), compute)
+
+    def _chips_job(self, s: State, rules: dict[str, Any], used: list[UsedChip] | None) -> Job:
+        snap = self._snap(s)
+        team = _team_from(s["team"])
+        horizon = to_plan_rules(rules).horizon
+        projections = s["projections"]
+        return Job(
+            "chips",
+            (
+                s["snapshot_path"],
+                s["team"],
+                horizon,
+                None if used is None else [asdict(chip) for chip in used],
+                projections,
+            ),
+            lambda: advise_chips(
+                snap, team, used, ChipRules(horizon=horizon), proj=_proj_from(projections)
+            ),
+        )
+
+    def prepare(self, run_id: str) -> list[str]:
+        """Do the next stage's deterministic work for a Run waiting on the owner.
+
+        It reads the checkpoint and what Data already fetched; it changes no Run state, reads
+        nothing from FPL and calls no LLM. Returns what is now ready.
+        """
+        values = cast(State, self.graph.get_state({"configurable": {"thread_id": run_id}}).values)
+        if values.get("failure") or not values.get("snapshot_path"):
+            return []
+        if values.get("waiting_for_swipes"):
+            rules = _with_reactions(self._snap(values), values, self.store.load_preferences())
+            self.ahead.prepare(self._plan_job(values, rules))
+            account = values.get("account")
+            if account is not None:  # otherwise the used Chips would need another read
+                used = Account.from_doc(_team_from(values["team"]), account).used_chips
+                self.ahead.prepare(self._chips_job(values, rules, used))
+            return ["plan"]
+        if values.get("waiting_for_strategy") or values.get("prior_retrospective_review") == (
+            "waiting"
+        ):
+            # For the saved default: an override or an interpreted risk is computed when chosen.
+            prefs = with_strategy(self.store.load_preferences(), values.get("strategy_override"))
+            rules = merge_rules(prefs, {}, values["gameweek"])
+            proj = self.ahead.prepare(self._projection_job(values, to_plan_rules(rules)))
+            adjusted: State = {**values, "projections": _proj_doc(proj)}
+            adjusted.update(self._lessons(adjusted))
+            self.ahead.prepare(self._shortlist_job(adjusted))
+            return ["shortlist"]
+        return []
 
     def _shortlist(self, s: State) -> State:
         router = self._router(s)
         before = _calls(router)
         snap = self._snap(s)
-        projections = _proj_from(s["projections"])
-        cards = build_shortlist(
-            snap,
-            _team_from(s["team"]),
-            projected_points={
-                pid: p.by_gameweek.get(snap.gameweek, 0.0) for pid, p in projections.items()
-            },
-        )
+        prepared, _ = self.ahead.take(self._shortlist_job(s))
+        cards = [dict(card) for card in prepared]
         notice = None
         if self._review_swipes:
             cards, notice = reason_cards(
@@ -1446,19 +1532,7 @@ class RecommendationWorkflow:
         }
 
     def _swipe(self, s: State) -> State:
-        rules, _prefs = apply_reactions(
-            self._snap(s),
-            _team_from(s["team"]),
-            [Reaction(**r) for r in s.get("reactions", [])],
-            self.store.load_preferences(),
-        )
-        merged = dict(s["rules"])
-        merged["accepted"] = sorted(set(merged.get("accepted", [])) | set(rules["accepted"]))
-        merged["locks"] = sorted(set(merged["locks"]) | set(rules["locks"]))
-        merged["bans"] = sorted(set(merged["bans"]) | set(rules["bans"]))
-        merged["start_preferences"] = sorted(
-            set(merged.get("start_preferences", [])) | set(rules["start_preferences"])
-        )
+        merged = _with_reactions(self._snap(s), s, self.store.load_preferences())
         return {"base_rules": dict(s["rules"]), "rules": merged, "waiting_for_swipes": False}
 
     def _explain(self, s: State) -> State:
@@ -1554,6 +1628,17 @@ def _answered(values: Mapping[str, Any]) -> bool:
             ("waiting_for_swipes", "swipes_review"),
         )
     )
+
+
+def _with_reactions(snap: Snapshot, s: State, prefs: Preferences) -> dict[str, Any]:
+    """The Run's rules with the owner's Swipes so far."""
+    rules, _prefs = apply_reactions(
+        snap, _team_from(s["team"]), [Reaction(**r) for r in s.get("reactions", [])], prefs
+    )
+    merged = dict(s["rules"])
+    for key in ("accepted", "locks", "bans", "start_preferences"):
+        merged[key] = sorted(set(merged.get(key, [])) | set(rules[key]))
+    return merged
 
 
 def _replace_notices(state: Mapping[str, Any], prefix: str, notices: list[str]) -> list[str]:

@@ -39,6 +39,15 @@ it("shows a paused Run as paused, with what unblocks it and no activity", async 
   expectSteps(card);
 });
 
+it("says what is already prepared for the owner's next step", async () => {
+  const ready_ahead = "The Plan's numbers for your Swipes so far are ready.";
+  serve([{ run_id: "r", gameweek: 15, stage: "Swipes", status: "waiting", detail: "Nothing is running. Your Swipes are needed.", completed_tasks: [], attempt: 1, percent: null, estimate: null, pause: null, ready_ahead }]);
+  render(<MemoryRouter><WorkflowProgress gameweek={15} onRunChange={() => undefined} /></MemoryRouter>);
+
+  const card = await screen.findByRole("region", { name: "Workflow progress" });
+  expect(within(card).getByText(ready_ahead)).toBeTruthy();
+});
+
 it("repeats the same words in the in-app notification", async () => {
   serve([{ id: "run_paused:r:apply", kind: "run_paused", gameweek: 15, run_id: "r", occurred_at: "2026-12-05T10:00:00+00:00", stage: "Apply", detail, pause }]);
   render(<MemoryRouter><WorkflowNotifications onFollow={() => undefined} /></MemoryRouter>);

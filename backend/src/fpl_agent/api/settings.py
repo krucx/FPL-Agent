@@ -189,4 +189,5 @@ def put_settings(body: Settings, request: Request) -> dict[str, Any]:
     workflow.store.set_setting("theme", body.theme)
     if hasattr(request.app.state, "scheduler"):
         request.app.state.scheduler.reminder_minutes = body.reminder_minutes
+    workflow.prepare_ahead()
     return _settings(request).model_dump()

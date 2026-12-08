@@ -326,6 +326,7 @@ def create_app(
         run_data=workflow.current_run_data,
         now=now,
     )
+    workflow.prepare_review = app.state.review.prepare
     app.state.apply = ApplyService(
         Path(data_dir),
         review=app.state.review,

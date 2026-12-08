@@ -153,7 +153,7 @@ class State(TypedDict, total=False):
     odds: dict[str, Any]
     plan: dict[str, Any] | None
     explanation: dict[str, Any] | None
-    notices: Annotated[list[str], operator.add]
+    notices: list[str]
     llm_calls: Annotated[int, operator.add]
     llm_latency_s: Annotated[float, operator.add]
     grounding_rejections: Annotated[int, operator.add]
@@ -218,7 +218,7 @@ class RecommendationWorkflow:
         fetch_team: TeamSource,
         # A read-only FPL read that raises SIGN_IN_ERRORS when the owner must sign in again.
         check_sign_in: Callable[[], object] = lambda: None,
-        router_factory: Callable[[], Router],
+        router_factory: Callable[[], Router | None],
         fetch_used_chips: Callable[[], list[UsedChip] | None] | None = None,
         fetch_priors: PriorsFetcher | None = None,
         odds_source: OddsSource | None = None,
@@ -258,7 +258,7 @@ class RecommendationWorkflow:
         self._review_swipes = review_swipes
         self._review_strategy = review_strategy
         self._retrospectives = retrospectives
-        self._routers: dict[str, Router] = {}
+        self._routers: dict[str, Router | None] = {}
         self._snaps: dict[str, Snapshot] = {}
         self._progress_done: dict[str, set[str]] = {}
         self._progress_lock = threading.Lock()
@@ -643,7 +643,7 @@ class RecommendationWorkflow:
             "reactions": current,
             "plan": plan_doc(plan),
             "explanation": deterministic_explanation(plan),
-            "notices": ["Plan explanation refreshed after Shortlist changes."],
+            "notices": _replace_notices(values, "The Plan explanation", []),
             # A changed input withdraws the Approval: the new Plan needs its own Approval and Apply.
             "apply_checkpoint": None,
         }
@@ -831,7 +831,6 @@ class RecommendationWorkflow:
             projections=s.get("projections"),
             rules=s.get("rules"),
             explanation=s.get("explanation"),
-            # A recomputed stage repeats its notices; show each once.
             notices=list(dict.fromkeys(s.get("notices", []))),
             lessons_applied=list(s.get("lessons_applied", [])),
             shortlist=list(s.get("shortlist", [])),
@@ -1060,7 +1059,7 @@ class RecommendationWorkflow:
             "team": _team_doc(team),
             "sources": [*sources, priors, odds_source],
             "odds": odds,
-            "notices": notices,
+            "notices": _replace_notices(s, "Betting odds", notices),
             "prior_retrospective_review": "",
             "exclude_prior_retrospective": False,
             "strategy_review": "",
@@ -1179,7 +1178,11 @@ class RecommendationWorkflow:
 
     def _interpret(self, s: State) -> State:
         if s.get("rules_override") is not None:
-            return {"rules": s["rules_override"], "notices": [], "llm_calls": 0}
+            return {
+                "rules": s["rules_override"],
+                "notices": _replace_notices(s, "Your strategy text", []),
+                "llm_calls": 0,
+            }
         snap = self._snap(s)
         router = self._router(s)
         before = _calls(router)
@@ -1218,7 +1221,7 @@ class RecommendationWorkflow:
         evidence_on = self.store.get_setting(HIT_EVIDENCE_SETTING, HIT_EVIDENCE_DEFAULT_ON)
         return {
             "rules": with_hit_evidence(result.rules, bool(evidence_on)),
-            "notices": result.notices,
+            "notices": _replace_notices(s, "Your strategy text", result.notices),
             "llm_calls": calls,
             "llm_latency_s": latency,
             "grounding_rejections": rejections,
@@ -1304,14 +1307,8 @@ class RecommendationWorkflow:
                 router,
                 prompt_version=self._prompt_version_for("shortlist-reasons"),
             )
-        run_notices = (
-            [
-                "Shortlist reasons use deterministic facts because the LLM could not be used "
-                f"({notice})."
-            ]
-            if notice
-            else []
-        )
+        latency, rejections = _router_metrics(router, before)
+        run_notices = [f"Shortlist reasons use FPL data directly. {notice}"] if notice else []
         try:
             team = _team_from(s["team"])
             projections = _proj_from(s["projections"])
@@ -1354,8 +1351,10 @@ class RecommendationWorkflow:
             "swipes_review": "waiting" if self._review_swipes else "done",
             "stale": [stage for stage in s.get("stale", []) if stage != "swipes"],
             "paused_at": self._now().isoformat(),
-            "notices": run_notices,
+            "notices": _replace_notices(s, "Shortlist reasons", run_notices),
             "llm_calls": _calls(router) - before,
+            "llm_latency_s": latency,
+            "grounding_rejections": rejections,
         }
 
     def _swipe(self, s: State) -> State:
@@ -1391,7 +1390,7 @@ class RecommendationWorkflow:
         return {
             "stale": [stage for stage in s.get("stale", []) if stage != "plan"],
             "explanation": explanation,
-            "notices": [notice] if notice else [],
+            "notices": _replace_notices(s, "The Plan explanation", [notice] if notice else []),
             "llm_calls": _calls(router) - before,
             "llm_latency_s": latency,
             "grounding_rejections": rejections,
@@ -1417,7 +1416,10 @@ class RecommendationWorkflow:
             return None
         run_id = s["run_id"]
         if run_id not in self._routers:
-            self._routers[run_id] = self._router_factory()
+            router = self._router_factory()
+            if router is not None:
+                router.restore_call_count(s.get("llm_calls", 0))
+            self._routers[run_id] = router
         return self._routers[run_id]
 
     def _prompt_version_for(self, name: str) -> str | None:
@@ -1463,6 +1465,14 @@ def _answered(values: Mapping[str, Any]) -> bool:
             ("waiting_for_swipes", "swipes_review"),
         )
     )
+
+
+def _replace_notices(state: Mapping[str, Any], prefix: str, notices: list[str]) -> list[str]:
+    # Older checkpoints keep their notices as a flat list. Replace only this stage's copy.
+    return [
+        *(notice for notice in state.get("notices", []) if not notice.startswith(prefix)),
+        *notices,
+    ]
 
 
 def _calls(router: Router | None) -> int:

@@ -13,7 +13,7 @@ from typing import Any
 
 from fpl_agent.llm.grounding import check_grounding
 from fpl_agent.llm.prompts import load_prompt
-from fpl_agent.llm.router import LlmUnavailable, Router
+from fpl_agent.llm.router import TIME_BUDGET_NOTICE, LlmUnavailable, Router
 from fpl_agent.plan import Plan
 from fpl_agent.plan.cli import render
 from fpl_agent.snapshot import Snapshot
@@ -51,7 +51,7 @@ def explain_plan(
     if router is None:
         if on_grounding_check:
             on_grounding_check()
-        return deterministic_explanation(plan), _notice("the time budget for LLM calls ran out")
+        return deterministic_explanation(plan), _notice(TIME_BUDGET_NOTICE)
     facts = render(plan)
     allowed = [float(n) for n in re.findall(r"\d+(?:\.\d+)?", facts)]
     try:
@@ -76,4 +76,4 @@ def explain_plan(
 
 
 def _notice(reason: str) -> str:
-    return f"The Plan explanation is a plain summary because the LLM could not be used ({reason})."
+    return f"The Plan explanation uses a plain summary. {reason}"

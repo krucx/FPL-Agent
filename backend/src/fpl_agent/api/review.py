@@ -207,7 +207,7 @@ def approve_plan(
     except ChipError as e:
         raise HTTPException(422, str(e)) from e
     except StalePlanError as e:
-        raise HTTPException(409, {"reasons": e.reasons}) from e
+        raise HTTPException(409, {"reasons": e.reasons, **e.found}) from e
     except ApplyConflict as e:
         raise _conflict(e) from e
     except NoSnapshotError as e:
@@ -225,19 +225,6 @@ def apply_state(request: Request) -> dict[str, Any]:
     if state is None:
         raise HTTPException(404, "no approved Plan")
     return state
-
-
-@review_router.post("/apply/recheck")
-def apply_recheck(body: PlanRef, request: Request) -> dict[str, Any]:
-    """The live check before Apply: what changed on FPL since Approval. Never writes."""
-    try:
-        return _apply(request).recheck(body.plan_id)
-    except ApplyConflict as e:
-        raise _conflict(e) from e
-    except (FplApiError, StaleSnapshotError) as e:
-        raise _fpl_unreadable(e) from e
-    except (NoSnapshotError, ApplyError) as e:
-        raise HTTPException(503, str(e)) from e
 
 
 @review_router.post("/apply/check")

@@ -147,14 +147,34 @@ def test_a_difference_that_leaves_the_plan_standing_is_shown_and_adopted(client,
     assert client.post(f"/api/plans/{pid}/check").json() == {"valid": True, "reasons": []}
 
 
-def test_approve_never_records_a_difference_the_owner_has_not_seen(client, fpl, tmp_path):
+def test_approve_shows_a_difference_instead_of_approving_over_it(client, fpl, tmp_path):
     before = review(client)
+    pid = before["plan"]["id"]
     fpl.players = roster(**{f"p{UNUSED}": {"now_cost": price_of(before, UNUSED) + 1}})
 
-    response = client.post(f"/api/plans/{before['plan']['id']}/approve")
+    response = client.post(f"/api/plans/{pid}/approve")
 
-    assert response.status_code == 409
-    assert any("price changed" in r for r in response.json()["detail"]["reasons"])
+    assert response.status_code == 409 and not approvals(tmp_path)
+    detail = response.json()["detail"]
+    assert any("price changed" in r for r in detail["reasons"])
+    assert (detail["valid"], detail["plan_changed"]) == (True, False)
+    assert detail["replacement"]["id"] == pid
+    # The same read is what the review now shows, with the differences listed until approved.
+    shown = review(client)
+    assert price_of(shown, UNUSED) == price_of(before, UNUSED) + 1
+    assert shown["plan"]["changes"] == detail["reasons"] and fpl.reads == 1
+    assert client.post(f"/api/plans/{pid}/approve").status_code == 200
+    assert review(client)["plan"]["changes"] == [] and fpl.reads == 2
+
+
+def test_approve_offers_the_rechecked_plan_from_the_same_read(client, fpl, tmp_path):
+    pid = review(client)["plan"]["id"]
+    fpl.players = roster(p99={"status": "i", "chance_of_playing_next_round": 0})
+
+    detail = client.post(f"/api/plans/{pid}/approve").json()["detail"]
+
+    assert (detail["valid"], detail["plan_changed"], fpl.reads) == (False, True, 1)
+    assert review(client)["plan"]["id"] == detail["replacement"]["id"] != pid
     assert not approvals(tmp_path)
 
 
@@ -262,31 +282,21 @@ def test_revisiting_apply_reads_nothing_from_fpl(tmp_path, fpl):
     assert (fpl.reads, account.reads) == (0, 0)
 
 
-def test_the_check_before_apply_reads_fpl_and_keeps_what_it_found(tmp_path, fpl):
-    client, pid = approved(tmp_path, fpl, Account())
-    fpl.reads = 0
-    clean = client.post("/api/apply/recheck", json={"plan_id": pid}).json()
-    assert (clean["valid"], clean["reasons"], fpl.reads) == (True, [], 1)
-    fpl.players = roster(**{f"p{UNUSED}": {"now_cost": 1}})
-
-    found = client.post("/api/apply/recheck", json={"plan_id": pid}).json()
-    fpl.players = roster()
-    revisit = client.get("/api/apply").json()
-
-    assert found["valid"] is False
-    assert any(f"P{UNUSED} price changed" in r for r in found["reasons"])
-    assert (revisit["valid"], revisit["reasons"]) == (False, found["reasons"])
-
-
-def test_apply_writes_nothing_over_a_difference_the_owner_has_not_approved(tmp_path, fpl):
+def test_apply_writes_nothing_over_a_difference_and_shows_it_at_approval(tmp_path, fpl):
     account = Account()
     client, pid = approved(tmp_path, fpl, account)
     fpl.players = roster(**{f"p{UNUSED}": {"now_cost": 1}})
+    fpl.reads = 0
 
     response = confirm(client, pid)
 
-    assert response.status_code == 409 and response.json()["detail"]["reasons"]
+    assert response.status_code == 409 and fpl.reads == 1
+    reasons = response.json()["detail"]["reasons"]
+    assert any(f"P{UNUSED} price changed" in r for r in reasons)
     assert account.saved == [] and client.get("/api/apply").status_code == 404
+    # Approval opens on the data Apply read, with what changed, and approves in one press.
+    assert review(client)["plan"]["changes"] == reasons
+    assert client.post(f"/api/plans/{pid}/approve").status_code == 200
 
 
 def test_a_squad_changed_outside_the_plan_blocks_apply(tmp_path, fpl):
@@ -305,22 +315,23 @@ def test_a_squad_changed_outside_the_plan_blocks_apply(tmp_path, fpl):
 
 
 def test_the_plans_own_transfers_made_by_hand_do_not_block_apply(tmp_path, fpl):
-    client, pid = approved(tmp_path, fpl, Account())
+    account = Account()
+    client, pid = approved(tmp_path, fpl, account)
     (move,) = client.get("/api/apply").json()["changes"]["transfers"]
     swap = {move["out"]["id"]: move["in"]["id"]}
     write_team(tmp_path, players=squad_with(swap), free_transfers=0)
     fpl.players = roster(p99={"now_cost": STAR["now_cost"] + 5})  # after it was bought
 
-    view = client.post("/api/apply/recheck", json={"plan_id": pid}).json()
+    response = confirm(client, pid)
 
-    assert (view["valid"], view["reasons"]) == (True, [])
+    assert response.status_code == 200, response.text
 
 
-def test_differences_seen_at_approval_withdraw_the_earlier_one_until_approved_again(tmp_path, fpl):
+def test_differences_found_at_approval_withdraw_the_earlier_one_until_approved_again(tmp_path, fpl):
     client, pid = approved(tmp_path, fpl, Account())
     fpl.players = roster(**{f"p{UNUSED}": {"now_cost": 1}})
-    assert client.post(f"/api/plans/{pid}/check").json()["valid"] is True
 
+    assert client.post(f"/api/plans/{pid}/approve").status_code == 409
     assert client.get("/api/apply").json()["valid"] is False
     again = client.post(f"/api/plans/{pid}/approve")
 
@@ -328,13 +339,12 @@ def test_differences_seen_at_approval_withdraw_the_earlier_one_until_approved_ag
     assert client.get("/api/apply").json()["reasons"] == []
 
 
-@pytest.mark.parametrize("path, body", [("recheck", {}), ("confirm", {"confirm": True})])
-def test_apply_keeps_the_approval_when_fpl_cannot_be_read(tmp_path, fpl, path, body):
+def test_apply_keeps_the_approval_when_fpl_cannot_be_read(tmp_path, fpl):
     account = Account()
     client, pid = approved(tmp_path, fpl, account)
     fpl.error = FplRateLimited("/fixtures/", 30)
 
-    response = client.post(f"/api/apply/{path}", json={"plan_id": pid, **body})
+    response = confirm(client, pid)
 
     assert response.status_code == 503 and "FPL is limiting requests" in response.json()["detail"]
     assert account.saved == []

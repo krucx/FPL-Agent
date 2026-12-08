@@ -6,11 +6,13 @@ each step through /api/actions/approve so the page can show it, also after navig
 
 from __future__ import annotations
 
+import copy
 import threading
 import time
 from pathlib import Path
 
 import httpx
+import pytest
 from fastapi.testclient import TestClient
 from test_approval_apply import TEST_NOW, FakeAccount, players, write_data
 
@@ -19,6 +21,7 @@ from fpl_agent.applier import PlanApplier
 from fpl_agent.fpl_client import FplClient
 from fpl_agent.snapshot import SnapshotStore
 from fpl_agent.workflow.graph import live_snapshot
+from plan_helpers import OWNED_IDS
 from run_support import finish_run
 
 
@@ -51,17 +54,19 @@ def make_client(tmp_path: Path) -> tuple[TestClient, GatedSnapshots]:
     return TestClient(app, base_url="http://localhost"), snapshots
 
 
-def test_the_checks_before_approval_and_apply_never_use_a_cached_fpl_read(tmp_path):
-    """The shared client's short cache serves other reads, never these two (#178). Each check
-    still downloads FPL's data once, not three times (#175)."""
+@pytest.mark.parametrize("changed", [False, True])
+def test_each_action_makes_exactly_one_live_fpl_read(tmp_path, changed):
+    """Confirm Approval and Apply each read FPL once, never from the client's cache (#178),
+    whether or not anything changed. Opening either stage reads nothing."""
     write_data(tmp_path, players())
     snap = SnapshotStore(tmp_path).latest()
     finish_run(tmp_path, snap, lambda: TEST_NOW)
+    bodies = {path: copy.deepcopy(response.body) for path, response in snap.responses.items()}
     seen: list[str] = []
 
     def fpl(request: httpx.Request) -> httpx.Response:
         seen.append(request.url.path)
-        return httpx.Response(200, json=snap.responses[request.url.path.removeprefix("/api")].body)
+        return httpx.Response(200, json=bodies[request.url.path.removeprefix("/api")])
 
     fpl_client = FplClient(
         transport=httpx.MockTransport(fpl),
@@ -77,21 +82,33 @@ def test_the_checks_before_approval_and_apply_never_use_a_cached_fpl_read(tmp_pa
         plan_applier=PlanApplier(FakeAccount(players()), dry_run=False),  # type: ignore[arg-type]
     )
     client = TestClient(app, base_url="http://localhost")
-    pid = client.get("/api/review").json()["plan"]["id"]
     snapshots()  # fill the cache, as any other read would
+    seen.clear()
+    pid = client.get("/api/review").json()["plan"]["id"]
+    assert seen == []
     once = ["/api/bootstrap-static/", "/api/fixtures/"]
 
-    def reads(path: str, **body: object) -> list[str]:
+    def reprice() -> None:
+        elements = bodies["/bootstrap-static/"]["elements"]
+        next(p for p in elements if p["id"] == OWNED_IDS[-1])["now_cost"] += 1
+
+    def act(path: str, **body: object) -> int:
         seen.clear()
         response = client.post(path, json=body or None)
-        assert response.status_code == 200, response.text
-        return sorted(seen)
+        assert sorted(seen) == once, (path, response.text)
+        return response.status_code
 
-    assert reads(f"/api/plans/{pid}/check") == once
-    assert reads(f"/api/plans/{pid}/approve") == once
-    assert reads("/api/apply/recheck", plan_id=pid) == once
-    assert reads("/api/apply/confirm", plan_id=pid, confirm=True) == once
-    # What they read is kept for everyone else.
+    if changed:
+        reprice()
+        assert act(f"/api/plans/{pid}/approve") == 409
+        pid = client.get("/api/review").json()["plan"]["id"]
+    assert act(f"/api/plans/{pid}/approve") == 200
+    seen.clear()
+    assert client.get("/api/apply").json()["valid"] is True and seen == []
+    if changed:
+        reprice()
+    assert act("/api/apply/confirm", plan_id=pid, confirm=True) == (409 if changed else 200)
+    # What an action read is kept for everyone else.
     seen.clear()
     snapshots()
     assert seen == []

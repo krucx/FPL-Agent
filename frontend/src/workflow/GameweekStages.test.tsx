@@ -41,7 +41,6 @@ beforeEach(() => {
     "GET /api/runs?limit=500": () => ({ json: [run(), pastRun] }),
     "GET /api/review": () => ({ json: review }),
     "POST /api/review/revalidate": () => ({ json: { stale: false, reasons: [] } }),
-    "POST /api/plans/plan1/check": () => ({ json: { valid: true, reasons: [] } }),
     "POST /api/plans/plan1/approve": () => ({ json: { approved: true, checklist: { fpl_url: "https://fantasy.premierleague.com/transfers", steps: [{ n: 1, text: "Make the transfer" }] } } }),
     "GET /api/retrospectives": () => ({ json: { retrospectives: [], lessons: [], auto_error: null } }),
   };

@@ -50,7 +50,6 @@ beforeEach(() => {
     "GET /api/runs?limit=500": () => ({ json: [run(), pastRun] }),
     "GET /api/review": () => ({ json: review }),
     "POST /api/review/revalidate": () => ({ json: { stale: false, reasons: [] } }),
-    "POST /api/plans/plan1/check": () => ({ json: { valid: true, reasons: [] } }),
     "POST /api/plans/plan1/approve": () => {
       routes["GET /api/runs/latest"] = () => ({ json: run({ approved: true, apply_outcome: { plan_id: "plan1", phase: "approved" } }) });
       return { json: applyState() };
@@ -216,8 +215,7 @@ test("Approval moves on to Apply, which keeps the checklist when stages are revi
   expect(within(map).getByRole("link", { name: /^Approval/ }).getAttribute("aria-current")).toBe("step");
   await user.click(await screen.findByRole("button", { name: "Confirm approval" }));
   expect(await screen.findByRole("checkbox", { name: /Make the transfer/ })).toBeTruthy();
-  // Opening Apply only reads FPL to compare; nothing is confirmed or written.
-  expect(calls.filter((call) => call.startsWith("POST /api/apply") && call !== "POST /api/apply/recheck")).toEqual([]);
+  expect(calls.filter((call) => call.startsWith("POST /api/apply"))).toEqual([]);
   await waitFor(() => expect(within(map).getByRole("link", { name: /^Apply/ }).getAttribute("aria-current")).toBe("step"));
   expect(within(map).getByRole("link", { name: /^Approval/ }).textContent).toContain("Done");
   await user.click(within(map).getByRole("link", { name: /^Data/ }));

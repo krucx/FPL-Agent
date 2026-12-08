@@ -63,8 +63,10 @@ class ChipError(ValueError):
 
 
 class StalePlanError(Exception):
-    def __init__(self, reasons: list[str]) -> None:
+    def __init__(self, reasons: list[str], found: dict[str, Any] | None = None) -> None:
         self.reasons = reasons
+        # The recheck on the data that showed them, when there was one (`refresh`).
+        self.found = found or {}
         super().__init__("; ".join(reasons))
 
 
@@ -324,18 +326,27 @@ class ReviewService:
         return self._check_reasons(rec, latest, current_team)
 
     def check_and_refresh(self, plan_id: str) -> dict[str, Any]:
-        """The check before Approval: read FPL live, and on any difference recheck the Plan.
+        """Read FPL live, and on any difference recheck the Plan (`refresh`)."""
+        return self.refresh(plan_id, self.read_current(plan_id, include_team=True))
+
+    def refresh(self, plan_id: str, current: CurrentFpl) -> dict[str, Any]:
+        """Recheck the Plan on FPL data just read, without reading it again.
 
         The review then shows the new data. A Plan the differences leave standing is kept, with
         its edits; otherwise the rechecked Plan is offered as a diff.
         """
-        priors = self._record(plan_id).snap.priors
-        # FPL is read before the lock, so other review requests stay responsive. Last season's
-        # history does not change, so the Run's copy still applies.
-        latest = self._latest(live=True).with_priors(priors)
-        account = self._team_data()
+        run = self._run_data()
+        # Captains and used Chips come from the Run's read; the squad is the one just read.
+        if run is None or run.account is None:
+            _, cap, vice, used_chips = self._team_data()
+        else:
+            cap, vice = run.account.captain, run.account.vice_captain
+            used_chips = run.account.used_chips
         with self._state_lock:
-            return self._recheck(plan_id, latest, account)
+            # Last season's history does not change, so the Run's copy still applies.
+            latest = current.snapshot.with_priors(self._record(plan_id).snap.priors)
+            team = current.team or self._record(plan_id).team
+            return self._recheck(plan_id, latest, (team, cap, vice, used_chips))
 
     def _recheck(
         self,
@@ -1043,6 +1054,9 @@ class ReviewService:
                 gate(rec.snap.gameweek)
             if rec.changes:  # approved, so seen
                 rec = self._records[plan_id] = replace(rec, changes=())
+                shown = (self._cached_review or {}).get("plan", {})
+                if shown.get("id") == plan_id:
+                    shown["changes"] = []
                 self._save_state()
             sq = Squad(
                 rec.snap, self._project(rec.snap, rec.rules.horizon, rec.rules.risk_aversion)
@@ -1150,6 +1164,7 @@ class ReviewService:
         extra = [*rec.chip_warnings, *(f"Fallback used: {f}" for f in self._fallbacks())]
         view = plan_view(sq, rec.plan, plan_id, old_prices=prices, extra_warnings=extra)
         view["chip"] = rec.chip
+        view["changes"] = list(rec.changes)
         if rec.chip is not None:
             no_chip = make_plan(rec.snap, rec.team, rec.rules, projections=sq.proj, chip=None)
             without_chip_points = no_chip.projected_points

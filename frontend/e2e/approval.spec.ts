@@ -49,7 +49,7 @@ test("run, review, approve, then Apply only through its own confirmation (dry ru
   await page.getByRole("button", { name: "Approve", exact: true }).click();
   await expect(page.getByRole("alert").getByText(/Doubtful: P99/)).toBeVisible();
   await expect(page.getByRole("alert").getByText(/Fallback used:/)).toHaveCount(0);
-  await expect(page.getByText("Plan is still valid.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Confirm approval" })).toBeVisible();
   await expect(page.getByText(/Nothing is changed on FPL: Apply asks for its own confirmation next/)).toBeVisible();
   await checkEveryLayout(page, "approval");
   await page.getByRole("button", { name: "Confirm approval" }).click();

@@ -3,6 +3,7 @@ import { ApiError, api } from "../api";
 import { money } from "../review/format";
 import type { ApplyState } from "../review/types";
 import { LoadError } from "../ui/LoadError";
+import { clearReviewMemoryCache } from "../review/ReviewPage";
 import { ActionProgress, BusyButton } from "../ui/ActionProgress";
 import { useServerAction } from "../ui/useServerAction";
 
@@ -28,9 +29,6 @@ export function ApplyStage({ onChanged, onApprove }: { onChanged: () => void; on
   const [busy, setBusy] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
   const [pressed, setPressed] = useState<"confirm" | "check" | null>(null);
-  // The live check before Apply: null until FPL has been read for this Approval.
-  const [checkedPlan, setCheckedPlan] = useState<string | null>(null);
-  const [checkError, setCheckError] = useState("");
   // Writing and reading back take a while: the backend reports each step.
   const writing = useServerAction("apply", {
     title: "Applying to FPL",
@@ -48,17 +46,6 @@ export function ApplyStage({ onChanged, onApprove }: { onChanged: () => void; on
       });
   }, []);
   useEffect(load, [load]);
-
-  // The stored stage shows at once; then FPL is read to see whether anything changed.
-  const needsCheck = state && state.valid && (state.phase === "approved" || state.phase === "incomplete") && state.plan_id !== checkedPlan;
-  const planToCheck = needsCheck ? state.plan_id : null;
-  const recheck = useCallback((plan_id: string) => {
-    setCheckError("");
-    api<ApplyState>("/apply/recheck", { method: "POST", body: { plan_id } })
-      .then((value) => { setState(value); setCheckedPlan(plan_id); })
-      .catch((e: Error) => setCheckError(e.message));
-  }, []);
-  useEffect(() => { if (planToCheck) recheck(planToCheck); }, [planToCheck, recheck]);
 
   async function act(path: string, body: unknown, method: "POST" | "PUT" = "POST") {
     setBusy(true); setError("");
@@ -84,8 +71,15 @@ export function ApplyStage({ onChanged, onApprove }: { onChanged: () => void; on
         failure,
       }));
       setConfirmed(false);
-    } catch {
-      load();
+    } catch (e) {
+      const reasons = e instanceof ApiError && e.status === 409 ? (e.detail as { reasons?: string[] } | null)?.reasons : undefined;
+      if (reasons) {
+        // FPL changed: nothing was written and the Approval is withdrawn. Keep the differences
+        // on screen, and let Approval open on the data just read.
+        clearReviewMemoryCache();
+        setConfirmed(false);
+        setState((shown) => shown && { ...shown, valid: false, reasons });
+      } else load();
     } finally { onChanged(); }
   }
 
@@ -98,7 +92,7 @@ export function ApplyStage({ onChanged, onApprove }: { onChanged: () => void; on
   if (!state) return writing.view ? <section aria-label="Apply" className="panel grid gap-4"><ActionProgress {...writing.view} headingLevel={3} completedNoun="step" /></section> : <p role="status">Loading Apply…</p>;
 
   const { changes, outcome, phase } = state;
-  const writable = !state.dry_run && state.valid && !needsCheck && (phase === "approved" || (phase === "incomplete" && outcome?.status === "mismatch"));
+  const writable = !state.dry_run && state.valid && (phase === "approved" || (phase === "incomplete" && outcome?.status === "mismatch"));
   const transfersByHand = changes.transfers.length > 0 && !state.transfers_write_verified;
   const done = new Set(state.checklist.done);
   const toggle = (n: number) => {
@@ -117,12 +111,6 @@ export function ApplyStage({ onChanged, onApprove }: { onChanged: () => void; on
       <p>The approved Plan no longer stands, so it needs a fresh Approval before Apply.</p>
       <ul>{state.reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>
       <button type="button" className="button-secondary mb-2" onClick={onApprove}>Go to Approval</button>
-    </div>}
-
-    {needsCheck && !checkError && <p role="status">Checking FPL for changes since Approval…</p>}
-    {needsCheck && checkError && <div role="alert" className="warnings">
-      <p>{checkError}</p>
-      <button type="button" className="button-secondary mb-2" onClick={() => recheck(state.plan_id)}>Check for changes again</button>
     </div>}
 
     {phase === "verified" && <p role="status" className="ok font-semibold">FPL read-back matches the approved Plan. Apply is complete.</p>}
@@ -153,7 +141,7 @@ export function ApplyStage({ onChanged, onApprove }: { onChanged: () => void; on
     </section>
 
     {writing.view && <ActionProgress {...writing.view} headingLevel={3} completedNoun="step">
-      {writing.view.status === "failed" && <p>Nothing more is sent to FPL. Check the Apply status above, then try again or use the checklist below.</p>}
+      {writing.view.status === "failed" && <p>{state.valid ? "Nothing more is sent to FPL. Check the Apply status above, then try again or use the checklist below." : "Nothing was sent to FPL. Approve the Plan again before Apply."}</p>}
     </ActionProgress>}
 
     {phase !== "verified" && <fieldset className="grid gap-2 rounded-lg border border-border p-3" disabled={busy || writing.busy}>

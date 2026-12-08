@@ -36,6 +36,16 @@ async function revisit(timings: Timing[], name: string) {
   expect(timing.duration_ms, name).toBeLessThan(REVISIT_BUDGET_MS);
 }
 
+// Settings tabs share one page, so going through the Workflow mounts it again.
+async function reenterSettings(page: Page) {
+  // Let the previous slow refresh end first, so the marker seen next belongs to this visit.
+  await expect(page.getByRole("status").filter({ hasText: "Updating…" })).toHaveCount(0, { timeout: SLOW_MS * 4 });
+  await page.getByRole("link", { name: "Workflow", exact: true }).click();
+  await expect(page.getByRole("navigation", { name: "Gameweek stages" })).toBeVisible();
+  await page.getByRole("link", { name: "Settings", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Strategy and presets" })).toBeVisible();
+}
+
 test("a Settings revisit renders from the cache while the server is slow, then shows Updating", async ({ page }) => {
   const timings = await recordTimings(page);
   await page.goto("/settings/strategy");
@@ -55,9 +65,8 @@ test("a Settings revisit renders from the cache while the server is slow, then s
     for (const width of [1280, 390] as const) {
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
       await page.evaluate((value) => { document.documentElement.dataset.theme = value; }, theme);
-      // Re-enter the page so the slow refresh, and its marker, are on screen for the capture.
-      await page.getByRole("link", { name: "Conviction bets" }).click();
-      await page.getByRole("link", { name: "Strategy and presets" }).click();
+      // Re-enter Settings so a slow refresh, and its marker, are on screen for the capture.
+      await reenterSettings(page);
       await expect(marker).toBeVisible();
       await expectNoSeriousA11yIssues(page);
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
@@ -66,8 +75,7 @@ test("a Settings revisit renders from the cache while the server is slow, then s
     }
   }
   // The owner scrolls while the refresh runs; the newer data swaps in without moving the page.
-  await page.getByRole("link", { name: "Conviction bets" }).click();
-  await page.getByRole("link", { name: "Strategy and presets" }).click();
+  await reenterSettings(page);
   await expect(marker).toBeVisible();
   await page.evaluate(() => window.scrollTo(0, 400));
   const scrolled = await page.evaluate(() => window.scrollY);

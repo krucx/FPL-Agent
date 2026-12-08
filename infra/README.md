@@ -46,9 +46,10 @@ The app defaults to dry-run; real FPL writes need the Settings confirmation.
 ## Operations
 
 - **Metrics:** Prometheus scrapes `backend:8000/metrics`. Grafana provisions **FPL Runs**,
-  **FPL LLM Cost** and **FPL Agent Health** from `infra/grafana/dashboards/`. Cost is estimated only
-  when `FPL_LLM_INPUT_COST_PER_MILLION` and `FPL_LLM_OUTPUT_COST_PER_MILLION` are set; zero is the
-  default. Labels are finite (stage, provider, status, kind, result).
+  **FPL LLM Cost**, **FPL Agent Health**, and **FPL Agent Performance** from
+  `infra/grafana/dashboards/`. The [performance baseline](../docs/performance.md) explains the
+  API and frontend timing panels. Cost is estimated when `FPL_LLM_INPUT_COST_PER_MILLION` and
+  `FPL_LLM_OUTPUT_COST_PER_MILLION` are set and defaults to zero. Metric labels are bounded.
 - **Traces:** the backend sends OTLP/HTTP to `tempo:4318`. LLM calls are `llm.call` spans with
   `llm.model`, `llm.prompt_name`, `llm.prompt_version`, token counts, `llm.cost` and
   `llm.latency_s`. In Grafana open Explore, pick Tempo and search for service `fpl-agent`, or use a

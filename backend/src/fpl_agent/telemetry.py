@@ -15,6 +15,7 @@ from urllib.parse import quote, urlsplit
 from opentelemetry import metrics
 from opentelemetry.exporter.prometheus import PrometheusMetricReader
 from opentelemetry.sdk.metrics import MeterProvider
+from opentelemetry.sdk.metrics.view import ExplicitBucketHistogramAggregation, View
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SpanExporter
@@ -79,6 +80,16 @@ def setup_metrics() -> MeterProvider:
     meter_provider = MeterProvider(
         resource=Resource.create({"service.name": "fpl-agent"}),
         metric_readers=[PrometheusMetricReader()],
+        views=[
+            View(
+                instrument_name="http.server.request.duration",
+                meter_name="fastapi",
+                attribute_keys={"http.request.method", "http.route", "http.response.status_code"},
+                aggregation=ExplicitBucketHistogramAggregation(
+                    boundaries=(0.005, 0.01, 0.025, 0.05, 0.1, 0.2, 0.5, 1, 2.5, 5, 10, 30, 60)
+                ),
+            )
+        ],
     )
     metrics.set_meter_provider(meter_provider)
     _metrics_provider = meter_provider

@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api } from "../api";
+import { usePageTiming } from "../pageTiming";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { clearReviewMemoryCache, ReviewPage } from "../review/ReviewPage";
 import { SwipePage } from "../swipe/SwipePage";
@@ -79,6 +80,7 @@ export function WorkflowPage() {
   const fallback = archived ? (requestedRun !== null && requestedStage === "data" ? "runs" : "plan") : activeStage;
   const selected = !approvalFlow && stages.some((stage) => stage.id === requestedStage) ? requestedStage! : fallback;
   const runMoved = ready && !archived && viewedFrom !== undefined && viewedFrom !== activeStage && selected !== activeStage;
+  usePageTiming(archived ? `history.${selected}` : `workflow.${selected}`, ready && (!archived || runs !== null));
 
   // The root follows the Run's checkpoint, including after a reload.
   // Drop a current Run's id so a later Run doesn't turn the link into an archive view.

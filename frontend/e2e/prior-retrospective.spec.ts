@@ -20,7 +20,7 @@ test("review the same prior Retrospective from both Gameweeks and acknowledge By
   const bypass = gate.getByRole("button", { name: "Continue without Retrospective" });
   await expect(bypass).toBeDisabled();
 
-  await expect(page.getByRole("heading", { name: "Prior Retrospective · Waiting for input" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Paused at Prior Retrospective" })).toBeVisible();
 
   const shots = process.env.FPL_PRIOR_RETRO_SCREENSHOTS ?? join(tmpdir(), "fpl-157");
   mkdirSync(shots, { recursive: true });

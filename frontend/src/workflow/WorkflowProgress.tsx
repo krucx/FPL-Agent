@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { api } from "../api";
+import { PauseSteps, type Pause } from "./PauseSteps";
 import "./workflow-progress.css";
 
 interface Progress {
@@ -12,11 +13,12 @@ interface Progress {
   attempt: number;
   percent: number | null;
   estimate: { elapsed_s: number; duration_s: number; next_percent: number } | null;
+  pause?: Pause | null;
 }
 
 const STATUS = {
   running: "Running",
-  waiting: "Waiting for input",
+  waiting: "Paused",
   failed: "Failed",
   succeeded: "Succeeded",
 };
@@ -26,6 +28,12 @@ const POLL_MS = 1000;
 function statusLabel(progress: Progress) {
   if (progress.attempt === 1) return STATUS[progress.status];
   return `${progress.status === "running" ? "Retrying" : STATUS[progress.status]} (attempt ${progress.attempt})`;
+}
+
+// A paused Run is doing nothing, so it is named by where it stopped.
+function heading(progress: Progress) {
+  if (progress.status !== "waiting") return `${progress.stage} · ${statusLabel(progress)}`;
+  return `Paused at ${progress.stage}${progress.attempt === 1 ? "" : ` (attempt ${progress.attempt})`}`;
 }
 
 function displayPercent(progress: Progress, sinceReading: number) {
@@ -81,7 +89,8 @@ export function WorkflowProgress({ gameweek, onRunChange }: { gameweek: number |
   const announcement = visible.map((run) => {
     const count = run.completed_tasks.length;
     const week = run.gameweek === null ? "" : `Gameweek ${run.gameweek}. `;
-    return `${week}${run.stage}. ${statusLabel(run)}. ${run.detail} ${count} completed ${count === 1 ? "task" : "tasks"}.`;
+    const steps = run.pause ? ` ${run.pause.steps.join(" ").replaceAll("`", "")}` : "";
+    return `${week}${run.stage}. ${statusLabel(run)}. ${run.detail}${steps} ${count} completed ${count === 1 ? "task" : "tasks"}.`;
   }).join(" ");
 
   return <>
@@ -93,10 +102,11 @@ export function WorkflowProgress({ gameweek, onRunChange }: { gameweek: number |
         const percent = displayPercent(run, Math.max(0, (now - (reading?.at ?? now)) / 1000));
         return <div key={run.run_id} className="workflow-progress-run">
           <div className="workflow-progress-heading">
-            <h2>{run.stage} · {statusLabel(run)}</h2>
+            <h2>{heading(run)}</h2>
             {run.gameweek !== null && <span>GW {run.gameweek}</span>}
           </div>
           <p>{run.detail}</p>
+          {run.pause && <PauseSteps pause={run.pause} />}
           {(run.status === "running" || run.status === "succeeded") && <div className="workflow-progress-meter">
             <div className="workflow-progress-track" role="progressbar" aria-label={`${run.stage} progress`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
               <span style={percent === undefined ? undefined : { width: `${percent}%` }} />

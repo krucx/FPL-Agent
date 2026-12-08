@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, api } from "../api";
 import { CollapsibleSection } from "../ui/CollapsibleSection";
 import { ProgressIndicator } from "../ui/ProgressIndicator";
+import { LABELS } from "../workflow/stages";
 import type { Position, Run, SolverRules } from "./types";
 import { useSchedule } from "./useSchedule";
 
@@ -128,11 +129,17 @@ function formatRunTime(value: string): string {
   return new Date(value).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" });
 }
 
+// A Run paused after Approval is waiting for Apply's FPL read-back.
+function pausedLabel(run: Run): string {
+  const stage = run.approved ? "apply" : run.stage;
+  return stage ? `Paused at ${LABELS[stage]}` : "Paused";
+}
+
 export function RunDetails({ run, playerLabel, positions, showExplanation }: { run: Run; playerLabel: (id: number) => string; positions: Position[]; showExplanation: boolean }) {
   return (
     <div className={`run ${run.status}`}>
       <p className="meta">
-        {run.status === "running" ? "Running" : run.status === "paused" ? "Shortlist ready" : run.status === "done" ? "Finished" : "Failed"}
+        {run.status === "running" ? "Running" : run.status === "paused" ? pausedLabel(run) : run.status === "done" ? "Finished" : "Failed"}
         {run.gameweek ? ` · Gameweek ${run.gameweek}` : ""}
         {run.elapsed_s !== null ? ` · ${Math.round(run.elapsed_s)}s` : ""} · {run.llm_calls} LLM calls
       </p>

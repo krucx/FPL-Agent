@@ -490,3 +490,68 @@ def test_restart_after_transfers_but_before_the_lineup_writes_only_what_remains(
 
     assert done["phase"] == "verified"
     assert writer.calls == 1 and len(account.saved) == 1
+
+
+def paused_progress(client: TestClient) -> dict:
+    [progress] = client.get("/api/workflow/progress").json()
+    paused = [
+        n for n in client.get("/api/workflow/notifications").json() if n["kind"] == "run_paused"
+    ]
+    assert [n["pause"] for n in paused] == [progress["pause"]]
+    assert (progress["stage"], progress["status"]) == ("Apply", "waiting")
+    assert progress["percent"] is None
+    return progress
+
+
+def test_an_interrupted_apply_is_paused_and_asks_for_a_read_back(client, account):
+    crash_during_write(client, account)
+
+    pause = paused_progress(client)["pause"]
+
+    assert pause["reason"] == "Apply stopped before FPL was read back."
+    assert pause["steps"] == [
+        "Press Check FPL in Apply. Nothing is written again until FPL is read back."
+    ]
+    assert pause["action"] == {"label": "Go to Apply", "stage": "apply"}
+
+
+@pytest.mark.parametrize(
+    "error, first_step",
+    [
+        (
+            "FPL sign-in expired; run `make fpl-login`",
+            "Run `make fpl-login` in your FPL-Agent folder.",
+        ),
+        ("FPL did not answer", "Check that the FPL website is up."),
+    ],
+)
+def test_an_apply_that_cannot_read_fpl_back_says_how_to_unblock_it(
+    client, account, error, first_step
+):
+    pid = crash_during_write(client, account)
+    account.read_error = ApplyError(error)
+    client.post("/api/apply/check", json={"plan_id": pid})
+
+    steps = paused_progress(client)["pause"]["steps"]
+
+    assert steps[0] == first_step
+    assert any(step.startswith("Press Check FPL") for step in steps)
+
+
+def test_an_apply_that_is_still_writing_is_not_shown_as_paused(client, account, monkeypatch):
+    seen = {}
+    save = account.save_picks
+
+    def watch(team_id, payload):
+        [seen["progress"]] = client.get("/api/workflow/progress").json()
+        seen["kinds"] = [n["kind"] for n in client.get("/api/workflow/notifications").json()]
+        save(team_id, payload)
+
+    monkeypatch.setattr(account, "save_picks", watch)
+    pid = plan_id(client)
+    client.post(f"/api/plans/{pid}/approve")
+    client.post("/api/apply/confirm", json={"plan_id": pid, "confirm": True}).raise_for_status()
+
+    assert (seen["progress"]["stage"], seen["progress"]["status"]) == ("Apply", "running")
+    assert seen["progress"]["pause"] is None
+    assert "run_paused" not in seen["kinds"]

@@ -26,7 +26,7 @@ test("swipe is keyboard accessible, checkpointed, responsive, and captures P7 sc
   await page.route("**/api/runs/swipe-e2e/continue", (route) => route.fulfill({ json: { ...run, plan: {} } }));
   await page.goto("/swipe");
   await expect(page.getByRole("heading", { name: "Shortlist" })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Swipes · Waiting for input" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Paused at Swipes" })).toBeVisible();
   await expect(page.getByText("£15.0m")).toBeVisible();
   await expect(page.locator(".swipe-stamp")).toHaveCount(0);
   const card = page.locator(".swipe-card");

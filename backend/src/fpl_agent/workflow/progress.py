@@ -9,7 +9,8 @@ from fpl_agent.progress import (
     completed_percent,
     stage_context,
 )
-from fpl_agent.workflow.graph import NODES, RecommendationWorkflow
+from fpl_agent.workflow.graph import NODES, RecommendationWorkflow, owner_wait
+from fpl_agent.workflow.pause import OWNER_WAITS, UNKNOWN, Pause, apply_pause
 from fpl_agent.workflow.stages import stage_view
 from fpl_agent.workflow.store import Run
 
@@ -32,6 +33,8 @@ class WorkflowProgress(TypedDict):
     attempt: int
     percent: int | None
     estimate: Estimate | None
+    # Set while the Run is paused: why, and what unblocks it.
+    pause: Pause | None
 
 
 TASKS = {
@@ -44,11 +47,6 @@ TASKS = {
     "optimise": "Optimised the Plan",
     "chips": "Checked Chips",
     "explain": "Prepared and checked the explanation",
-}
-WAIT_DETAILS = {
-    "prior_retrospective": "Review the prior Retrospective or continue without it.",
-    "strategy": "Review Strategy or continue with the saved Strategy.",
-    "swipes": "Review the Shortlist or continue to Plan.",
 }
 RETROSPECTIVE_TASKS = {
     "fetch results": "Fetched final results",
@@ -79,14 +77,19 @@ def retrospective_progress(run: dict[str, Any]) -> WorkflowProgress:
         "attempt": run["attempt"],
         "percent": 100 if status == "succeeded" else None,
         "estimate": None,
+        "pause": None,
     }
 
 
-def recommendation_progress(workflow: RecommendationWorkflow, run: Run) -> WorkflowProgress | None:
+def recommendation_progress(
+    workflow: RecommendationWorkflow, run: Run, *, writing: bool = False
+) -> WorkflowProgress | None:
     checkpoint = workflow.graph.get_state({"configurable": {"thread_id": run.run_id}})
     if not checkpoint.values:
         return None  # History can outlive the active checkpoint.
     values = checkpoint.values
+    apply = values.get("apply_checkpoint")
+    pause: Pause | None = None
     live = run.progress
     pending = next(iter(checkpoint.next), None)
     stage, stages = stage_view(values, finished=pending is None)
@@ -106,12 +109,24 @@ def recommendation_progress(workflow: RecommendationWorkflow, run: Run) -> Workf
             if failure.get("stage") in NODES:
                 node = failure["stage"]
             detail = failure["message"]
+    elif apply and apply["phase"] == "before_write":
+        if writing:
+            detail = "Writing to FPL, then reading it back."
+        else:
+            pause = apply_pause(apply)
     elif stages[stage] == "waiting":
-        status, detail = "waiting", WAIT_DETAILS[stage]
+        pause = OWNER_WAITS[stage]
+    elif run.status == "paused" and not owner_wait(values):
+        pause = UNKNOWN
     elif stages["plan"] == "done":
         status, detail = "succeeded", "Plan ready for review."
+    label = "Prior Retrospective" if stage == "prior_retrospective" else stage.capitalize()
+    if pause:
+        status, detail = "waiting", f"Nothing is running. {pause['reason']}"
     if node == "fetch" and status in ("running", "failed"):
-        stage = "data"
+        label = "Data"
+    if apply and apply["phase"] == "before_write":
+        label = "Apply"
 
     completed = len(NODES) if status == "succeeded" else NODES.index(node) if node in NODES else 0
     percent = 100 if status == "succeeded" else None
@@ -128,11 +143,12 @@ def recommendation_progress(workflow: RecommendationWorkflow, run: Run) -> Workf
     return {
         "run_id": run.run_id,
         "gameweek": values.get("gameweek") or run.gameweek,
-        "stage": "Prior Retrospective" if stage == "prior_retrospective" else stage.capitalize(),
+        "stage": label,
         "status": status,
         "detail": detail,
         "completed_tasks": [TASKS[task] for task in NODES[:completed] if task in TASKS],
         "attempt": live.get("attempt", 1),
         "percent": percent,
         "estimate": estimate,
+        "pause": pause,
     }

@@ -96,7 +96,8 @@ test("retries failed Agent and app subsection loads", async () => {
     if (url.endsWith("/api/players")) return Response.json({ players: [] });
     if (url.endsWith("/api/settings")) {
       settingsCalls += 1;
-      if (settingsCalls === 2 && !failed) { failed = true; return Response.json({ detail: "temporarily unavailable" }, { status: 503 }); }
+      // The theme and the section share one read of Settings.
+      if (settingsCalls === 1 && !failed) { failed = true; return Response.json({ detail: "temporarily unavailable" }, { status: 503 }); }
       return Response.json(settings);
     }
     return Response.json({ detail: "not found" }, { status: 404 });

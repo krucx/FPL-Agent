@@ -1,7 +1,7 @@
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { clearReviewMemoryCache, ReviewPage } from "../review/ReviewPage";
+import { ReviewPage } from "../review/ReviewPage";
 import { review } from "../review/fixtures";
 import type { ChipReport } from "./types";
 
@@ -28,7 +28,6 @@ let bodies: unknown[];
 let edits: unknown[];
 beforeEach(() => {
   edits = [];
-  clearReviewMemoryCache();
   window.localStorage?.removeItem("fpl-section:chip-advice");
   bodies = [];
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../api";
+import { afterMutation, getQueryData, setQueryData, stillCurrent, useQuery } from "../data/query";
 import { Avatar } from "../players/PlayerSearch";
 import type { Player } from "../players/search";
 import { clubAccents } from "../ui/clubs";
@@ -18,9 +19,17 @@ const playerFor = (card: Card, index: Player[]): Player => {
   return { id: card.player_id, web_name: card.name, full_name: card.name, club_name: card.team, club_code: card.team, position: positions[card.position] ?? "Player", price: card.price, availability: card.availability, photo_url: card.photo_url ?? indexed?.photo_url ?? null, badge_url: card.badge_url ?? indexed?.badge_url ?? null };
 };
 
+export const RUN_MOVED = "This Run changed since this page was shown, so it did not continue. The latest Swipes are shown: check them, then continue.";
+
+const swipeKey = (swipes: Swipe[]) => swipes.map((swipe) => `${swipe.player_id}:${swipe.kind}`).sort().join(",");
+const sameSwipes = (a: Swipe[], b: Swipe[]) => swipeKey(a) === swipeKey(b);
+
 export function SwipePage({ onRunChange, onOpenPlan }: { onRunChange?: () => void; onOpenPlan?: () => void } = {}) {
-  const [run, setRun] = useState<Run | null>(null);
-  const [players, setPlayers] = useState<Player[]>([]);
+  const [preparing, setPreparing] = useState(false);
+  // The Shortlist is read through the shared data layer; while it is prepared, read it often.
+  const runQuery = useQuery<Run>("/runs/latest", { poll: preparing ? 1000 : undefined });
+  const run = runQuery.data ?? null;
+  const players = useQuery<{ players: Player[] }>("/players").data?.players ?? [];
   const [index, setIndex] = useState(0);
   const [swipes, setSwipes] = useState<Swipe[]>([]);
   const [error, setError] = useState("");
@@ -35,17 +44,21 @@ export function SwipePage({ onRunChange, onOpenPlan }: { onRunChange?: () => voi
   const pointer = useRef<Point | null>(null);
   const saved = useRef<Swipe[]>([]);
   const undoFrame = useRef<{ index: number; swipes: Swipe[] } | null>(null);
-  const load = useCallback(() => api<Run>("/runs/latest").then(r => {
-    setRun(r); const initial = r.swipes ?? []; setSwipes(initial); saved.current = initial;
-    const done = new Set(initial.map(x => x.player_id)); setIndex(r.status === "done" && r.plan && !r.approved ? 0 : r.shortlist.findIndex(x => !done.has(x.player_id)) < 0 ? r.shortlist.length : r.shortlist.findIndex(x => !done.has(x.player_id)));
-  }).catch((e: Error) => setError(e.message)), []);
-  useEffect(() => { void load(); }, [load]);
-  useEffect(() => { void api<{ players: Player[] }>("/players").then(index => setPlayers(index.players)).catch(() => setPlayers([])); }, []);
+  // The card position and the Swipes so far start from the server once per Run and Shortlist;
+  // a quiet refresh of the same Run keeps the owner's place.
+  const shownRun = useRef<string | null>(null);
+  const showRun = useCallback((r: Run) => {
+    shownRun.current = `${r.run_id}:${r.shortlist.length}`;
+    const initial = r.swipes ?? []; setSwipes(initial); saved.current = initial;
+    const done = new Set(initial.map(x => x.player_id));
+    const next = r.shortlist.findIndex(x => !done.has(x.player_id));
+    setIndex(r.status === "done" && r.plan && !r.approved ? 0 : next < 0 ? r.shortlist.length : next);
+  }, []);
   useEffect(() => {
-    if (!run || run.status !== "running" || run.plan || run.shortlist?.length) return;
-    const timer = window.setInterval(() => { void api<Run>(`/runs/${run.run_id}`).then(setRun).catch((e: Error) => setError(e.message)); }, 1000);
-    return () => window.clearInterval(timer);
-  }, [run]);
+    if (run && shownRun.current !== `${run.run_id}:${run.shortlist.length}`) showRun(run);
+  }, [run, showRun]);
+  useEffect(() => setPreparing(Boolean(run && run.status === "running" && !run.plan && !run.shortlist?.length)), [run]);
+  useEffect(() => { if (runQuery.error && !run) setError(runQuery.error.message); }, [runQuery.error, run]);
   const card = run?.shortlist?.[index];
   // A finished Plan reopens on changes; a stale one (an earlier input changed) waits for Continue.
   const planReady = run?.status === "done" && Boolean(run.plan);
@@ -57,14 +70,15 @@ export function SwipePage({ onRunChange, onOpenPlan }: { onRunChange?: () => voi
     setBusy(true); setError("");
     try {
       const updated = await api<Run>(`/runs/${run.run_id}/swipes`, { method: "PUT", body: { reactions: next } });
-      saved.current = next; setSwipes(next); setRun(updated); onRunChange?.();
+      saved.current = next; setSwipes(next); setQueryData("/runs/latest", updated);
+      void afterMutation("swipes"); onRunChange?.();
     } catch (e) { setError((e as Error).message); }
     finally { setBusy(false); }
   };
   const unreviewed = run ? run.shortlist.filter(item => !swipes.some(x => x.player_id === item.player_id)).length : 0;
   async function decide(kind: Direction | "continue") {
     if (!run || busy) return;
-    if (kind === "continue") { setBusy(true); setContinuing(true); try { setRun(await api<Run>(`/runs/${run.run_id}/continue`, { method: "POST", body: { acknowledged: unreviewed > 0 && acknowledged } })); setBypassing(false); onRunChange?.(); } catch (e) { setError((e as Error).message); } finally { setBusy(false); setContinuing(false); } return; }
+    if (kind === "continue") { await continueRun(run); return; }
     if (!card) return;
     const actual = card.category === "bench" ? (kind === "accept" ? "start" : kind === "reject" ? "no_preference" : kind) : kind;
     const next = [...swipes.filter(x => x.player_id !== card.player_id), { player_id: card.player_id, kind: actual as Swipe["kind"] }];
@@ -72,6 +86,25 @@ export function SwipePage({ onRunChange, onOpenPlan }: { onRunChange?: () => voi
     await persist(next);
     setIndex(Math.min(index + 1, run.shortlist.length)); setDrag({ delta: { x: 0, y: 0 }, reaction: null });
     setToast(kind === "lock" ? "Locked until deadline, undo?" : `${stamp[actual as Direction]} saved, undo?`);
+  }
+  // Continue acts on the Swipes the owner saw: read the Run again first, and stop if it moved.
+  async function continueRun(shown: Run) {
+    setBusy(true); setContinuing(true); setError("");
+    try {
+      const current = await stillCurrent<Run>("/runs/latest", (fresh) => fresh.run_id === shown.run_id && fresh.status === shown.status
+        && sameSwipes(fresh.swipes ?? [], saved.current));
+      if (!current) {
+        // Show the server's Swipes as they are now.
+        const fresh = getQueryData<Run>("/runs/latest");
+        if (fresh) showRun(fresh);
+        setBypassing(false); setAcknowledged(false); setError(RUN_MOVED);
+        return;
+      }
+      setQueryData("/runs/latest", await api<Run>(`/runs/${shown.run_id}/continue`, { method: "POST", body: { acknowledged: unreviewed > 0 && acknowledged } }));
+      void afterMutation("continue");
+      setBypassing(false); onRunChange?.();
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); setContinuing(false); }
   }
   async function undo() {
     const frame = undoFrame.current;

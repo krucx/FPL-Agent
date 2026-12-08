@@ -2,6 +2,9 @@ import { mkdirSync } from "node:fs";
 import { expect, test } from "@playwright/test";
 import { expectNoSeriousA11yIssues } from "./accessibility";
 
+// Screens refresh quietly in the background (#179); a read still routed when a test ends is dropped.
+test.afterEach(async ({ page }) => { await page.unrouteAll({ behavior: "ignoreErrors" }); });
+
 test("choose a chip, make an edit, return to the Plan and approve with separate chip confirmation", async ({ page }) => {
   const directory = "../docs/screenshots/ui/round3-117";
   mkdirSync(directory, { recursive: true });
@@ -13,6 +16,8 @@ test("choose a chip, make an edit, return to the Plan and approve with separate 
     [key: string]: unknown;
   };
   let plan: PlanShape | undefined;
+  // The edits below are faked, so the faked server returns the edited Plan on later reads.
+  let edited: PlanShape | undefined;
   let approveBody: unknown;
   let manualEdit: unknown;
   let approved = false;
@@ -20,6 +25,7 @@ test("choose a chip, make an edit, return to the Plan and approve with separate 
   await page.route("**/api/review", async (route) => {
     const response = await route.fetch();
     const body = await response.json();
+    if (edited) body.plan = edited;
     plan = body.plan;
     body.chips = {
       slots: [{ name: "wildcard", label: "Wildcard", start: 1, stop: 19, number: 1, remaining: 1, status: "available", used_event: null, icon_key: "wildcard", supported: true }],
@@ -49,12 +55,20 @@ test("choose a chip, make an edit, return to the Plan and approve with separate 
       const captain = [...plan.xi, ...plan.bench].find((player) => player.id === edit.captain);
       if (captain) plan = { ...plan, id: "chip-choice-plan-edited", captain };
     }
+    edited = plan;
     await route.fulfill({ json: plan });
   });
   await page.route("**/api/plans/*/approve", async (route) => {
     approveBody = route.request().postDataJSON();
     approved = true;
-    await route.fulfill({ json: { plan_id: "plan", phase: "approved" } });
+    // Approval answers with the Apply state, which the Apply stage then shows from the cache.
+    const approvedPlan = plan!;
+    await route.fulfill({ json: {
+      plan_id: "plan", gameweek: 14, phase: "approved", approved_at: "2026-12-04T12:05:00Z", chip: { name: "wildcard", label: "Wildcard" },
+      changes: { transfers: [], xi: approvedPlan.xi, bench: approvedPlan.bench, captain: approvedPlan.captain, vice_captain: approvedPlan.vice_captain, hit_cost: approvedPlan.hit_cost, bank_after: 0 },
+      checklist: { fpl_url: "https://fantasy.premierleague.com/transfers", steps: [], done: [] },
+      outcome: null, dry_run: true, transfers_write_verified: false, valid: true, reasons: [],
+    } });
   });
 
   await page.setViewportSize({ width: 1280, height: 900 });

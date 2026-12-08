@@ -2,7 +2,8 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { usePageTiming } from "../pageTiming";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
-import { clearReviewMemoryCache, ReviewPage } from "../review/ReviewPage";
+import { ReviewPage } from "../review/ReviewPage";
+import { afterMutation } from "../data/query";
 import { SwipePage } from "../swipe/SwipePage";
 import { RetrospectivePage } from "../retro/RetrospectivePage";
 import { RunHistory } from "../history/RunHistory";
@@ -15,10 +16,8 @@ import { StageMap } from "./StageMap";
 import { StrategyStage } from "./StrategyStage";
 import { WorkflowProgress } from "./WorkflowProgress";
 import { currentStage, currentWeekStages, LABELS, pastWeekStages, runFor, type RetroState, type StageId } from "./stages";
-import { clearWorkflowCache, useWorkflow, type RunRecord } from "./useWorkflow";
+import { useWorkflow, type RunRecord } from "./useWorkflow";
 import { BusyButton } from "../ui/ActionProgress";
-
-export function clearWorkflowMemory() { clearWorkflowCache(); }
 
 // One Gameweek: a persistent stage map and one stage's content at a time.
 export function WorkflowPage() {
@@ -61,8 +60,7 @@ export function WorkflowPage() {
   };
   const go = (stage: StageId) => navigate(href(stage));
   const onAdvanced = async () => {
-    clearReviewMemoryCache();
-    await refresh();
+    await afterMutation("continue");
     // A response may arrive after the owner has navigated elsewhere.
     if (requestedStage !== null && !approvalFlow && activeLocation.current === locationKey) {
       navigate("/", { replace: true });
@@ -183,7 +181,7 @@ function BypassStrategy({ run, onChanged, go }: { run: Run; onChanged: () => voi
   const [error, setError] = useState("");
   async function bypass() {
     setBusy(true); setError("");
-    try { await api(`/runs/${run.run_id}/strategy`, { method: "POST", body: { bypass: true } }); onChanged(); }
+    try { await api(`/runs/${run.run_id}/strategy`, { method: "POST", body: { bypass: true } }); await afterMutation("strategy"); onChanged(); }
     catch (e) { setError((e as Error).message); }
     finally { setBusy(false); }
   }

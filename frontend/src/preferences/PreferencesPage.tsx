@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
 import * as Dialog from "@radix-ui/react-dialog";
 import { api } from "../api";
+import { afterMutation, setQueryData, useQuery } from "../data/query";
 import { usePageTiming } from "../pageTiming";
 import { LoadError } from "../ui/LoadError";
 import { ActionProgress, BusyButton } from "../ui/ActionProgress";
@@ -25,17 +26,22 @@ const items: Item[] = [
   { id: "appearance", label: "Appearance and connection", section: "Agent and app" },
 ];
 const emptyOptions: Options = { gameweek: null, positions: [] };
+const noPlayers: Player[] = [];
+const noPresets: Preset[] = [];
 const phrases = ["Prefer players with strong upcoming fixtures.", "Avoid Hits unless the long-term gain is clear.", "Prioritise secure starters."];
 
 export function PreferencesPage() {
   const location = useLocation();
   const navigate = useNavigate();
   const active = location.pathname.split("/").filter(Boolean).at(-1) ?? "strategy";
-  const [prefs, setPrefs] = useState<Preferences | null>(null);
-  const latest = useRef<Preferences | null>(null);
-  const [presets, setPresets] = useState<Preset[]>([]);
-  const [options, setOptions] = useState<Options>(emptyOptions);
-  const [players, setPlayers] = useState<Player[]>([]);
+  const prefsQuery = useQuery<{ preferences: Preferences; presets: Preset[] }>("/preferences");
+  const options = useQuery<Options>("/preferences/options").data ?? emptyOptions;
+  const players = useQuery<{ players: Player[] }>("/players").data?.players ?? noPlayers;
+  const presets = prefsQuery.data?.presets ?? noPresets;
+  // The form edits a local copy. Newer server data replaces it only while nothing is unsaved.
+  const [prefs, setPrefs] = useState<Preferences | null>(prefsQuery.data?.preferences ?? null);
+  const latest = useRef<Preferences | null>(prefs);
+  const synced = useRef<Preferences | null>(prefs);
   const [status, setStatus] = useState<Status>(null);
   const [error, setError] = useState("");
   const [undoValue, setUndoValue] = useState<Preferences | null>(null);
@@ -51,16 +57,15 @@ export function PreferencesPage() {
     if (location.pathname === "/settings" || location.pathname === "/settings/") navigate("/settings/strategy", { replace: true });
     if (!items.some((item) => item.id === active)) navigate("/settings/strategy", { replace: true });
   }, [active, location.pathname, navigate]);
-  const loadPreferences = () => {
-    void api<{ preferences: Preferences; presets: Preset[] }>("/preferences").then((data) => {
-      latest.current = data.preferences; setPrefs(data.preferences); setPresets(data.presets); setError("");
-    }).catch((reason: Error) => setError(`Could not load preferences: ${reason.message}`));
-  };
+  const server = prefsQuery.data?.preferences;
   useEffect(() => {
-    loadPreferences();
-    api<Options>("/preferences/options").then(setOptions).catch(() => setOptions(emptyOptions));
-    api<{ players: Player[] }>("/players").then((index) => setPlayers(index.players)).catch(() => setPlayers([]));
-  }, []);
+    if (!server || server === synced.current) return;
+    const unsaved = prefs !== null && JSON.stringify(prefs) !== JSON.stringify(synced.current);
+    if (unsaved || status === "saving") return;
+    synced.current = server; latest.current = server; setPrefs(server);
+  }, [server, prefs, status]);
+  const loadError = !prefs && prefsQuery.error ? `Could not load preferences: ${prefsQuery.error.message}` : "";
+  const loadPreferences = () => { void prefsQuery.refresh().catch(() => undefined); };
 
   const persist = (next: Preferences, previous: Preferences) => {
     const id = ++sequence.current;
@@ -70,7 +75,11 @@ export function PreferencesPage() {
     saveQueue.current = saveQueue.current.then(async () => {
       try {
         const result = await api<{ preferences: Preferences }>("/preferences", { method: "PUT", body: next });
-        if (sequence.current === id) { latest.current = result.preferences; setPrefs(result.preferences); setStatus("saved"); }
+        if (sequence.current === id) {
+          synced.current = result.preferences; latest.current = result.preferences; setPrefs(result.preferences); setStatus("saved");
+          // Preferences apply from the next Run, so their own answer is all that changes.
+          setQueryData<{ preferences: Preferences; presets: Preset[] }>("/preferences", (current) => current && { ...current, preferences: result.preferences });
+        }
       } catch (reason) {
         if (sequence.current === id) {
           latest.current = previous; setPrefs(previous); setStatus("error"); setError((reason as Error).message);
@@ -92,7 +101,7 @@ export function PreferencesPage() {
   const playerById = useMemo(() => new Map(players.map((player) => [player.id, player])), [players]);
   usePageTiming(items.some((item) => item.id === active) ? `settings.${active}` : null, prefs !== null);
 
-  if (error.startsWith("Could not load") && !prefs) return <LoadError label="Settings could not be loaded" message={error} onRetry={loadPreferences} />;
+  if (loadError) return <LoadError label="Settings could not be loaded" message={loadError} onRetry={loadPreferences} />;
   if (!prefs) return <p>Loading preferences…</p>;
 
   const body = () => {
@@ -105,21 +114,32 @@ export function PreferencesPage() {
 
   return <div className="settings-page"><header className="page-heading"><p className="eyebrow">SETTINGS</p><h1>Settings</h1><p>Shape how each recommendation Run fits your approach.</p><Link className="run-link" to="/?stage=data">Start a Run →</Link></header>
     <div className="settings-layout"><aside className="settings-nav" aria-label="Settings sections">{["Preferences", "Agent and app"].map((group) => <details key={group} open><summary>{group}</summary><nav aria-label={group}>{items.filter((item) => item.section === group).map((item) => <NavLink key={item.id} to={`/settings/${item.id}`} aria-current={active === item.id ? "page" : undefined}>{item.label}</NavLink>)}</nav></details>)}</aside>
-      <main className="settings-content"><p className="applies-note">Each change applies from the next Run.</p>{error && !error.startsWith("Could not load") && <p className="inline-error" role="alert">Not saved: {error}. Your previous value is still in place.</p>}{body()}{active === "strategy" && <p className="strategy-footer">Preferences always take precedence over the strategy interpretation.</p>}</main>
+      <main className="settings-content"><p className="applies-note">Each change applies from the next Run.</p>{error && <p className="inline-error" role="alert">Not saved: {error}. Your previous value is still in place.</p>}{body()}{active === "strategy" && <p className="strategy-footer">Preferences always take precedence over the strategy interpretation.</p>}</main>
     </div>{status === "saved" && <div className="save-toast" role="status"><span>Saved</span>{undoValue && <button type="button" onClick={undo}>Undo</button>}</div>}{status === "saving" && <p className="save-indicator" role="status">Saving…</p>}
   </div>;
 }
 
 function AgentSettingsSection({ active }: { active: string }) {
   const { theme, setTheme } = useThemeSetting();
-  const [settings, setSettings] = useState<AgentSettings | null>(null);
-  const [error, setError] = useState("");
+  const query = useQuery<AgentSettings>("/settings");
+  const settings = query.data ?? null;
+  const setSettings = (value: AgentSettings) => setQueryData("/settings", value);
+  const [saveError, setError] = useState("");
+  const error = saveError || (!settings && query.error ? query.error.message : "");
   const [confirmDryRun, setConfirmDryRun] = useState(false);
   const [undo, setUndo] = useState<AgentSettings | null>(null);
-  const [callCapDraft, setCallCapDraft] = useState("12");
-  const [retryCapDraft, setRetryCapDraft] = useState("3");
-  const load = () => { void api<AgentSettings>("/settings").then((value) => { setSettings(value); setCallCapDraft(String(value.call_cap)); setRetryCapDraft(String(value.retry_cap)); setError(""); }).catch((e: Error) => setError(e.message)); };
-  useEffect(() => { load(); }, []);
+  // The number fields save on blur; newer server values replace them unless being edited.
+  const [callCapDraft, setCallCapDraft] = useState(String(settings?.call_cap ?? 12));
+  const [retryCapDraft, setRetryCapDraft] = useState(String(settings?.retry_cap ?? 3));
+  const shown = useRef(settings);
+  useEffect(() => {
+    if (!settings) return;
+    const before = shown.current;
+    shown.current = settings;
+    setCallCapDraft((draft) => (!before || draft === String(before.call_cap) ? String(settings.call_cap) : draft));
+    setRetryCapDraft((draft) => (!before || draft === String(before.retry_cap) ? String(settings.retry_cap) : draft));
+  }, [settings]);
+  const load = () => { setError(""); void query.refresh().catch(() => undefined); };
   const save = async (patch: Partial<AgentSettings>) => {
     if (!settings) return;
     const previous = settings;
@@ -130,6 +150,7 @@ function AgentSettingsSection({ active }: { active: string }) {
     try {
       const saved = await api<AgentSettings>("/settings", { method: "PUT", body: next });
       setSettings(saved); setCallCapDraft(String(saved.call_cap)); setRetryCapDraft(String(saved.retry_cap));
+      void afterMutation("settings");
     }
     catch (e) { setSettings(previous); setError((e as Error).message); }
   };

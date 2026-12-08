@@ -2,6 +2,9 @@ import { expect, test } from "@playwright/test";
 import { mkdirSync } from "node:fs";
 import { expectNoSeriousA11yIssues } from "./accessibility";
 
+// Screens refresh quietly in the background (#179); a read still routed when a test ends is dropped.
+test.afterEach(async ({ page }) => { await page.unrouteAll({ behavior: "ignoreErrors" }); });
+
 const chipReport = {
   slots: [
     { name: "wildcard", label: "Wildcard", start: 1, stop: 19, number: 1, remaining: 1, status: "available", used_event: null, icon_key: "wildcard", supported: true },

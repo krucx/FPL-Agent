@@ -1,5 +1,4 @@
-import { useEffect, useState } from "react";
-import { api } from "../api";
+import { useQuery } from "../data/query";
 import { LoadError } from "../ui/LoadError";
 import "./history.css";
 
@@ -19,18 +18,14 @@ function readableStatus(status: string) {
 }
 
 export function RunHistory({ gameweek, runId }: { gameweek: number | null; runId?: string | null }) {
-  const [runs, setRuns] = useState<RunRecord[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  const load = () => {
-    setRuns(null);
-    const records = runId
-      ? api<RunRecord>(`/runs/${encodeURIComponent(runId)}`).then((run) => [run])
-      : api<RunRecord[]>("/runs?limit=500").then((value) => value.filter((run) => run.gameweek === gameweek));
-    void records.then((value) => { setRuns(value); setError(null); })
-      .catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not load run history"));
-  };
-  useEffect(() => { load(); }, [gameweek, runId]);
+  const one = useQuery<RunRecord>(runId ? `/runs/${encodeURIComponent(runId)}` : null);
+  const all = useQuery<RunRecord[]>(runId ? null : "/runs?limit=500");
+  const query = runId ? one : all;
+  const runs: RunRecord[] | null = runId
+    ? (one.data ? [one.data] : null)
+    : all.data?.filter((run) => run.gameweek === gameweek) ?? null;
+  const error = !runs && query.error ? query.error.message : null;
+  const load = () => { void query.refresh().catch(() => undefined); };
 
   return (
     <section className="history-page" aria-labelledby="run-history-title">

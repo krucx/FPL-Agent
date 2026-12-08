@@ -2,6 +2,9 @@ import { mkdirSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
 import { expectNoSeriousA11yIssues } from "./accessibility";
 
+// Screens refresh quietly in the background (#179); a read still routed when a test ends is dropped.
+test.afterEach(async ({ page }) => { await page.unrouteAll({ behavior: "ignoreErrors" }); });
+
 // #118 worked example: Gameweek 14's Deadline passes and the app plans Gameweek 15.
 // The server keeps its fixed pre-Deadline clock; these routes give the review the answers it
 // sends after the Deadline, so the real page renders each state.

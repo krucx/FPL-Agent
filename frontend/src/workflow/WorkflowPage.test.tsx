@@ -3,9 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "../App";
-import { clearReviewMemoryCache } from "../review/ReviewPage";
 import { review } from "../review/fixtures";
-import { clearWorkflowMemory } from "./WorkflowPage";
 
 type Reply = { status?: number; json: unknown };
 let routes: Record<string, () => Reply>;
@@ -38,8 +36,6 @@ const applyState = (patch: Record<string, unknown> = {}) => ({
 });
 
 beforeEach(() => {
-  clearReviewMemoryCache();
-  clearWorkflowMemory();
   calls = [];
   routes = {
     "GET /api/settings": () => ({ json: { theme: "system" } }),
@@ -94,6 +90,7 @@ test("an older Run's completion opens its saved Plan even in the current Gamewee
   await user.click(await screen.findByRole("link", { name: /Run complete/ }));
   const stage = await screen.findByRole("region", { name: "Plan stage" });
   expect(stage.textContent).toContain("Saka → Palmer");
+
   expect(calls).not.toContain("GET /api/review");
   await user.click(screen.getByRole("link", { name: "Back to the current Run" }));
   await screen.findByText("GAMEWEEK WORKFLOW");

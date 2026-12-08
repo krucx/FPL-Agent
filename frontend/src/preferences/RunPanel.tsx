@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { afterMutation, useQuery } from "../data/query";
 import { ApiError, api } from "../api";
 import { CollapsibleSection } from "../ui/CollapsibleSection";
 import { ProgressIndicator } from "../ui/ProgressIndicator";
@@ -22,41 +23,29 @@ interface Props {
 // Start a Run on demand and show where the latest one stands: its explanation, the solver rules
 // the Preferences became, any notices, or the failure with the manual fallback.
 export function RunPanel({ pollMs, playerLabel, positions, onComplete, onRunStart, showExplanation = true, runButtonVariant = "primary", planGameweek, autoStartGameweek }: Props) {
-  const [run, setRun] = useState<Run | null>();
   const schedule = useSchedule();
-  const [error, setError] = useState<string | null>(null);
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const latest = useQuery<Run>("/runs/latest");
+  // A Run started here, or running when the panel opened, is followed by its id.
+  const [followId, setFollowId] = useState<string | null>(null);
+  const [started, setStarted] = useState<Run | null>(null);
+  const [polling, setPolling] = useState(false);
+  const followed = useQuery<Run>(followId ? `/runs/${followId}` : null, { poll: polling ? pollMs : undefined });
+  const [startError, setError] = useState<string | null>(null);
   const activeRunId = useRef<string | null>(null);
+  const noRun = latest.error instanceof ApiError && latest.error.status === 404;
+  const run: Run | null | undefined = followId
+    ? followed.data ?? started ?? latest.data
+    : latest.data ?? (noRun ? null : undefined);
+  const error = startError ?? (followId ? followed.error?.message : !noRun ? latest.error?.message : undefined) ?? null;
 
-  const follow = useCallback(
-    (runId: string) => {
-      api<Run>(`/runs/${runId}`)
-        .then((r) => {
-          setRun(r);
-          if (r.status === "running") timer.current = setTimeout(() => follow(runId), pollMs);
-        })
-        .catch((e: Error) => setError(e.message));
-    },
-    [pollMs],
-  );
-
-  const autoStarted = useRef(false);
   useEffect(() => {
-    api<Run>("/runs/latest")
-      .then((r) => {
-        if (r.status === "running") activeRunId.current = r.run_id;
-        setRun(r);
-        if (r.status === "running") follow(r.run_id);
-      })
-      .catch((e) => {
-        if (e instanceof ApiError && e.status === 404) {
-          setRun(null);
-        } else setError((e as Error).message);
-      });
-    return () => {
-      if (timer.current) clearTimeout(timer.current);
-    };
-  }, [follow]);
+    const current = latest.data;
+    if (current?.status === "running" && followId === null) {
+      activeRunId.current = current.run_id;
+      setFollowId(current.run_id);
+    }
+  }, [latest.data, followId]);
+  useEffect(() => setPolling(followId !== null && (followed.data ?? started)?.status === "running"), [followId, followed.data, started]);
 
   useEffect(() => {
     if (run?.status === "done" && run.run_id === activeRunId.current) {
@@ -65,19 +54,21 @@ export function RunPanel({ pollMs, playerLabel, positions, onComplete, onRunStar
     }
   }, [run?.run_id, run?.status, onComplete]);
 
+  const autoStarted = useRef(false);
   const start = useCallback(async () => {
     autoStarted.current = true;
     setError(null);
     try {
       const { run_id } = await api<{ run_id: string }>("/runs", { method: "POST" });
       activeRunId.current = run_id;
+      void afterMutation("continue");
       onRunStart?.();
-      setRun({ run_id, status: "running", started_at: new Date().toISOString(), gameweek: null, plan: null, rules: null, explanation: null, notices: [], lessons_applied: [], failure: null, llm_calls: 0, finished_at: null, elapsed_s: null, progress: { stage: "fetch data", context: "Getting the latest FPL data and your team.", percent: 0, state: "running" } });
-      follow(run_id);
+      setStarted({ run_id, status: "running", started_at: new Date().toISOString(), gameweek: null, plan: null, rules: null, explanation: null, notices: [], lessons_applied: [], failure: null, llm_calls: 0, finished_at: null, elapsed_s: null, progress: { stage: "fetch data", context: "Getting the latest FPL data and your team.", percent: 0, state: "running" } });
+      setFollowId(run_id);
     } catch (e) {
       setError((e as Error).message);
     }
-  }, [follow, onRunStart]);
+  }, [onRunStart]);
 
   useEffect(() => {
     if (schedule?.missed_gameweek === autoStartGameweek && autoStartGameweek != null) {

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { api, ApiError } from "../api";
+import { afterMutation, fetchFresh, setQueryData, stillCurrent } from "../data/query";
 import type { ApplyState, Plan } from "./types";
 import { money, signed } from "./format";
 import { ChipConfirm } from "../chips/ChipConfirm";
@@ -18,12 +19,15 @@ function isStale(e: unknown): e is ApiError {
 // the Plan was rechecked on that data and still stands, so it can be confirmed again.
 type Refusal = { reasons: string[]; plan_changed?: boolean; replacement?: Plan };
 
+export const PLAN_MOVED = "The Plan changed since this page was shown, so nothing was approved. The latest Plan is shown: check it, then confirm.";
+
 function stands(refusal: Refusal): boolean {
   return refusal.plan_changed === false && Boolean(refusal.replacement);
 }
 
 export function ApproveScreen({
-  plan,
+  plan: currentPlan,
+  runId,
   chip,
   dryRun,
   transfersWriteVerified,
@@ -34,6 +38,8 @@ export function ApproveScreen({
   onApproved,
 }: {
   plan: Plan;
+  /** The Run that produced the Plan; Approval stops if a newer Run replaced it. */
+  runId: string | null;
   chip: ChipAdvice | null;
   dryRun: boolean;
   transfersWriteVerified: boolean;
@@ -46,7 +52,12 @@ export function ApproveScreen({
 }) {
   const [playChip, setPlayChip] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [refused, setRefused] = useState<Refusal | null>(null);
+  // Reading the Plan and Run again before Approval.
+  const [checking, setChecking] = useState(false);
+  // A refusal is about the Plan shown when it was pressed, which stays on screen beside it even
+  // after the review re-reads the newer data.
+  const [refused, setRefused] = useState<(Refusal & { before: Plan }) | null>(null);
+  const plan = refused?.before ?? currentPlan;
   const [error, setError] = useState<string | null>(null);
   // Confirm Approval reads FPL once; the backend reports each step it is on.
   const approval = useServerAction("approve", {
@@ -54,7 +65,7 @@ export function ApproveScreen({
     firstStep: "Reading FPL's latest prices and fixtures…",
     // An Approval left running while the owner was away: finish it as if pressed here.
     onFollowedEnd: (action) => {
-      if (action.status === "succeeded") void api<ApplyState>("/apply").then(onApproved).catch(() => undefined);
+      if (action.status === "succeeded") void fetchFresh<ApplyState>("/apply").then((apply) => { void afterMutation("approve"); onApproved(apply); }).catch(() => undefined);
       else onRefreshed();
     },
   });
@@ -67,6 +78,16 @@ export function ApproveScreen({
   async function confirm() {
     setError(null);
     setRefused(null);
+    setChecking(true);
+    // Approval acts on what the owner saw: read the Plan and the Run again first.
+    const shown = currentPlan;
+    const current = await Promise.all([
+      stillCurrent<{ plan: Plan }>("/review", (fresh) => fresh.plan.id === shown.id),
+      stillCurrent<{ run_id: string; status: string }>("/runs/latest", (fresh) => fresh.run_id === runId && fresh.status === "done"),
+    ]).then((checks) => checks.every(Boolean), (e: Error) => { setError(`Nothing was approved: ${e.message}`); return null; });
+    setChecking(false);
+    if (current === false) setError(PLAN_MOVED);
+    if (!current) return;
     try {
       const r = await approval.run(
         () => api<ApplyState>(`/plans/${plan.id}/approve`, { method: "POST", body: { play_chip: playChip } }),
@@ -80,10 +101,12 @@ export function ApproveScreen({
           },
         },
       );
+      setQueryData("/apply", r);
+      void afterMutation("approve");
       onApproved(r);
     } catch (e) {
       if (!isStale(e)) return;
-      setRefused(e.detail as Refusal);
+      setRefused({ ...(e.detail as Refusal), before: shown });
       onRefreshed();
     }
   }
@@ -198,9 +221,9 @@ export function ApproveScreen({
       </button>{" "}
       <BusyButton
         className="button-primary"
-        busy={approval.busy}
+        busy={approval.busy || checking}
         busyLabel="Approving…"
-        disabled={stale !== null || busy || (chipLabel !== null && !playChip)}
+        disabled={stale !== null || busy || checking || (chipLabel !== null && !playChip)}
         onClick={() => void confirm()}
       >
         Confirm approval

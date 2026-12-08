@@ -53,6 +53,8 @@ class FakeFpl:
             return httpx.Response(403)
         if path.endswith("/me/"):
             return httpx.Response(200, json={"player": {"entry": 7}})
+        if path.endswith("/history/"):
+            return httpx.Response(200, json={"chips": []})
         owned = team()
         return httpx.Response(
             200,
@@ -83,7 +85,6 @@ class FakeFpl:
             tmp_path,
             fetch_snapshot=fetch_snapshot,
             account_reader=reader,
-            fetch_used_chips=lambda: [],
             router_factory=router_factory([]),
             background=False,
             now=lambda: NOW,

@@ -26,7 +26,7 @@ def stage_view(
     stale = set(values.get("stale") or ())
     status: dict[StageId, StageStatus] = {}
     status["data"] = "done" if values.get("snapshot_path") else "running"
-    if values.get("waiting_for_sign_in"):
+    if values.get("waiting_for_sign_in") or values.get("waiting_for_fpl"):
         status["data"] = "waiting"
     strategy_review, swipes_review = _reviews(values)
     prior = values.get("prior_retrospective_review")

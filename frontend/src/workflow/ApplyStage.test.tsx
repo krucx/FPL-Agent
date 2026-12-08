@@ -25,6 +25,7 @@ beforeEach(() => {
   calls = [];
   replies = {
     "GET /api/apply": () => ({ json: state }),
+    "POST /api/apply/recheck": () => ({ json: state }),
     "POST /api/apply/confirm": () => ({ json: { ...state, phase: "verified", outcome: { status: "matched", message: "FPL read-back matches the approved Plan.", differences: [], checked_at: "2026-12-04T12:06:00Z" } } }),
     "POST /api/apply/check": () => ({ json: { ...state, phase: "verified", outcome: { status: "matched", message: "ok", differences: [] } } }),
     "PUT /api/apply/checklist": (body) => ({ json: { ...state, checklist: { ...state.checklist, done: (body as { done: number[] }).done } } }),
@@ -104,4 +105,24 @@ test("an approval that no longer stands asks for a fresh Approval and cannot wri
   expect(await screen.findByText("The Plan changed after Approval.")).toBeTruthy();
   expect((screen.getByRole("button", { name: "Apply to FPL" }) as HTMLButtonElement).disabled).toBe(true);
   expect(screen.getAllByRole("button", { name: "Go to Approval" }).length).toBe(1);
+});
+
+test("opening Apply checks live FPL, and a difference blocks the write", async () => {
+  replies["POST /api/apply/recheck"] = () => ({ json: { ...state, valid: false, reasons: ["Saka price changed from 10.0m to 9.9m"] } });
+  show();
+  expect(await screen.findByText("Saka price changed from 10.0m to 9.9m")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Go to Approval" })).toBeTruthy();
+  expect((screen.getByRole("checkbox", { name: "I confirm writing these changes to my FPL team" }) as HTMLInputElement).disabled).toBe(true);
+  expect(calls.filter((call) => call.key === "POST /api/apply/recheck")).toEqual([{ key: "POST /api/apply/recheck", body: { plan_id: "plan1" } }]);
+});
+
+test("when FPL cannot be checked, Apply says why and offers to check again", async () => {
+  const user = userEvent.setup();
+  replies["POST /api/apply/recheck"] = () => ({ status: 503, json: { detail: "FPL is limiting requests, so the Plan could not be checked." } });
+  show();
+  expect(await screen.findByText(/FPL is limiting requests/)).toBeTruthy();
+  expect((screen.getByRole("checkbox", { name: "I confirm writing these changes to my FPL team" }) as HTMLInputElement).disabled).toBe(true);
+  replies["POST /api/apply/recheck"] = () => ({ json: state });
+  await user.click(screen.getByRole("button", { name: "Check for changes again" }));
+  await waitFor(() => expect((screen.getByRole("checkbox", { name: "I confirm writing these changes to my FPL team" }) as HTMLInputElement).disabled).toBe(false));
 });

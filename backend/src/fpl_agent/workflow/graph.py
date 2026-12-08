@@ -26,10 +26,10 @@ from langgraph.graph.state import CompiledStateGraph
 from opentelemetry import metrics, trace
 from opentelemetry.trace import Tracer
 
-from fpl_agent.applier import SIGN_IN_ERRORS
+from fpl_agent.applier import SIGN_IN_ERRORS, ApplyError
 from fpl_agent.chips import ChipRules, UsedChip, load_used_chips
 from fpl_agent.chips import advise as advise_chips
-from fpl_agent.fpl_client import FplApiError, FplClient
+from fpl_agent.fpl_client import FplApiError, FplClient, FplRateLimited
 from fpl_agent.llm.backends import redact
 from fpl_agent.llm.router import Router
 from fpl_agent.odds_api import MissingOddsApiKey
@@ -47,6 +47,7 @@ from fpl_agent.prior import PRIOR_DEFAULT_ON, PRIOR_SETTING, PlayerPrior, build_
 from fpl_agent.prior_source import PriorSource, select_prior_targets
 from fpl_agent.progress import RUN_STAGE_BY_NODE, completed_percent, run_progress
 from fpl_agent.rules import gameweek_window
+from fpl_agent.run_data import Account, RunData
 from fpl_agent.shadow import DisabledOddsSource, OddsSource, ShadowLog, make_run_records
 from fpl_agent.shortlist import Reaction, apply_reactions, build_shortlist, reason_cards
 from fpl_agent.snapshot import (
@@ -93,6 +94,7 @@ MANUAL_FALLBACK = {
 }
 TIME_BUDGET_S = 300.0  # target: a Run finishes within 5 minutes
 LLM_RESERVE_S = 120.0  # no LLM call starts later than this before the budget ends
+MAX_RATE_LIMIT_WAIT_S = 60.0  # FPL's Retry-After is honoured up to this before pausing
 OPTIMISE_DURATIONS = "workflow:optimise_durations"
 NODES = (
     "fetch",
@@ -129,6 +131,8 @@ class State(TypedDict, total=False):
     snapshot_path: str
     gameweek: int
     team: dict[str, Any]
+    # Captains and used Chips from the Run's one signed-in team read (run_data.Account).
+    account: dict[str, Any] | None
     rules: dict[str, Any]
     base_rules: dict[str, Any]
     rules_override: dict[str, Any]
@@ -141,6 +145,8 @@ class State(TypedDict, total=False):
     waiting_for_llm_setup: bool
     # Data could not sign in to FPL; only the owner's Continue tries again.
     waiting_for_sign_in: bool
+    # Data could not read FPL ("unavailable" or "rate_limited"); also left by Continue.
+    waiting_for_fpl: str
     prior_retrospective_review: Review
     exclude_prior_retrospective: bool
     # How the owner left each review stage: waiting, done or bypassed (workflow.stages).
@@ -182,34 +188,53 @@ def live_priors(cache_dir: Path, client: FplClient | None = None) -> PriorsFetch
     return fetch
 
 
+class FplSnapshots:
+    """The next-GW Snapshot from the FPL API, refusing a stale or inconsistent one.
+
+    Calling it may use the client's short response cache, so reads made seconds apart share one
+    download. `live` always reads FPL again: the checks before Approval and Apply use it. Both
+    raise GameweekNotOpenError (a StaleSnapshotError) while FPL lags behind a passed Deadline.
+    """
+
+    def __init__(
+        self,
+        client: FplClient,
+        *,
+        now: Callable[[], datetime],
+        include_recent_minutes: Callable[[], bool],
+    ) -> None:
+        self._client, self._now = client, now
+        self._include_recent_minutes = include_recent_minutes
+
+    def __call__(self) -> Snapshot:
+        return self._read(fresh=False)
+
+    def live(self) -> Snapshot:
+        return self._read(fresh=True)
+
+    def _read(self, *, fresh: bool) -> Snapshot:
+        snap = build_snapshot(
+            self._client, include_recent_minutes=self._include_recent_minutes(), fresh=fresh
+        )
+        check_open(snap, now=self._now())
+        problems = validate(snap, now=self._now())
+        if problems:
+            raise StaleSnapshotError(problems)
+        return snap
+
+
 def live_snapshot(
     client: FplClient | None = None,
     *,
     tracer: Tracer | None = None,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
     include_recent_minutes: Callable[[], bool] = lambda: False,
-) -> SnapshotSource:
-    """Fetch the next-GW Snapshot from the FPL API and refuse a stale or inconsistent one.
-
-    Raises GameweekNotOpenError (a StaleSnapshotError) while FPL lags behind a passed Deadline.
-    """
-
-    # One client for the life of the source: its short response cache lets checks made seconds
-    # apart (opening Approval, then Confirm Approval) share one read instead of each paying
-    # for the full set of rate-limited requests again.
+) -> FplSnapshots:
+    """One source over one FPL client for the life of the app."""
     api = client or FplClient()
     if tracer is not None:
         api.set_tracer(tracer)
-
-    def fetch() -> Snapshot:
-        snap = build_snapshot(api, include_recent_minutes=include_recent_minutes())
-        check_open(snap, now=now())
-        problems = validate(snap, now=now())
-        if problems:
-            raise StaleSnapshotError(problems)
-        return snap
-
-    return fetch
+    return FplSnapshots(api, now=now, include_recent_minutes=include_recent_minutes)
 
 
 class RecommendationWorkflow:
@@ -220,8 +245,9 @@ class RecommendationWorkflow:
         snapshots: SnapshotStore,
         fetch_snapshot: SnapshotSource,
         fetch_team: TeamSource,
-        # A read-only FPL read that raises SIGN_IN_ERRORS when the owner must sign in again.
-        check_sign_in: Callable[[], object] = lambda: None,
+        # The signed-in team, read once per Data stage. It raises SIGN_IN_ERRORS when the owner
+        # must sign in again. Without it the squad comes from `fetch_team`.
+        read_account: Callable[[], Account] | None = None,
         router_factory: Callable[[], Router | None],
         fetch_used_chips: Callable[[], list[UsedChip] | None] | None = None,
         fetch_priors: PriorsFetcher | None = None,
@@ -245,7 +271,8 @@ class RecommendationWorkflow:
     ) -> None:
         self.store, self.snapshots = store, snapshots
         self._fetch_snapshot, self._fetch_team = fetch_snapshot, fetch_team
-        self._check_sign_in = check_sign_in
+        self._read_account = read_account
+        self._confirmed: dict[str, Account] = {}  # read by Continue, used by the Data it starts
         self._fetch_priors = fetch_priors
         self._odds_source = odds_source or DisabledOddsSource()
         self._fetch_used_chips = fetch_used_chips or (
@@ -622,10 +649,11 @@ class RecommendationWorkflow:
         if not values.get("plan") or not values.get("snapshot_path"):
             raise ValueError("this Run has no finished Plan to reopen")
         _refuse_unverified_apply(values)
+        # The Run's Snapshot serves until the Deadline, as for a Strategy change.
         snap = self._snap(values)
-        problems = validate(snap, now=self._now())
-        if problems:
-            raise ValueError("the stored Snapshot is no longer valid: " + "; ".join(problems))
+        deadline = snap.rules.next_deadline
+        if deadline is not None and deadline <= self._now():
+            raise ValueError(f"Gameweek {values['gameweek']}'s Deadline has passed")
         base: dict[str, Any] = values.get("base_rules") or values["rules"]
         reaction_rules, _prefs = apply_reactions(
             snap, _team_from(values["team"]), reactions, self.store.load_preferences()
@@ -667,22 +695,25 @@ class RecommendationWorkflow:
         deadline = self._snap(state.values).rules.next_deadline
         return None if deadline is None else deadline - timedelta(hours=self._swipe_cutoff_hours)
 
-    def waiting_for_sign_in(self, run_id: str) -> bool:
+    def waiting_at_data(self, run_id: str) -> bool:
         values = self.graph.get_state({"configurable": {"thread_id": run_id}}).values
-        return bool(values.get("waiting_for_sign_in"))
+        return bool(values.get("waiting_for_sign_in") or values.get("waiting_for_fpl"))
 
-    def confirm_sign_in(self, run_id: str) -> None:
-        """The owner's Continue at a sign-in wait: Data runs only once FPL accepts a read."""
+    def confirm_data(self, run_id: str) -> None:
+        """The owner's Continue at a Data wait. At a sign-in wait Data runs only once FPL
+        accepts a read, and that read is the one the Run keeps."""
         cfg: Any = {"configurable": {"thread_id": run_id}}
+        values = self.graph.get_state(cfg).values
         run = self.store.get_run(run_id)
-        if run is None or not self.waiting_for_sign_in(run_id):
-            raise ValueError("this Run is not waiting for FPL sign-in")
-        try:
-            self._check_sign_in()
-        except Exception as e:
-            raise ValueError(
-                f"FPL sign-in could not be confirmed ({redact(str(e))}). The Run stays paused."
-            ) from e
+        if run is None or not self.waiting_at_data(run_id):
+            raise ValueError("this Run is not waiting at Data")
+        if values.get("waiting_for_sign_in") and self._read_account is not None:
+            try:
+                self._confirmed[run_id] = self._read_account()
+            except Exception as e:
+                raise ValueError(
+                    f"FPL sign-in could not be confirmed ({redact(str(e))}). The Run stays paused."
+                ) from e
         now = self._now().isoformat()
         self._progress_done[run_id] = set()
         run.status = "running"
@@ -690,9 +721,27 @@ class RecommendationWorkflow:
         cfg["configurable"]["update_run"] = run.to_dict()
         self.graph.update_state(
             cfg,
-            {"waiting_for_sign_in": False, "budget_started_at": now, "budget_elapsed_s": 0.0},
+            {
+                "waiting_for_sign_in": False,
+                "waiting_for_fpl": "",
+                "budget_started_at": now,
+                "budget_elapsed_s": 0.0,
+            },
             as_node=START,
         )
+
+    def run_data(self, run_id: str) -> RunData | None:
+        """The Snapshot and account this Run's Data stage kept; None before it finished."""
+        values = self.graph.get_state({"configurable": {"thread_id": run_id}}).values
+        if not values.get("snapshot_path") or not values.get("team"):
+            return None
+        try:
+            snap = self._snap(values)
+        except (OSError, ValueError, KeyError):  # pruned or unreadable: read FPL instead
+            return None
+        team = _team_from(values["team"])
+        account = values.get("account")
+        return RunData(snap, team, None if account is None else Account.from_doc(team, account))
 
     def restore_wait(self, run_id: str) -> bool:
         """Recover the displayed wait even if the process stopped before saving its summary."""
@@ -987,38 +1036,59 @@ class RecommendationWorkflow:
 
     def _fetch(self, s: State) -> State:
         """Data: FPL sign-in comes first, and without it nothing else is read or reused."""
+        account = self._confirmed.pop(s["run_id"], None)
         try:
-            try:
-                self._check_sign_in()
-            except SIGN_IN_ERRORS:
-                raise
-            except Exception:  # not a sign-in problem: the team read below retries and reports
-                pass
-            return {**self._fetch_data(s), "waiting_for_sign_in": False}
+            if account is None and self._read_account is not None:
+                try:
+                    account = self._read_account()
+                except SIGN_IN_ERRORS:
+                    raise
+                except Exception:  # not a sign-in problem: the retries below report it
+                    pass
+            return {
+                **self._fetch_data(s, account),
+                "waiting_for_sign_in": False,
+                "waiting_for_fpl": "",
+            }
         except SIGN_IN_ERRORS as e:
-            return self._sign_in_wait(redact(str(e)))
+            return self._data_wait(
+                [_source("team", "failed", redact(str(e))), *_unreached("fpl")],
+                waiting_for_sign_in=True,
+                waiting_for_fpl="",
+            )
+        except _FplWait as e:
+            return self._data_wait(
+                e.sources,
+                waiting_for_sign_in=False,
+                waiting_for_fpl=e.kind,
+                **({} if e.gameweek is None else {"gameweek": e.gameweek}),
+            )
 
-    def _sign_in_wait(self, detail: str) -> State:
-        return {
-            "waiting_for_sign_in": True,
-            "sources": [_source("team", "failed", detail), *_unreached("fpl")],
-            "snapshot_path": "",
-            "plan": None,
-            "explanation": None,
-            "shortlist": [],
-            "reactions": [],
-            "prior_retrospective_review": "",
-            "strategy_review": "",
-            "waiting_for_strategy": False,
-            "waiting_for_llm_setup": False,
-            "swipes_review": "",
-            "waiting_for_swipes": False,
-            "stale": [],
-            "paused_at": self._iso(),
-        }
+    def _data_wait(self, sources: list[dict[str, Any]], **flags: Any) -> State:
+        """Pause at Data until the owner's Continue; nothing earlier is reused."""
+        return cast(
+            State,
+            {
+                "sources": sources,
+                "snapshot_path": "",
+                "account": None,
+                "plan": None,
+                "explanation": None,
+                "shortlist": [],
+                "reactions": [],
+                "prior_retrospective_review": "",
+                "strategy_review": "",
+                "waiting_for_strategy": False,
+                "waiting_for_llm_setup": False,
+                "swipes_review": "",
+                "waiting_for_swipes": False,
+                "stale": [],
+                "paused_at": self._iso(),
+                **flags,
+            },
+        )
 
-    def _fetch_data(self, s: State) -> State:
-        last: Exception | None = None
+    def _fetch_data(self, s: State, account: Account | None) -> State:
         failures = waits = 0
         while True:
             try:
@@ -1037,21 +1107,24 @@ class RecommendationWorkflow:
                 self._show_waiting(s, f"{not_open_message(e.gameweek)}, retrying.")
                 self._sleep(self._open_delay)
             except (FplApiError, StaleSnapshotError) as e:
-                last = e
                 failures += 1
                 if failures >= self._attempts:
                     message = (
                         f"Could not get current FPL data after {self._attempts} tries: "
-                        f"{redact(str(last))}"
+                        f"{redact(str(e))}"
                     )
-                    raise _Failure(
-                        message,
-                        {"sources": [_source("fpl", "failed", message), *_unreached("team")]},
-                    ) from e
-                self._sleep(self._delay)
+                    sources = [_source("fpl", "failed", message), *_unreached("team")]
+                    if isinstance(e, FplApiError):
+                        kind = "rate_limited" if isinstance(e, FplRateLimited) else "unavailable"
+                        raise _FplWait(kind, sources) from e
+                    raise _Failure(message, {"sources": sources}) from e
+                self._sleep(self._retry_delay(e))
         fpl_time = min(r.fetched_at for r in snap.responses.values()).isoformat()
         fpl = _source("fpl", "ok", f"Gameweek {snap.gameweek}", fpl_time)
-        team = self._fetch_team_with_retries(snap, fpl)
+        if account is None:
+            account, team = self._fetch_team_with_retries(snap, fpl)
+        else:
+            team = account.team
         sources = [fpl, _source("team", "ok", f"{len(team.players)} players", self._iso())]
         snap, priors = self._with_priors(s, snap, team)
         path = self.snapshots.save(snap)
@@ -1061,6 +1134,7 @@ class RecommendationWorkflow:
             "snapshot_path": str(path),
             "gameweek": snap.gameweek,
             "team": _team_doc(team),
+            "account": None if account is None else account.to_doc(),
             "sources": [*sources, priors, odds_source],
             "odds": odds,
             "notices": _replace_notices(s, "Betting odds", notices),
@@ -1072,6 +1146,10 @@ class RecommendationWorkflow:
             "stale": [],
             "paused_at": self._now().isoformat(),
         }
+
+    def _retry_delay(self, error: Exception) -> float:
+        asked = error.retry_after_s if isinstance(error, FplRateLimited) else None
+        return max(self._delay, min(asked or 0.0, MAX_RATE_LIMIT_WAIT_S))
 
     def _prior_retrospective(self, s: State) -> State:
         if self._retrospectives is None or s["gameweek"] == 1:
@@ -1098,12 +1176,17 @@ class RecommendationWorkflow:
     def _iso(self) -> str:
         return self._now().isoformat()
 
-    def _fetch_team_with_retries(self, snap: Snapshot, fpl: dict[str, Any]) -> Team:
+    def _fetch_team_with_retries(
+        self, snap: Snapshot, fpl: dict[str, Any]
+    ) -> tuple[Account | None, Team]:
         """The owner's squad is required: retry it like FPL data, then block the Plan."""
         failures = 0
         while True:
             try:
-                return self._fetch_team(snap)
+                if self._read_account is None:
+                    return None, self._fetch_team(snap)
+                account = self._read_account()
+                return account, account.team
             except SIGN_IN_ERRORS:
                 raise
             except Exception as e:  # noqa: BLE001 - every cause leaves the squad unavailable
@@ -1113,13 +1196,10 @@ class RecommendationWorkflow:
                         f"Could not get your FPL team after {self._attempts} tries: "
                         f"{redact(str(e))}"
                     )
-                    raise _Failure(
-                        message,
-                        {
-                            "gameweek": snap.gameweek,
-                            "sources": [fpl, _source("team", "failed", message)],
-                        },
-                    ) from e
+                    sources = [fpl, _source("team", "failed", message)]
+                    if isinstance(e, ApplyError):  # FPL's read failed, not our setup
+                        raise _FplWait("unavailable", sources, snap.gameweek) from e
+                    raise _Failure(message, {"gameweek": snap.gameweek, "sources": sources}) from e
                 self._sleep(self._delay)
 
     def _fetch_odds(self, snap: Snapshot) -> tuple[dict[str, Any], dict[str, Any], list[str]]:
@@ -1282,10 +1362,14 @@ class RecommendationWorkflow:
     def _chips(self, s: State) -> State:
         snap = self._snap(s)
         rules = to_plan_rules(s["rules"])
+        team = _team_from(s["team"])
+        account = s.get("account")
         report = advise_chips(
             snap,
-            _team_from(s["team"]),
-            self._fetch_used_chips(),
+            team,
+            self._fetch_used_chips()
+            if account is None
+            else Account.from_doc(team, account).used_chips,
             ChipRules(horizon=rules.horizon),
             proj=_proj_from(s["projections"]),
         )
@@ -1454,6 +1538,7 @@ def _gameweek_fixtures(snap: Snapshot) -> list[dict[str, Any]]:
 def owner_wait(values: Mapping[str, Any]) -> bool:
     return bool(
         values.get("waiting_for_sign_in")
+        or values.get("waiting_for_fpl")
         or values.get("prior_retrospective_review") == "waiting"
         or values.get("waiting_for_strategy")
         or values.get("waiting_for_swipes")
@@ -1497,6 +1582,16 @@ def failure_state(stage: str, message: str) -> dict[str, Any]:
 
 def new_run_id() -> str:
     return uuid.uuid4().hex[:12]
+
+
+class _FplWait(Exception):
+    """FPL could not be read at Data: the Run pauses there for the owner's Continue."""
+
+    def __init__(
+        self, kind: str, sources: list[dict[str, Any]], gameweek: int | None = None
+    ) -> None:
+        super().__init__(kind)
+        self.kind, self.sources, self.gameweek = kind, sources, gameweek
 
 
 class _Failure(Exception):
@@ -1582,12 +1677,14 @@ def _guarded(
 
 def _next_unless_stopped(nxt: str) -> Callable[[State], str]:
     def route(s: State) -> str:
-        # Continue starts the paused sign-in step again.
-        return (
-            END
-            if s.get("failure") or s.get("waiting_for_sign_in") or s.get("waiting_for_llm_setup")
-            else nxt
+        # Continue starts the paused Data step again.
+        stopped = (
+            "failure",
+            "waiting_for_sign_in",
+            "waiting_for_fpl",
+            "waiting_for_llm_setup",
         )
+        return END if any(s.get(flag) for flag in stopped) else nxt
 
     return route
 

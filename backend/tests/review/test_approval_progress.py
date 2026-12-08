@@ -51,8 +51,9 @@ def make_client(tmp_path: Path) -> tuple[TestClient, GatedSnapshots]:
     return TestClient(app, base_url="http://localhost"), snapshots
 
 
-def test_confirm_approval_reads_fpl_at_most_once(tmp_path):
-    """It used to download FPL's data three times, each with a fresh uncached client."""
+def test_the_checks_before_approval_and_apply_never_use_a_cached_fpl_read(tmp_path):
+    """The shared client's short cache serves other reads, never these two (#178). Each check
+    still downloads FPL's data once, not three times (#175)."""
     write_data(tmp_path, players())
     snap = SnapshotStore(tmp_path).latest()
     finish_run(tmp_path, snap, lambda: TEST_NOW)
@@ -62,34 +63,38 @@ def test_confirm_approval_reads_fpl_at_most_once(tmp_path):
         seen.append(request.url.path)
         return httpx.Response(200, json=snap.responses[request.url.path.removeprefix("/api")].body)
 
-    clock = [0.0]
     fpl_client = FplClient(
         transport=httpx.MockTransport(fpl),
-        monotonic=lambda: clock[0],
+        monotonic=lambda: 0.0,  # no cached response ever expires
         sleep=lambda _s: None,
         wall_clock=lambda: TEST_NOW,
     )
+    snapshots = live_snapshot(fpl_client, now=lambda: TEST_NOW)
     app = create_app(
         tmp_path,
         now=lambda: TEST_NOW,
-        fetch_snapshot=live_snapshot(fpl_client, now=lambda: TEST_NOW),
-        plan_applier=PlanApplier(FakeAccount(players())),  # type: ignore[arg-type]
+        fetch_snapshot=snapshots,
+        plan_applier=PlanApplier(FakeAccount(players()), dry_run=False),  # type: ignore[arg-type]
     )
     client = TestClient(app, base_url="http://localhost")
     pid = client.get("/api/review").json()["plan"]["id"]
-    assert client.post(f"/api/plans/{pid}/check").json()["valid"] is True
-    seen.clear()
+    snapshots()  # fill the cache, as any other read would
+    once = ["/api/bootstrap-static/", "/api/fixtures/"]
 
-    right_after = client.post(f"/api/plans/{pid}/approve")
-    requests_right_after = list(seen)
-    clock[0] += 61  # the owner read the Approval screen for a while
-    seen.clear()
-    later = client.post(f"/api/plans/{pid}/approve")
+    def reads(path: str, **body: object) -> list[str]:
+        seen.clear()
+        response = client.post(path, json=body or None)
+        assert response.status_code == 200, response.text
+        return sorted(seen)
 
-    assert right_after.status_code == 200 and right_after.json()["valid"] is True
-    assert requests_right_after == []  # the check a moment ago is reused
-    assert later.status_code == 200
-    assert sorted(seen) == ["/api/bootstrap-static/", "/api/fixtures/"]
+    assert reads(f"/api/plans/{pid}/check") == once
+    assert reads(f"/api/plans/{pid}/approve") == once
+    assert reads("/api/apply/recheck", plan_id=pid) == once
+    assert reads("/api/apply/confirm", plan_id=pid, confirm=True) == once
+    # What they read is kept for everyone else.
+    seen.clear()
+    snapshots()
+    assert seen == []
 
 
 def test_confirm_approval_reports_its_steps_and_blocks_nothing_else(tmp_path):

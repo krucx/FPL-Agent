@@ -32,6 +32,8 @@ from fpl_agent.odds_api import OddsApiSource
 from fpl_agent.plan import PlanRules, Team
 from fpl_agent.plan.cli import load_team
 from fpl_agent.retro import RETRO_NODE, RetrospectiveService
+from fpl_agent.rules import gameweek_window
+from fpl_agent.run_data import Account, RunData, read_signed_account
 from fpl_agent.shadow import OddsSource
 from fpl_agent.shortlist import REASON_NODE, Reaction
 from fpl_agent.snapshot import Snapshot, SnapshotStore
@@ -100,17 +102,9 @@ def team_file(path: Path) -> TeamSource:
     return fetch
 
 
-def signed_team_source(reader: FplAccountReader) -> TeamSource:
-    """The owner's current team from signed-in `my-team`. No saved team stands in for it."""
-
-    def fetch(_snap: Snapshot) -> Team:
-        return reader.my_team(configured_team_id_override()).as_review_team()[0]
-
-    return fetch
-
-
-def _no_sign_in() -> None:
-    """A Run given its own team source needs no FPL sign-in."""
+def _signed_team(read_account: Callable[[], Account]) -> TeamSource:
+    """The squad of the signed-in account. No saved team stands in for it."""
+    return lambda _snap: read_account().team
 
 
 class WorkflowService:
@@ -121,6 +115,7 @@ class WorkflowService:
         fetch_snapshot: SnapshotSource | None = None,
         fetch_team: TeamSource | None = None,
         account_reader: FplAccountReader | None = None,
+        read_account: Callable[[], Account] | None = None,
         fetch_used_chips: Callable[[], list[UsedChip] | None] | None = None,
         fetch_priors: PriorsFetcher | None = None,
         odds_source: OddsSource | None = None,
@@ -144,17 +139,19 @@ class WorkflowService:
         )
         if fetch_priors is None and fetch_snapshot is None:  # live data: fetch last season's too
             fetch_priors = live_priors(self.data_dir / "prior-cache")
-        check_sign_in: Callable[[], object] = _no_sign_in
         if fetch_team is None:  # the signed-in team, which a Run cannot start without
-            reader = account_reader or FplAccountReader(default_token_store())
-            fetch_team = signed_team_source(reader)
-            check_sign_in = partial(reader.my_team, configured_team_id_override())
+            if read_account is None:
+                reader = account_reader or FplAccountReader(default_token_store())
+                read_account = partial(read_signed_account, reader, configured_team_id_override())
+            fetch_team = _signed_team(read_account)
+        else:  # a Run given its own team source needs no FPL sign-in
+            read_account = None
         self.workflow = RecommendationWorkflow(
             store=self.store,
             snapshots=self.snapshots,
             fetch_snapshot=self._fetch_snapshot,
             fetch_team=fetch_team,
-            check_sign_in=check_sign_in,
+            read_account=read_account,
             fetch_used_chips=fetch_used_chips,
             fetch_priors=fetch_priors,
             odds_source=odds_source or OddsApiSource(),
@@ -210,7 +207,7 @@ class WorkflowService:
         }
 
     def players_index(self) -> dict[str, Any]:
-        """Player facts and image codes from one latest Snapshot."""
+        """Player facts and image codes from one Snapshot, labelled with its time."""
         snap = self.current_snapshot()
         boot = snap.bootstrap
         teams = {t["id"]: t for t in boot["teams"]}
@@ -299,8 +296,18 @@ class WorkflowService:
         )
 
     def current_snapshot(self) -> Snapshot:
-        """Fetch validated FPL data for an app view; saved Run snapshots are audit/resume data."""
-        return self._fetch_snapshot()
+        """The FPL data app views show: the current Run's Snapshot while its Gameweek is open,
+        otherwise a validated live fetch."""
+        run = self.current_run_data()
+        return self._fetch_snapshot() if run is None else run.snapshot
+
+    def current_run_data(self) -> RunData | None:
+        """What the latest Run read from FPL, until its Gameweek's Deadline passes."""
+        run = self.store.latest_run()
+        data = None if run is None else self.workflow.run_data(run.run_id)
+        if data is None or gameweek_window(data.snapshot.bootstrap, now=self._now()).opening:
+            return None
+        return data
 
     # ---- Runs ---------------------------------------------------------------------------
 
@@ -401,17 +408,17 @@ class WorkflowService:
             return run.to_dict()
 
     def continue_swipe(self, run_id: str, *, acknowledged: bool = False) -> dict[str, Any]:
-        """Continue a paused Run: confirm FPL sign-in, or use the reactions saved so far."""
-        if self.workflow.waiting_for_sign_in(run_id):
-            return self._continue_sign_in(run_id)
+        """Continue a paused Run: run Data again, or use the reactions saved so far."""
+        if self.workflow.waiting_at_data(run_id):
+            return self._continue_data(run_id)
         run = self.store.get_run(run_id)
         saved = [Reaction(**r) for r in (run.swipes if run else [])]
         return self.submit_swipes(run_id, saved, acknowledged=acknowledged)
 
-    def _continue_sign_in(self, run_id: str) -> dict[str, Any]:
+    def _continue_data(self, run_id: str) -> dict[str, Any]:
         lease = self.store.acquire_execution()
         try:
-            self.workflow.confirm_sign_in(run_id)
+            self.workflow.confirm_data(run_id)
             self._dispatch(lease, lambda: self.workflow.resume(run_id))
         except BaseException:
             lease.close()

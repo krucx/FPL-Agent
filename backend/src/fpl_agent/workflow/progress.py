@@ -10,7 +10,14 @@ from fpl_agent.progress import (
     stage_context,
 )
 from fpl_agent.workflow.graph import NODES, RecommendationWorkflow, owner_wait
-from fpl_agent.workflow.pause import LLM_SETUP, OWNER_WAITS, UNKNOWN, Pause, apply_pause
+from fpl_agent.workflow.pause import (
+    FPL_WAITS,
+    LLM_SETUP,
+    OWNER_WAITS,
+    UNKNOWN,
+    Pause,
+    apply_pause,
+)
 from fpl_agent.workflow.stages import stage_view
 from fpl_agent.workflow.store import Run
 
@@ -116,6 +123,8 @@ def recommendation_progress(
             pause = apply_pause(apply)
     elif values.get("waiting_for_llm_setup"):
         pause = LLM_SETUP
+    elif values.get("waiting_for_fpl"):
+        pause = FPL_WAITS[values["waiting_for_fpl"]]
     elif stages[stage] == "waiting":
         pause = OWNER_WAITS[stage]
     elif run.status == "paused" and not owner_wait(values):

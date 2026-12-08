@@ -7,6 +7,9 @@ it: a match completes Apply without another write, a mismatch lists the exact re
 differences and needs another confirmation, and an unavailable read-back leaves Apply
 unverified so nothing can be retried blindly. The manual checklist is completed the same way:
 by a read-back that matches the approved Plan.
+
+Before Apply, FPL is read live (`recheck`, and again on confirmation) and compared with the
+data the Plan was approved on. Opening the stage again shows what is stored and reads nothing.
 """
 
 from __future__ import annotations
@@ -20,8 +23,16 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from fpl_agent.actions import ActionTracker
-from fpl_agent.applier import ApplyError, ApplyOutcome, PlanApplier, team_differences
+from fpl_agent.applier import (
+    ApplyError,
+    ApplyOutcome,
+    PlanApplier,
+    SignedInTeam,
+    remaining_transfers,
+    team_differences,
+)
 from fpl_agent.chips import label
+from fpl_agent.fpl_client import FplApiError, FplRateLimited
 from fpl_agent.plan import OwnedPlayer, Plan, Team
 from fpl_agent.review.service import (
     ChipError,
@@ -29,7 +40,9 @@ from fpl_agent.review.service import (
     StalePlanError,
     UnknownPlanError,
     plan_from_doc,
+    same_team,
 )
+from fpl_agent.snapshot import StaleSnapshotError
 from fpl_agent.workflow.checkpoint import UNVERIFIED_APPLY, ApplyCheckpoint, ApplyPhase
 from fpl_agent.workflow.store import Run, RunInProgress
 
@@ -67,8 +80,24 @@ SAVING_RESULT = "Saving the result…"
 READING_BACK = "Reading your team back from FPL…"
 
 
+def fpl_unreadable_message(error: BaseException) -> str:
+    """A live check could not read FPL: what happened and what to do."""
+    if isinstance(error, FplRateLimited):
+        reason = "FPL is limiting requests"
+    elif isinstance(error, FplApiError):
+        reason = "FPL is unavailable"
+    else:
+        reason = f"FPL's data cannot be used yet ({error})"
+    return (
+        f"{reason}, so the Plan could not be checked. Nothing was changed. Check that the FPL "
+        "website is up, wait a few minutes, then try again."
+    )
+
+
 def action_message(error: BaseException) -> str:
     """What stopped an Approval or Apply, in the words the page shows."""
+    if isinstance(error, FplApiError | StaleSnapshotError):
+        return fpl_unreadable_message(error)
     if isinstance(error, StalePlanError | ApprovalInvalid):
         return "This Plan no longer fits FPL's latest data: " + "; ".join(error.reasons) + "."
     if isinstance(error, ApplyConflict | ChipError | ApplyError):
@@ -153,8 +182,18 @@ class ApplyService:
                     "checklist_done": [],
                 }
                 self._save(run.run_id, checkpoint)
-                # Just checked against FPL above: the view needs no second read.
-                return self._view(checkpoint, reasons=[])
+                return self._view(checkpoint)
+
+    def check_plan(self, plan_id: str) -> dict[str, Any]:
+        """The check before Approval. Differences it shows also end an earlier Approval of this
+        Plan that has not started Apply: it was given on the old data."""
+        # FPL is read without the Apply lock, so other Apply requests stay responsive.
+        result = self._review.check_and_refresh(plan_id)
+        with self._lock:
+            checkpoint = self._current()
+            if checkpoint is not None and checkpoint["plan_id"] == plan_id and result["reasons"]:
+                self._mark_stale(checkpoint, result["reasons"])
+            return result
 
     def change_plan(self, plan_id: str, edit: Callable[[], dict[str, Any]]) -> dict[str, Any]:
         """Make a Plan edit; a new revision withdraws the Approval. An applied team stays.
@@ -199,6 +238,24 @@ class ApplyService:
                 checkpoint = self._read_back(checkpoint)
             return self._view(checkpoint)
 
+    def recheck(self, plan_id: str) -> dict[str, Any]:
+        """The check before Apply: compare live FPL with the approved data (no write)."""
+        with self._lock:
+            before = self._approved(plan_id)
+            if before["phase"] not in ("approved", "incomplete"):
+                return self._view(before)
+        reasons = self._live_reasons(before)  # reads FPL without the Apply lock
+        with self._lock:
+            checkpoint = self._approved(plan_id)
+            if (
+                checkpoint["approval"] != before["approval"]
+                or checkpoint["phase"] != before["phase"]
+            ):
+                return self._view(checkpoint)  # approved or applied meanwhile: nothing to add
+            if reasons:
+                checkpoint = self._mark_stale(checkpoint, reasons)
+            return self._view(checkpoint, found=reasons)
+
     def check(self, plan_id: str) -> dict[str, Any]:
         """Read the FPL team back and compare it with the approved Plan (no write)."""
         with self.actions.track(
@@ -231,7 +288,7 @@ class ApplyService:
                         "Read the FPL team back and review the remaining differences before "
                         "confirming again."
                     )
-                reasons = self._invalid_reasons(checkpoint)
+                reasons = self._stored_reasons(checkpoint) or self._live_reasons(checkpoint)
                 if reasons:
                     self.withdraw()
                     raise ApprovalInvalid(reasons)
@@ -382,39 +439,72 @@ class ApplyService:
             "check_id": uuid.uuid4().hex,
         }
 
-    def _invalid_reasons(self, checkpoint: ApplyCheckpoint) -> list[str]:
-        """Why the approved revision no longer stands: a Plan edit or an upstream change.
+    def _mark_stale(self, checkpoint: ApplyCheckpoint, reasons: list[str]) -> ApplyCheckpoint:
+        """Keep the differences with an unstarted Approval; only a new Approval clears them.
+        Once Apply has begun they are reported, and confirming again withdraws the Approval."""
+        if checkpoint["phase"] != "approved":
+            return checkpoint
+        updated: ApplyCheckpoint = {**checkpoint, "stale_reasons": reasons}
+        self._save(self._run().run_id, updated)
+        return updated
+
+    def _stored_reasons(self, checkpoint: ApplyCheckpoint) -> list[str]:
+        """Why the approved revision no longer stands, without reading FPL.
 
         Once Apply has begun (incomplete), the review may rebuild its Plan from the squad that
-        Apply itself changed, so only upstream FPL changes count; Plan edits withdraw the
-        Approval when they are made (`change_plan`).
+        Apply itself changed, so Plan edits withdraw the Approval when they are made
+        (`change_plan`) and are not looked for here.
         """
-        if checkpoint["phase"] == "approved":
-            try:
-                current = self._review.current_plan_id()
-            except Exception as error:
-                return [f"Current FPL data could not be checked ({type(error).__name__})."]
-            if current != checkpoint["plan_id"]:
-                return ["The Plan changed after Approval."]
-        try:
-            return self._review.upstream_reasons(checkpoint["plan_id"])
-        except StalePlanError as error:
-            return error.reasons
-        except UnknownPlanError:
+        if checkpoint["phase"] != "approved":
             return []
+        try:
+            current = self._review.current_plan_id()
         except Exception as error:
             return [f"Current FPL data could not be checked ({type(error).__name__})."]
+        if current != checkpoint["plan_id"]:
+            return ["The Plan changed after Approval."]
+        return list(checkpoint.get("stale_reasons", []))
+
+    def _live_reasons(self, checkpoint: ApplyCheckpoint) -> list[str]:
+        """How FPL differs now from the data the Plan was approved on.
+
+        The squad may have moved along the Plan (transfers made by hand), never away from it.
+        An FPL read that fails raises: the Approval is neither used nor withdrawn.
+        """
+        approval = checkpoint["approval"]
+        plan, before = _plan(approval), _team(approval)
+        now = self._review.live_team()
+        picks = SignedInTeam(0, {"picks": [{"element": p.player_id} for p in now.players]})
+        remaining = remaining_transfers(plan, before, picks)
+        reasons: list[str] = []
+        settled: set[int] = set()
+        if remaining is not None:
+            made = [t for t in plan.transfers if t not in remaining]
+            settled = {i for t in made for i in (t.out_id, t.in_id)}
+        if checkpoint["phase"] == "approved":
+            if remaining is None:
+                reasons.append("the FPL squad changed outside the approved Plan")
+            elif len(remaining) == len(plan.transfers) and not same_team(before, now):
+                reasons.append("the current FPL squad, bank, or free transfers changed")
+        try:
+            reasons += self._review.upstream_reasons(
+                checkpoint["plan_id"],
+                every_change=checkpoint["phase"] == "approved",
+                settled=frozenset(settled),
+            )
+        except StalePlanError as error:
+            reasons += error.reasons
+        except UnknownPlanError:
+            pass
+        return reasons
 
     def _view(
-        self, checkpoint: ApplyCheckpoint, *, reasons: list[str] | None = None
+        self, checkpoint: ApplyCheckpoint, *, found: list[str] | None = None
     ) -> dict[str, Any]:
         approval = checkpoint["approval"]
-        if reasons is None:
-            reasons = (
-                self._invalid_reasons(checkpoint)
-                if checkpoint["phase"] in ("approved", "incomplete")
-                else []
-            )
+        reasons: list[str] = []
+        if checkpoint["phase"] in ("approved", "incomplete"):
+            reasons = self._stored_reasons(checkpoint) or list(found or [])
         chip = approval["chip"]
         return {
             "plan_id": checkpoint["plan_id"],

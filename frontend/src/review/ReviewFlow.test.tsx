@@ -193,6 +193,22 @@ test("a stale plan blocks approval and says why", async () => {
   expect(calls.some((c) => c.path.startsWith("POST") && c.path.endsWith("/approve"))).toBe(false);
   await user.click(screen.getByRole("button", { name: "Review updated Plan" }));
   expect(await screen.findByRole("heading", { name: "Proposed Plan for GW14" })).toBeTruthy();
+  expect(calls.filter((call) => call.path === "GET /api/review")).toHaveLength(2);
+});
+
+test("differences the Plan survives are listed, and approval stays possible", async () => {
+  routes["POST /api/plans/plan1/check"] = () => ({
+    json: { valid: true, plan_changed: false, reasons: ["Saka price changed from 10.0m to 9.9m"], replacement: review.plan },
+  });
+  const user = userEvent.setup();
+  render(<ReviewPage />);
+  await user.click(await screen.findByRole("button", { name: /^Approve$/ }));
+  const found = await screen.findByRole("status", { name: "FPL changes since this Plan was prepared" });
+  expect(within(found).getByText("Saka price changed from 10.0m to 9.9m")).toBeTruthy();
+  expect(found.textContent).toContain("The Plan was rechecked and still stands.");
+  expect((screen.getByRole("button", { name: "Confirm approval" }) as HTMLButtonElement).disabled).toBe(false);
+  // The review is read again, so the Plan page shows the same data.
+  await waitFor(() => expect(calls.filter((call) => call.path === "GET /api/review")).toHaveLength(2));
 });
 
 test("approve that finds the plan stale (409) shows the reasons instead of the checklist", async () => {

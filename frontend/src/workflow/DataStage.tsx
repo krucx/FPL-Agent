@@ -26,7 +26,8 @@ export function DataStage({ gameweek, run, positions, onStarted, onChanged }: {
   const label = (id: number) => players?.players.find((player) => player.id === id)?.web_name ?? `player ${id}`;
   const active = run?.status === "running" || run?.status === "paused";
   const dataFailed = run?.status === "failed" && (run.stages?.data === "failed" || run.failure?.stage === "fetch");
-  const signInNeeded = run?.status === "paused" && run.stages?.data === "waiting";
+  // Waiting for FPL sign-in, or for FPL itself; the progress card says which.
+  const dataWaiting = run?.status === "paused" && run.stages?.data === "waiting";
   const missedSchedule = gameweek !== null && schedule?.missed_gameweek === gameweek && !active && !dataFailed;
 
   async function act(path: string, after: () => void) {
@@ -44,7 +45,7 @@ export function DataStage({ gameweek, run, positions, onStarted, onChanged }: {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 id="data-heading" className="m-0">Data</h2>
         {!active && !dataFailed && <BusyButton className="button-primary" busy={busy === "/runs"} busyLabel="Starting the Run…" disabled={busy !== null} onClick={() => void act("/runs", onStarted)}>Start now</BusyButton>}
-        {signInNeeded && <BusyButton className="button-primary" busy={busy === `/runs/${run.run_id}/continue`} busyLabel="Checking FPL sign-in…" disabled={busy !== null} onClick={() => void act(`/runs/${run.run_id}/continue`, onChanged)}>Continue</BusyButton>}
+        {dataWaiting && <BusyButton className="button-primary" busy={busy === `/runs/${run.run_id}/continue`} busyLabel="Checking FPL…" disabled={busy !== null} onClick={() => void act(`/runs/${run.run_id}/continue`, onChanged)}>Continue</BusyButton>}
       </div>
       <p className="muted">A Run starts here, whether you start it now or the schedule does. It fetches current FPL data and your squad, then waits for your Strategy.</p>
       {error && <p role="alert" className="error">{error}</p>}

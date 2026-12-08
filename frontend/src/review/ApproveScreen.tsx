@@ -16,8 +16,10 @@ function isStale(e: unknown): e is ApiError {
 
 type Check =
   | { state: "checking" }
-  | { state: "valid" }
+  | { state: "valid"; reasons: string[] }
   | { state: "stale"; reasons: string[]; replacement?: Plan };
+
+type CheckResult = { valid: boolean; reasons: string[]; replacement?: Plan };
 
 export function ApproveScreen({
   plan,
@@ -25,6 +27,7 @@ export function ApproveScreen({
   dryRun,
   transfersWriteVerified,
   onBack,
+  onRefreshed,
   onUpdatedPlan,
   onChipDeclined,
   onApproved,
@@ -34,6 +37,8 @@ export function ApproveScreen({
   dryRun: boolean;
   transfersWriteVerified: boolean;
   onBack: () => void;
+  /** The check found newer FPL data, so the review has to be read again. */
+  onRefreshed: () => void;
   onUpdatedPlan: (plan: Plan) => void;
   onChipDeclined: (plan: Plan) => void;
   onApproved: (apply: ApplyState) => void;
@@ -53,34 +58,35 @@ export function ApproveScreen({
     },
   });
 
+  function show(r: CheckResult) {
+    setCheck(
+      r.valid
+        ? { state: "valid", reasons: r.reasons }
+        : { state: "stale", reasons: r.reasons, replacement: r.replacement },
+    );
+    if (r.reasons.length) onRefreshed();
+  }
+
+  // After Approval itself found the Plan stale: show what changed and whether it still stands.
   function recheck(fallback: string[] = []) {
-    api<{ valid: boolean; reasons: string[]; replacement?: Plan }>(`/plans/${plan.id}/check`, { method: "POST" })
-      // Approval itself just found the Plan stale: keep it stale even if this check disagrees.
-      .then((latest) => setCheck(latest.valid && !fallback.length ? { state: "valid" } : {
-        state: "stale",
-        reasons: latest.reasons.length ? latest.reasons : fallback,
-        replacement: latest.replacement,
-      }))
-      .catch(() => setCheck(fallback.length ? { state: "stale", reasons: fallback } : { state: "valid" }));
+    api<CheckResult>(`/plans/${plan.id}/check`, { method: "POST" })
+      .then((latest) => {
+        // Nothing listed here but Approval refused: keep its reasons.
+        if (fallback.length && !latest.reasons.length) setCheck({ state: "stale", reasons: fallback, replacement: latest.replacement });
+        else show(latest);
+      })
+      .catch(() => setCheck(fallback.length ? { state: "stale", reasons: fallback } : { state: "valid", reasons: [] }));
   }
 
   useEffect(() => {
     let live = true;
-    api<{ valid: boolean; reasons: string[]; replacement?: Plan }>(`/plans/${plan.id}/check`, {
-      method: "POST",
-    })
-      .then((r) =>
-        live &&
-        setCheck(
-          r.valid
-            ? { state: "valid" }
-            : { state: "stale", reasons: r.reasons, replacement: r.replacement },
-        ),
-      )
+    api<CheckResult>(`/plans/${plan.id}/check`, { method: "POST" })
+      .then((r) => live && show(r))
       .catch((e: Error) => live && setError(e.message));
     return () => {
       live = false;
     };
+    // Checks once per Plan revision.
   }, [plan.id]);
 
   async function confirm() {
@@ -162,7 +168,18 @@ export function ApproveScreen({
         />
       )}
       {check.state === "checking" && <p role="status">Checking the Plan is still valid…</p>}
-      {check.state === "valid" && <p role="status" className="ok">Plan is still valid.</p>}
+      {check.state === "valid" && check.reasons.length === 0 && <p role="status" className="ok">Plan is still valid.</p>}
+      {check.state === "valid" && check.reasons.length > 0 && (
+        <div role="status" aria-label="FPL changes since this Plan was prepared" className="warnings">
+          <p>FPL&apos;s data changed since this Plan was prepared:</p>
+          <ul>
+            {check.reasons.map((r) => (
+              <li key={r}>{r}</li>
+            ))}
+          </ul>
+          <p>The Plan was rechecked and still stands.</p>
+        </div>
+      )}
       {check.state === "stale" && (
         <div role="alert" className="stale">
           <p>This Plan no longer fits FPL&apos;s latest data.</p>

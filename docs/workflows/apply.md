@@ -8,6 +8,8 @@ Apply consumes the [Approval](../GLOSSARY.md#approval) of one exact [Plan](../GL
 
 Approval and [Apply](../GLOSSARY.md#apply) are separate actions. `POST /api/plans/{plan_id}/approve` records the Plan revision and Chip choice and never writes to FPL. The Apply stage then shows the exact changes (transfers, starting XI, bench order, captain, vice-captain, confirmed Chip, Hit cost, bank) and asks for its own explicit confirmation, `POST /api/apply/confirm` with `confirm: true`. There is no Auto-apply: no setting, scheduler path or API call writes without that confirmation, and development and evaluation run in dry-run mode, where Apply sends nothing.
 
+Opening the stage again reads nothing from FPL. Before Apply, `POST /api/apply/recheck` (sent when the stage opens) and the confirmation itself read FPL live, never from a cached response, and compare prices, availability and the squad with the data approved. The Plan's own transfers made by hand are not differences; any other squad change is. A difference is shown and kept with the Approval, which then needs to be given again; confirming withdraws it and writes nothing. If FPL cannot be read, the Approval is neither used nor withdrawn.
+
 A Plan edit, a revisited Strategy or Swipes, or an upstream change (new FPL data, a price or availability change, a locked Gameweek) withdraws the Approval. The new Plan needs fresh Approval and Apply. An FPL team that was already applied is never undone.
 
 Apply is complete only when FPL is read back and matches the approved Plan, whether the changes were written by the app or by hand with the persistent manual checklist and FPL link. Transfers stay on the checklist until FPL's transfer request is verified; the app then writes the lineup, captains and Chip.

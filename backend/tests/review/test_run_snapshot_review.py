@@ -122,29 +122,11 @@ def test_a_restart_still_serves_the_runs_data_and_the_owners_edits(client, fpl, 
 # ---- before Approval ------------------------------------------------------------------------
 
 
-def test_the_check_before_approval_reads_fpl_live_and_finds_nothing_new(client, fpl):
+def test_approval_reads_fpl_live_once_and_finds_nothing_new(client, fpl, tmp_path):
     pid = review(client)["plan"]["id"]
 
-    result = client.post(f"/api/plans/{pid}/check").json()
-
-    assert result == {"valid": True, "reasons": []} and fpl.reads == 1
-
-
-def test_a_difference_that_leaves_the_plan_standing_is_shown_and_adopted(client, fpl):
-    before = review(client)
-    pid = before["plan"]["id"]
-    fpl.players = roster(**{f"p{UNUSED}": {"now_cost": price_of(before, UNUSED) + 1}})
-
-    result = client.post(f"/api/plans/{pid}/check").json()
-
-    assert result["valid"] is True and result["plan_changed"] is False
-    assert any(f"P{UNUSED} price changed" in reason for reason in result["reasons"])
-    assert result["replacement"]["id"] == pid
-    assert price_of(review(client), UNUSED) == price_of(before, UNUSED) + 1
-    # Leaving the screen does not lose them: they are listed until the Plan is approved.
-    assert client.post(f"/api/plans/{pid}/check").json()["reasons"] == result["reasons"]
     assert client.post(f"/api/plans/{pid}/approve").status_code == 200
-    assert client.post(f"/api/plans/{pid}/check").json() == {"valid": True, "reasons": []}
+    assert fpl.reads == 1 and approvals(tmp_path)
 
 
 def test_approve_shows_a_difference_instead_of_approving_over_it(client, fpl, tmp_path):
@@ -174,20 +156,8 @@ def test_approve_offers_the_rechecked_plan_from_the_same_read(client, fpl, tmp_p
     detail = client.post(f"/api/plans/{pid}/approve").json()["detail"]
 
     assert (detail["valid"], detail["plan_changed"], fpl.reads) == (False, True, 1)
+    assert any("P99's availability changed" in r for r in detail["reasons"])
     assert review(client)["plan"]["id"] == detail["replacement"]["id"] != pid
-    assert not approvals(tmp_path)
-
-
-def test_a_difference_that_changes_the_plan_offers_the_rechecked_plan(client, fpl, tmp_path):
-    pid = review(client)["plan"]["id"]
-    fpl.players = roster(p99={"status": "i", "chance_of_playing_next_round": 0})
-
-    result = client.post(f"/api/plans/{pid}/check").json()
-
-    assert result["valid"] is False and result["plan_changed"] is True
-    assert any("P99's availability changed" in r for r in result["reasons"])
-    assert review(client)["plan"]["id"] == result["replacement"]["id"] != pid
-    assert client.post(f"/api/plans/{pid}/approve").status_code == 409
     assert not approvals(tmp_path)
 
 
@@ -195,8 +165,10 @@ def test_a_squad_change_since_the_run_is_a_difference(client, tmp_path):
     pid = review(client)["plan"]["id"]
     write_team(tmp_path, bank=15)  # the live account the app re-reads
 
-    result = client.post(f"/api/plans/{pid}/check").json()
+    response = client.post(f"/api/plans/{pid}/approve")
 
+    assert response.status_code == 409 and not approvals(tmp_path)
+    result = response.json()["detail"]
     assert result["valid"] is False
     assert "the current FPL squad, bank, or free transfers changed" in result["reasons"]
     assert review(client)["current_team"]["bank"] == 15
@@ -209,14 +181,13 @@ def test_a_squad_change_since_the_run_is_a_difference(client, tmp_path):
         (FplRateLimited("/fixtures/", 30), "FPL is limiting requests"),
     ],
 )
-@pytest.mark.parametrize("action", ["check", "approve"])
 def test_when_fpl_cannot_be_read_nothing_is_approved_and_the_steps_are_given(
-    client, fpl, tmp_path, error, says, action
+    client, fpl, tmp_path, error, says
 ):
     pid = review(client)["plan"]["id"]
     fpl.error = error
 
-    response = client.post(f"/api/plans/{pid}/{action}")
+    response = client.post(f"/api/plans/{pid}/approve")
 
     assert response.status_code == 503
     detail = response.json()["detail"]

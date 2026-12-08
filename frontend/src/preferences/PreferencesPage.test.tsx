@@ -179,3 +179,21 @@ test("shows each subscription check as it answers and cannot be pressed twice", 
   expect(await screen.findByText("Could not check the subscriptions. Try again.")).toBeTruthy();
   expect(screen.getByRole("button", { name: "Check subscriptions" }).hasAttribute("disabled")).toBe(false);
 });
+
+test("loads the players index only when Conviction bets are opened", async () => {
+  const urls: string[] = [];
+  const fetch = vi.mocked(globalThis.fetch);
+  const baseFetch = fetch.getMockImplementation()!;
+  fetch.mockImplementation(async (input, init) => { urls.push(String(input)); return baseFetch(input as string, init); });
+  renderSettings("/settings/strategy");
+  expect(await screen.findByRole("heading", { name: "Strategy and presets" })).toBeTruthy();
+  await waitFor(() => expect(urls.some((url) => url.endsWith("/api/preferences/options"))).toBe(true));
+  expect(urls.some((url) => url.endsWith("/api/players"))).toBe(false);
+  fireEvent.click(screen.getByRole("link", { name: "Conviction bets" }));
+  expect(await screen.findByRole("heading", { name: "Conviction bets" })).toBeTruthy();
+  await waitFor(() => expect(urls.filter((url) => url.endsWith("/api/players"))).toHaveLength(1));
+  fireEvent.click(screen.getByRole("link", { name: "Formation" }));
+  fireEvent.click(await screen.findByRole("link", { name: "Conviction bets" }));
+  expect(await screen.findByRole("heading", { name: "Conviction bets" })).toBeTruthy();
+  expect(urls.filter((url) => url.endsWith("/api/players"))).toHaveLength(1);
+});

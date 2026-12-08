@@ -278,3 +278,31 @@ def test_warm_images_cli_uses_the_latest_snapshot(tmp_path, capsys):
     assert "cached: 2" in output
     assert "already present: 0" in output
     assert "without upstream image: 0" in output
+
+
+def test_counts_reads_the_cache_listing_not_each_photo(tmp_path, monkeypatch):
+    """Image status lists the cache once and reads the negative entries once (#182)."""
+    cache = ImageCache(tmp_path, get=lambda *_a, **_kw: Reply(404), delay=0)
+    snap = snapshot([{"photo": f"{code}.jpg"} for code in range(1, 41)])
+    for code in range(1, 31):
+        ImageCache._atomic_write(tmp_path / f"images/players/{code}.png", PNG_FIXTURE)
+    cache._remember_negative("players", "31", player_prefix="premierleague26")
+    negative_reads = 0
+    read_negative = ImageCache._negative
+
+    def counted(self):
+        nonlocal negative_reads
+        negative_reads += 1
+        return read_negative(self)
+
+    monkeypatch.setattr(ImageCache, "_negative", counted)
+    monkeypatch.setattr(ImageCache, "get", lambda *_a: (_ for _ in ()).throw(AssertionError))
+
+    assert cache.counts(snap) == {
+        "cached": 30,
+        "missing": 9,
+        "no_photo": 1,
+        "upstream_denied": 0,
+        "total": 40,
+    }
+    assert negative_reads == 1

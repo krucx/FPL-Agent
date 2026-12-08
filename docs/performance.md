@@ -159,6 +159,54 @@ optimiser, Chip advice and the cold Review were the costs worth moving. With a r
 explanation still dominates Swipes to Plan and shows as progress. The replay profiler's own action
 rows press Continue at once, before anything is prepared, so they do not show this gain.
 
+## First load and API reads within budget (#182)
+
+Medians from the same offline replay of the private GW15 copy (five Runs now), three browser
+contexts per screen, on an Apple M5. Before is `52fa7c0`; after is this change on top of #179.
+
+| Request | Before (ms) | After (ms) | Before body (bytes) | After body / sent gzip (bytes) |
+| --- | --- | --- | --- | --- |
+| `GET /api/review` (cold, Plan not prepared ahead) | 202.5 | 60.5 | 23,271 | 23,271 / 3,360 |
+| `POST /api/plans/{plan_id}/edit` | 85.5 | 18.9 | 4,209 | 4,209 / 1,048 |
+| `GET /api/images/status` | 49.6 | 9.8 | 72 | 72 |
+| `GET /api/runs` (history) | 6.1 | 1.9 | 408,050 | 32,254 / 4,827 |
+| `GET /api/runs/latest` (finished Run) | 2.1 | 1.1 | 85,878 | 13,065 / 3,042 |
+| `PUT /api/runs/{run_id}/swipes` | 10.9 | 8.4 | 79,723 | 6,910 / 1,777 |
+| `GET /api/players` | 11.4 | 12.3 | 218,326 | 218,326 / 26,165 |
+
+- **Cold Review.** Projections, Chip advice and the optimiser took about 45 ms of the 200 ms; the
+  rest was saving `review-state.json` twice, each time with `json.dump`, which writes the
+  5.3 MB state (it carries the Snapshot) in many small chunks. The review is now encoded once and
+  written once per change (15 ms). The file's format and content are unchanged. The review stays
+  cached by Run, Snapshot and Plan revision, and #181 still prepares it ahead; Approval and Apply
+  keep their live FPL checks.
+- **Summary reads.** Every Run read, history included, leaves out the Projection of every player.
+  SQLite removes it (`json_remove`) before Python decodes the document; the saved Run keeps it
+  for the Retrospective. An index on `runs(started_at)` serves the newest-first reads.
+- **Image status** lists the photo directory once and reads the negative entries once, instead of
+  reading and CRC-checking every cached photo twice. A photo is still validated when it is served.
+- **Compression.** Responses of 1 KB or more are gzipped (level 6) for clients that accept it;
+  images are not. Built scripts and styles are named by content hash and served with
+  `Cache-Control: public, max-age=31536000, immutable`; the page itself with `no-cache`.
+- **First load.** Settings and the component reference are separate chunks, loaded without
+  React Suspense (its reveal throttle made a direct Settings load take 820 ms). Settings is
+  fetched once the first screen has been idle for 1.5 s. The players index (218 KB) is read only
+  when Conviction bets are opened. All 19 screens' first renders took 59–125 ms and every SPA
+  revisit took 22–51 ms on the replay.
+- `POST /api/plans/{plan_id}/check` was removed: nothing called it after #178, and Confirm
+  approval makes the same live comparison.
+- Storage format was not the bottleneck, so it was not changed. `review-state.json` keeps a full
+  copy of the Run's Snapshot (5.3 MB on real data); saving it now takes about 15 ms. If that grows,
+  storing a reference to the Run's Snapshot file instead is the owner's decision.
+
+CI budgets (`e2e/performance-budget.spec.ts`, fixture data): each API read's warmed median within
+25 ms (the agreed target is 200 ms on real data; fixture medians are 1–3 ms), now including image
+status; each first page load (Data, Plan, Approval and Settings in a new browser context) within
+1 s; Run reads without `projections` and large reads gzipped; the first-load bundle (entry
+script and styles) within 140,000 gzip bytes (138,056 measured, down from 158,962); every chunk
+together within 163,000 (162,127: each file is compressed on its own, so the split adds about
+3 KB in total).
+
 ## Regression checks and runtime panels
 
 The frontend E2E job and `make check` exercise the guard rails with the existing
@@ -171,7 +219,8 @@ The production bundle ceiling is 158,000 gzip bytes across all JS and CSS. It wa
 up from 154,709 bytes; #175 added the shared progress component, its server-action hook and busy
 buttons (about 1.9 KB gzip, 157,121 bytes in all), so it was rounded up again from there. #179
 added the shared client data layer and its Updating marker (158,962 bytes in all), so the ceiling is
-160,000. This is a build-size measure. Uvicorn in the baseline served uncompressed bodies.
+160,000. #182 split Settings and the component reference into their own chunks; see below for the
+budgets that replaced this one.
 `e2e/cached-revisits.spec.ts` guards the revisit goal: with every API read delayed by 1.5 s, a
 Settings revisit and the return from Apply to Approval must still report a page-timing revisit
 under 100 ms, rendered from the client cache with the Updating marker shown.

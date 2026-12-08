@@ -238,7 +238,8 @@ def retry_run(run_id: str, request: Request) -> dict[str, str]:
 def run_history(request: Request, limit: int = 100) -> list[dict[str, Any]]:
     if not 1 <= limit <= 500:
         raise HTTPException(422, "limit must be between 1 and 500")
-    return [run.to_dict() for run in _svc(request).store.list_runs(limit=limit)]
+    runs = _svc(request).store.list_runs(limit=limit, projections=False)
+    return [run.to_view() for run in runs]
 
 
 @workflow_router.get("/metrics")

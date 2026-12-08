@@ -190,14 +190,6 @@ class ApplyService:
                 self._save(run.run_id, checkpoint)
                 return self._view(checkpoint)
 
-    def check_plan(self, plan_id: str) -> dict[str, Any]:
-        """Compare live FPL with the Plan without approving. Differences end an earlier
-        Approval of it that has not started Apply: it was given on the old data."""
-        # FPL is read without the Apply lock, so other Apply requests stay responsive.
-        result = self._review.check_and_refresh(plan_id)
-        self._end_approval(plan_id, result["reasons"])
-        return result
-
     def _refuse(self, plan_id: str, current: CurrentFpl, reasons: list[str]) -> None:
         """An Approval found differences: adopt them from the same read and approve nothing."""
         found = self._review.refresh(plan_id, current)

@@ -1,12 +1,17 @@
-import { useRef, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { NavLink, Navigate, Route, Routes } from "react-router-dom";
-import { PreferencesPage } from "./preferences/PreferencesPage";
 import { WorkflowPage } from "./workflow/WorkflowPage";
 import { WorkflowNotifications } from "./workflow/WorkflowNotifications";
-import { ComponentGallery } from "./ui/ComponentGallery";
 import { ThemeProvider, useThemeSetting, type Theme } from "./theme";
 import { usePageTiming } from "./pageTiming";
 import { UpdatingMarker } from "./ui/UpdatingMarker";
+import { lazyPage } from "./ui/lazyPage";
+
+// Their own chunks, so the Workflow's first load does not parse them (#182). Settings is fetched
+// once the first screen is idle, so opening it from the Workflow does not wait for the network.
+const PreferencesPage = lazyPage(() => import("./preferences/PreferencesPage").then((m) => m.PreferencesPage));
+const ComponentGallery = lazyPage(() => import("./ui/ComponentGallery").then((m) => m.ComponentGallery));
+const IDLE_PRELOAD_MS = 1_500;
 
 export function App() {
   return <ThemeProvider><AppShell /></ThemeProvider>;
@@ -15,6 +20,10 @@ export function App() {
 function AppShell() {
   const { theme, setTheme, error } = useThemeSetting();
   const main = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const timer = window.setTimeout(() => { void PreferencesPage.preload().catch(() => undefined); }, IDLE_PRELOAD_MS);
+    return () => window.clearTimeout(timer);
+  }, []);
   return <div className="app-shell">
     <header className="topbar"><a className="brand" href="/"><span className="brand-mark" aria-hidden="true">F</span><span>FPL Agent</span></a>
       <nav className="primary-nav" aria-label="Main navigation">

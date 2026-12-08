@@ -284,7 +284,7 @@ class WorkflowService:
         the latest finished Run for that Gameweek, else the saved Preferences without the
         strategy text (presets and explicit settings only)."""
         snap = self.current_snapshot()
-        run = self.store.latest_run()
+        run = self.store.latest_run(projections=False)
         gw = snap.gameweek
         if run is not None and run.status == "done" and run.rules and run.gameweek == gw:
             return to_plan_rules(run.rules)
@@ -296,7 +296,7 @@ class WorkflowService:
         """What the review's Plan had to fall back on, for the Approve screen's warnings: the
         latest Run's notices, or why its rules could not be used."""
         snap = self.current_snapshot()
-        run = self.store.latest_run()
+        run = self.store.latest_run(projections=False)
         if run is None or run.gameweek not in (None, snap.gameweek):
             if self.store.load_preferences().strategy.strip():
                 return [
@@ -323,7 +323,7 @@ class WorkflowService:
 
     def current_run_data(self) -> RunData | None:
         """What the latest Run read from FPL, until its Gameweek's Deadline passes."""
-        run = self.store.latest_run()
+        run = self.store.latest_run(projections=False)
         data = None if run is None else self.workflow.run_data(run.run_id)
         if data is None or gameweek_window(data.snapshot.bootstrap, now=self._now()).opening:
             return None
@@ -387,7 +387,7 @@ class WorkflowService:
         except BaseException:
             lease.close()
             raise
-        return self.store.get_run(run_id).to_dict()  # type: ignore[union-attr]
+        return self.store.get_run(run_id).to_view()  # type: ignore[union-attr]
 
     def resolve_prior_retrospective(self, run_id: str, *, bypass: bool) -> dict[str, Any]:
         lease = self.store.acquire_execution()
@@ -397,7 +397,7 @@ class WorkflowService:
         except BaseException:
             lease.close()
             raise
-        return self.store.get_run(run_id).to_dict()  # type: ignore[union-attr]
+        return self.store.get_run(run_id).to_view()  # type: ignore[union-attr]
 
     def submit_swipes(
         self, run_id: str, reactions: list[Reaction], *, acknowledged: bool = False
@@ -415,7 +415,7 @@ class WorkflowService:
                     )
             run = self.workflow.submit_swipes(run_id, reactions)
         self.prepare_ahead()
-        return run.to_dict()
+        return run.to_view()
 
     def save_swipes(self, run_id: str, reactions: list[Reaction]) -> dict[str, Any]:
         with self.store.acquire_execution():
@@ -429,7 +429,7 @@ class WorkflowService:
                 run = self.workflow.save_swipes(run_id, reactions)
             self.store.save_run(run)
         self.prepare_ahead()
-        return run.to_dict()
+        return run.to_view()
 
     def continue_swipe(self, run_id: str, *, acknowledged: bool = False) -> dict[str, Any]:
         """Continue a paused Run: run Data again, or use the reactions saved so far."""
@@ -447,7 +447,7 @@ class WorkflowService:
         except BaseException:
             lease.close()
             raise
-        return self.store.get_run(run_id).to_dict()  # type: ignore[union-attr]
+        return self.store.get_run(run_id).to_view()  # type: ignore[union-attr]
 
     def continue_overdue_swipes(self, now: datetime | None = None) -> list[str]:
         """Resume Swipe Runs past their Snapshot-based cutoff; safe to call repeatedly."""
@@ -488,12 +488,12 @@ class WorkflowService:
         self.prepare_ahead()
 
     def get_run(self, run_id: str) -> dict[str, Any] | None:
-        run = self.store.get_run(run_id)
-        return None if run is None else run.to_dict()
+        run = self.store.get_run(run_id, projections=False)
+        return None if run is None else run.to_view()
 
     def latest_run(self) -> dict[str, Any] | None:
-        run: Run | None = self.store.latest_run()
-        return None if run is None else run.to_dict()
+        run: Run | None = self.store.latest_run(projections=False)
+        return None if run is None else run.to_view()
 
     def metrics_summary(self) -> dict[str, Any]:
         runs = self.store.list_runs()

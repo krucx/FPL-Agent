@@ -260,7 +260,10 @@ class ReviewService:
             original_chip=chip,
         )
         self._built_from = built_from
-        result = self._review_doc(sq, record, self._plan_view(sq, record), cap, vice, chips)
+        # Saved once, with the whole review: the state file carries the Snapshot.
+        self._records[_plan_id(record.plan)] = record
+        view = self._plan_view(sq, record, store=False)
+        result = self._review_doc(sq, record, view, cap, vice, chips)
         self._cached_review = result
         self._save_state()
         return deepcopy(result)
@@ -327,17 +330,6 @@ class ReviewService:
             self._state_path.unlink(missing_ok=True)
 
     # ---- check, edit, approve -------------------------------------------------------------
-
-    def check(self, plan_id: str) -> list[str]:
-        """Reasons the Plan no longer fits the latest FPL data; empty when it is still valid."""
-        rec = self._record(plan_id)
-        latest = self._latest()
-        current_team, _, _, _ = self._team_data()
-        return self._check_reasons(rec, latest, current_team)
-
-    def check_and_refresh(self, plan_id: str) -> dict[str, Any]:
-        """Read FPL live, and on any difference recheck the Plan (`refresh`)."""
-        return self.refresh(plan_id, self.read_current(plan_id, include_team=True))
 
     def refresh(self, plan_id: str, current: CurrentFpl) -> dict[str, Any]:
         """Recheck the Plan on FPL data just read, without reading it again.
@@ -1277,14 +1269,17 @@ class ReviewService:
                     delete=False,
                 ) as temporary:
                     temporary_path = Path(temporary.name)
-                    json.dump(
-                        {
-                            "record": _record_doc(rec),
-                            "review": self._cached_review,
-                            "run_id": self._state_run_id,
-                            "built_from": self._built_from,
-                        },
-                        temporary,
+                    # One encode, then one write: json.dump writes the multi-megabyte
+                    # Snapshot in many small chunks, several times slower (#182).
+                    temporary.write(
+                        json.dumps(
+                            {
+                                "record": _record_doc(rec),
+                                "review": self._cached_review,
+                                "run_id": self._state_run_id,
+                                "built_from": self._built_from,
+                            }
+                        )
                     )
                 os.replace(temporary_path, self._state_path)
             finally:

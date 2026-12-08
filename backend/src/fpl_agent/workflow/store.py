@@ -87,6 +87,13 @@ class Run:
         doc["trace_url"] = self.trace_url or trace_url(self.trace_id)
         return doc
 
+    def to_view(self) -> dict[str, Any]:
+        """What the app reads: the saved Run without every player's Projection, which only
+        the Retrospective uses (it reads the saved Run)."""
+        doc = self.to_dict()
+        del doc["projections"]
+        return doc
+
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -97,6 +104,7 @@ CREATE TABLE IF NOT EXISTS run_notifications (
   run_id TEXT NOT NULL, kind TEXT NOT NULL, gameweek INTEGER, occurred_at TEXT NOT NULL,
   PRIMARY KEY(run_id, kind)
 );
+CREATE INDEX IF NOT EXISTS runs_by_start ON runs(started_at);
 CREATE TABLE IF NOT EXISTS lessons (id TEXT PRIMARY KEY, doc TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS swipes (
   run_id TEXT NOT NULL,
@@ -110,6 +118,10 @@ CREATE TABLE IF NOT EXISTS swipes (
   PRIMARY KEY(run_id, player_id)
 );
 """
+
+
+def _doc(projections: bool) -> str:
+    return "doc" if projections else "json_remove(doc, '$.projections')"
 
 
 class AgentStore:
@@ -243,24 +255,34 @@ class AgentStore:
             for run_id, kind, gameweek, occurred_at in rows
         ]
 
-    def get_run(self, run_id: str) -> Run | None:
-        with self._db() as db:
-            row = db.execute("SELECT doc FROM runs WHERE run_id = ?", (run_id,)).fetchone()
-        return None if row is None else Run(**json.loads(row[0]))
+    # Reads with `projections=False` leave every player's Projection out in SQLite, before it
+    # is decoded (#182). Such a Run is for reading only: saving it would drop them.
 
-    def latest_run(self) -> Run | None:
+    def get_run(self, run_id: str, *, projections: bool = True) -> Run | None:
         with self._db() as db:
             row = db.execute(
-                "SELECT doc FROM runs ORDER BY started_at DESC, rowid DESC LIMIT 1"
+                f"SELECT {_doc(projections)} FROM runs WHERE run_id = ?",  # noqa: S608
+                (run_id,),
             ).fetchone()
         return None if row is None else Run(**json.loads(row[0]))
 
-    def list_runs(self, *, limit: int = 100) -> list[Run]:
+    def latest_run(self, *, projections: bool = True) -> Run | None:
+        with self._db() as db:
+            row = db.execute(
+                f"SELECT {_doc(projections)} FROM runs "  # noqa: S608
+                "ORDER BY started_at DESC, rowid DESC LIMIT 1"
+            ).fetchone()
+        return None if row is None else Run(**json.loads(row[0]))
+
+    def list_runs(self, *, limit: int = 100, projections: bool = True) -> list[Run]:
+        """Newest first."""
         if limit < 1:
             raise ValueError("run history limit must be positive")
         with self._db() as db:
             rows = db.execute(
-                "SELECT doc FROM runs ORDER BY started_at DESC, rowid DESC LIMIT ?", (limit,)
+                f"SELECT {_doc(projections)} FROM runs "  # noqa: S608
+                "ORDER BY started_at DESC, rowid DESC LIMIT ?",
+                (limit,),
             ).fetchall()
         return [Run(**json.loads(row[0])) for row in rows]
 

@@ -4,7 +4,7 @@ When a [Deadline](../GLOSSARY.md#deadline) passes, the owner's team is locked fo
 
 ## 1. Information sources
 
-Everything comes from FPL's public `bootstrap-static` events in the [Snapshot](../GLOSSARY.md#snapshot): `is_current`, `is_next`, `deadline_time`, `finished`, `data_checked` and `can_manage`. Nothing is assumed: the Gameweek after the one in play is the one FPL lists next, and its Deadline is FPL's. Projections use the statistics FPL has published so far (form, points per game, and minutes over finished Gameweeks). The Gameweek in play has no final results yet, and the screen says so. Nothing in the app waits for those results. The current team is the locked squad as FPL reports it (signed-in my-team, or `team.json`).
+Everything comes from FPL's public `bootstrap-static` events in the [Snapshot](../GLOSSARY.md#snapshot): `is_current`, `is_next`, `deadline_time`, `finished`, `data_checked` and `can_manage`. Nothing is assumed: the Gameweek after the one in play is the one FPL lists next, and its Deadline is FPL's. Projections use the statistics FPL has published so far (form, points per game, and minutes over finished Gameweeks). The Gameweek in play has no final results yet, and the screen says so. Nothing in the app waits for those results. The current team is the locked squad as FPL reports it (signed-in my-team; only the review page can fall back to `team.json`).
 
 ## 2. Strategy
 

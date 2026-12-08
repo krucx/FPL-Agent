@@ -1,7 +1,9 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../api";
+import { PauseSteps, type Pause } from "./PauseSteps";
 import "./workflow-notifications.css";
+import "./workflow-progress.css";
 
 const COPY = {
   run_succeeded: { title: "Run complete", destination: "View Plan", stage: "plan" },
@@ -9,19 +11,22 @@ const COPY = {
   retrospective_ready: { title: "Retrospective ready", destination: "Review Retrospective", stage: "retrospective" },
 };
 
-interface Notification {
+type Notification = {
   id: string;
-  kind: keyof typeof COPY;
   gameweek: number | null;
   run_id: string | null;
   occurred_at: string;
+} & ({ kind: keyof typeof COPY } | { kind: "run_paused"; stage: string; detail: string; pause: Pause });
+
+function title(notification: Notification) {
+  return notification.kind === "run_paused" ? `Paused at ${notification.stage}` : COPY[notification.kind].title;
 }
 
 function weekLabel(gameweek: number | null) {
   return gameweek === null ? "Gameweek unavailable" : `Gameweek ${gameweek}`;
 }
 
-function destination(notification: Notification) {
+function destination(notification: Notification & { kind: keyof typeof COPY }) {
   const params = new URLSearchParams();
   if (notification.gameweek !== null) params.set("gw", String(notification.gameweek));
   params.set("stage", COPY[notification.kind].stage);
@@ -87,7 +92,7 @@ export function WorkflowNotifications({ onFollow }: { onFollow: () => void }) {
       {unseen > 0 && <span className="notification-count">{unseen}<span className="sr-only"> new</span></span>}
     </button>
     <div role="status" className="sr-only">
-      {newest && <span key={newest.id}>{weekLabel(newest.gameweek)}. {COPY[newest.kind].title}.</span>}
+      {newest && <span key={newest.id}>{weekLabel(newest.gameweek)}. {title(newest)}.</span>}
     </div>
     <section id="workflow-notifications" className="notification-panel" aria-label="Notifications" hidden={!open}>
       {offline && <p>Unable to refresh notifications. Reconnecting…</p>}
@@ -95,17 +100,28 @@ export function WorkflowNotifications({ onFollow }: { onFollow: () => void }) {
       {notifications?.length === 0 && <p>No workflow notifications yet.</p>}
       {newest && <ul>
         {notifications.map((notification) => {
+          const follow = () => { setOpen(false); onFollow(); };
+          const time = <time dateTime={notification.occurred_at}>{new Date(notification.occurred_at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</time>;
+          // A paused Run says what unblocks it here, in the same words as the progress card.
+          if (notification.kind === "run_paused") return <li key={notification.id}>
+            <div className="notification-paused">
+              <span className="notification-gameweek">{weekLabel(notification.gameweek)}</span>
+              <span className="notification-title">{title(notification)}</span>
+              {time}
+              <p>{notification.detail}</p>
+              <PauseSteps pause={notification.pause} onFollow={follow} />
+            </div>
+          </li>;
           const copy = COPY[notification.kind];
           return <li key={notification.id}>
             <Link to={destination(notification)} onClick={(event) => {
               if (event.button || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
-              setOpen(false);
-              onFollow();
+              follow();
             }}>
               <span className="notification-gameweek">{weekLabel(notification.gameweek)}</span>
-              <span className="notification-title">{copy.title}</span>
+              <span className="notification-title">{title(notification)}</span>
               <span className="notification-destination">{copy.destination} <span aria-hidden="true">→</span></span>
-              <time dateTime={notification.occurred_at}>{new Date(notification.occurred_at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</time>
+              {time}
             </Link>
           </li>;
         })}

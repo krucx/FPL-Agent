@@ -74,6 +74,8 @@ class ApplyService:
         self._lock = threading.RLock()
         # before_write attempts read back since this process started.
         self._recovered: set[str] = set()
+        # True while a confirmed write is in flight, so it is not reported as interrupted.
+        self.writing = False
 
     # ---- Approval ---------------------------------------------------------------------------
 
@@ -203,6 +205,7 @@ class ApplyService:
                 },
             }
             # The durable boundary: from here a restart starts with a read-back, never a write.
+            self.writing = True
             self._save(run_id, attempt)
             try:
                 result = self._applier.apply(
@@ -216,6 +219,8 @@ class ApplyService:
                     sent=True,
                     readback="unavailable",
                 )
+            finally:
+                self.writing = False
             after_phase = _phase_after(result.readback, sent=result.sent, previous=phase)
             updated: ApplyCheckpoint = {
                 **attempt,

@@ -40,11 +40,10 @@ from fpl_agent.retro import RetrospectiveService
 from fpl_agent.review.apply import ApplyService
 from fpl_agent.review.service import ReviewService, load_team
 from fpl_agent.schedule import REVIEW_URL, Scheduler
-from fpl_agent.snapshot import Snapshot
 from fpl_agent.telemetry import metrics_text, setup_tracing, shutdown_metrics
 from fpl_agent.workflow.api import workflow_router
-from fpl_agent.workflow.graph import SnapshotSource, live_snapshot
-from fpl_agent.workflow.service import WorkflowService, default_router_factory, team_file
+from fpl_agent.workflow.graph import SnapshotSource, TeamSource, live_snapshot
+from fpl_agent.workflow.service import WorkflowService, default_router_factory
 from fpl_agent.workflow.store import AgentStore
 
 LOCAL_HOSTS = ["localhost", "127.0.0.1", "[::1]", "testserver"]
@@ -73,6 +72,8 @@ def create_app(
     schedule_enabled: bool = False,
     plan_applier: PlanApplier | None = None,
     account_reader: FplAccountReader | None = None,
+    # Replaces the signed-in team a Run starts from (browser tests); None requires sign-in.
+    run_team: TeamSource | None = None,
     fetch_snapshot: SnapshotSource | None = None,
     router_factory: Any | None = None,
     review_swipes: bool = True,
@@ -211,12 +212,6 @@ def create_app(
     def image_warmup_progress() -> dict[str, Any]:
         return cast(dict[str, Any], app.state.image_warm_progress)
 
-    def fetch_current_team(snap: Snapshot) -> Team:
-        try:
-            return account_reader.my_team(_team_id_override()).as_review_team()[0]
-        except MissingCredentials:
-            return team_file(Path(data_dir) / "team.json")(snap)
-
     def fetch_used_chips() -> list[UsedChip] | None:
         try:
             signed_team = account_reader.my_team(_team_id_override())
@@ -241,7 +236,8 @@ def create_app(
     workflow = WorkflowService(
         Path(data_dir),
         fetch_snapshot=snapshot_source,
-        fetch_team=fetch_current_team,
+        fetch_team=run_team,
+        account_reader=account_reader,
         fetch_used_chips=fetch_used_chips,
         router_factory=router_factory,
         tracer=tracer,

@@ -222,3 +222,31 @@ test("a generated Plan shows its explanation with the editable comparison", asyn
   expect(screen.getByText("Rotation risk.")).toBeTruthy();
   expect(calls).toContain("GET /api/review");
 });
+
+const signInWait = () => run({
+  status: "paused", plan: null, stage: "data", stages: stages({ data: "waiting", strategy: "pending", swipes: "pending", plan: "pending" }),
+  sources: [{ id: "team", label: "Your FPL team", required: true, status: "failed", detail: "FPL sign-in is missing", fetched_at: null }],
+});
+
+test("a sign-in wait offers Continue in Data and keeps the Run paused while it still fails", async () => {
+  const user = userEvent.setup();
+  routes["GET /api/runs/latest"] = () => ({ json: signInWait() });
+  routes["POST /api/runs/r14/continue"] = () => ({ status: 409, json: { detail: "FPL sign-in could not be confirmed. The Run stays paused." } });
+  open();
+
+  const data = await screen.findByRole("region", { name: "Data stage" });
+  expect(within(data).queryByRole("button", { name: "Start now" })).toBeNull();
+  await user.click(within(data).getByRole("button", { name: "Continue" }));
+
+  expect((await within(data).findByRole("alert")).textContent).toContain("could not be confirmed");
+  expect(calls).toContain("POST /api/runs/r14/continue");
+  expect(within(data).getByRole("button", { name: "Continue" })).toBeTruthy();
+});
+
+test("a sign-in wait leaves nothing to do in Swipes until Data continues", async () => {
+  routes["GET /api/runs/latest"] = () => ({ json: signInWait() });
+  open("/?stage=swipes");
+
+  const swipes = await screen.findByRole("region", { name: "Swipes stage" });
+  expect(within(swipes).getByRole("button", { name: "Go to Data" })).toBeTruthy();
+});

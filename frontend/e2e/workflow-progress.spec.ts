@@ -52,7 +52,7 @@ test("tracks the running stage across navigation, reconnect and a retry", async 
   await expect(panel.getByText("Prepared Shortlist", { exact: false })).toHaveCount(0);
 
   progress = { ...progress, stage: "Swipes", status: "waiting" };
-  await expect(panel.getByRole("heading", { name: "Swipes · Waiting for input" })).toBeVisible();
+  await expect(panel.getByRole("heading", { name: "Paused at Swipes" })).toBeVisible();
   progress = { ...progress, stage: "Plan", status: "succeeded", percent: 100 };
   await expect(panel.getByRole("heading", { name: "Plan · Succeeded" })).toBeVisible();
   await expect(bar).toHaveAttribute("aria-valuenow", "100");

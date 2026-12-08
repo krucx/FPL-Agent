@@ -14,15 +14,16 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import IO, Any, Literal, TypedDict
+from typing import IO, Any, Literal, NotRequired, TypedDict
 
 from fpl_agent.telemetry import trace_url
 from fpl_agent.workflow.interpret import LastGood
 from fpl_agent.workflow.lessons import Lesson
+from fpl_agent.workflow.pause import Pause
 from fpl_agent.workflow.preferences import Preferences
 
 RunStatus = Literal["running", "paused", "done", "failed"]
-NotificationKind = Literal["run_succeeded", "run_failed", "retrospective_ready"]
+NotificationKind = Literal["run_succeeded", "run_failed", "run_paused", "retrospective_ready"]
 
 
 class WorkflowNotification(TypedDict):
@@ -31,6 +32,10 @@ class WorkflowNotification(TypedDict):
     gameweek: int | None
     run_id: str | None
     occurred_at: str
+    # A paused Run only: where it waits and the same words the progress card shows.
+    stage: NotRequired[str]
+    detail: NotRequired[str]
+    pause: NotRequired[Pause]
 
 
 class RunInProgress(Exception):

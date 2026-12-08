@@ -26,6 +26,7 @@ from langgraph.graph.state import CompiledStateGraph
 from opentelemetry import metrics, trace
 from opentelemetry.trace import Tracer
 
+from fpl_agent.applier import SIGN_IN_ERRORS
 from fpl_agent.chips import ChipRules, UsedChip, load_used_chips
 from fpl_agent.chips import advise as advise_chips
 from fpl_agent.fpl_client import FplApiError, FplClient
@@ -75,7 +76,7 @@ from fpl_agent.workflow.preferences import (
     with_hit_evidence,
     with_strategy,
 )
-from fpl_agent.workflow.stages import Review, StageId, stage_view
+from fpl_agent.workflow.stages import PASSED, Review, StageId, stage_view
 from fpl_agent.workflow.store import AgentStore, Run
 
 if TYPE_CHECKING:
@@ -137,6 +138,8 @@ class State(TypedDict, total=False):
     reactions: list[dict[str, Any]]
     waiting_for_swipes: bool
     waiting_for_strategy: bool
+    # Data could not sign in to FPL; only the owner's Continue tries again.
+    waiting_for_sign_in: bool
     prior_retrospective_review: Review
     exclude_prior_retrospective: bool
     # How the owner left each review stage: waiting, done or bypassed (workflow.stages).
@@ -147,8 +150,8 @@ class State(TypedDict, total=False):
     stale: list[StageId]
     sources: list[dict[str, Any]]
     odds: dict[str, Any]
-    plan: dict[str, Any]
-    explanation: dict[str, Any]
+    plan: dict[str, Any] | None
+    explanation: dict[str, Any] | None
     notices: Annotated[list[str], operator.add]
     llm_calls: Annotated[int, operator.add]
     llm_latency_s: Annotated[float, operator.add]
@@ -212,6 +215,8 @@ class RecommendationWorkflow:
         snapshots: SnapshotStore,
         fetch_snapshot: SnapshotSource,
         fetch_team: TeamSource,
+        # A read-only FPL read that raises SIGN_IN_ERRORS when the owner must sign in again.
+        check_sign_in: Callable[[], object] = lambda: None,
         router_factory: Callable[[], Router],
         fetch_used_chips: Callable[[], list[UsedChip] | None] | None = None,
         fetch_priors: PriorsFetcher | None = None,
@@ -235,6 +240,7 @@ class RecommendationWorkflow:
     ) -> None:
         self.store, self.snapshots = store, snapshots
         self._fetch_snapshot, self._fetch_team = fetch_snapshot, fetch_team
+        self._check_sign_in = check_sign_in
         self._fetch_priors = fetch_priors
         self._odds_source = odds_source or DisabledOddsSource()
         self._fetch_used_chips = fetch_used_chips or (
@@ -340,23 +346,34 @@ class RecommendationWorkflow:
             leaving_prior_review = "strategy_review" in state.next and values.get(
                 "prior_retrospective_review"
             ) in ("done", "bypassed")
-            owner_wait = _owner_wait(values) or leaving_prior_review
+            waited = owner_wait(values) or leaving_prior_review
+            broken = None
             if (
                 state.next
                 and "fetch" not in state.next  # A retry at Data replaces the previous Snapshot.
                 and values.get("snapshot_path")
                 and not values.get("failure")
             ):
-                snap = self._snap(values)
-                if gameweek_window(snap.bootstrap, now=self._now()).opening:
-                    expired = values.get("gameweek", snap.gameweek)
-                elif owner_wait:
-                    deadline = snap.rules.next_deadline
-                    if deadline is not None and deadline <= self._now():
-                        problems = [f"Deadline for Gameweek {values['gameweek']} has passed"]
-                else:
-                    problems = validate(snap, now=self._now())
-            if expired is not None:
+                try:
+                    snap = self._snap(values)
+                    if gameweek_window(snap.bootstrap, now=self._now()).opening:
+                        expired = values.get("gameweek", snap.gameweek)
+                    elif waited:
+                        deadline = snap.rules.next_deadline
+                        if deadline is not None and deadline <= self._now():
+                            problems = [f"Deadline for Gameweek {values['gameweek']} has passed"]
+                    else:
+                        problems = validate(snap, now=self._now())
+                except Exception as e:  # raised outside any step, it would leave the Run running
+                    broken = f"{type(e).__name__}: {redact(str(e))}"
+            if broken is not None:
+                run = self._failed(
+                    run_id,
+                    values["started_at"],
+                    "resume",
+                    f"The Run could not continue ({broken}); start a new Run.",
+                )
+            elif expired is not None:
                 run = self._restart(run_id, values, expired)
             elif problems:
                 run = self._failed(
@@ -368,7 +385,7 @@ class RecommendationWorkflow:
                     + "); start a new Run.",
                 )
             else:
-                if owner_wait:
+                if waited:
                     now = self._now()
                     paused_at = datetime.fromisoformat(values.get("paused_at", now.isoformat()))
                     segment_start = datetime.fromisoformat(
@@ -495,7 +512,7 @@ class RecommendationWorkflow:
         if values.get("waiting_for_strategy"):
             self.graph.update_state(cfg, {"strategy_override": override, "strategy_review": review})
             return True
-        if values.get("strategy_review") not in ("done", "bypassed") or not (
+        if stage_view(values, finished=False)[1]["strategy"] not in PASSED or not (
             values.get("waiting_for_swipes") or values.get("plan")
         ):
             raise ValueError("this Run is still working; change the Strategy when it pauses")
@@ -631,16 +648,52 @@ class RecommendationWorkflow:
         deadline = self._snap(state.values).rules.next_deadline
         return None if deadline is None else deadline - timedelta(hours=self._swipe_cutoff_hours)
 
+    def waiting_for_sign_in(self, run_id: str) -> bool:
+        values = self.graph.get_state({"configurable": {"thread_id": run_id}}).values
+        return bool(values.get("waiting_for_sign_in"))
+
+    def confirm_sign_in(self, run_id: str) -> None:
+        """The owner's Continue at a sign-in wait: Data runs only once FPL accepts a read."""
+        cfg: Any = {"configurable": {"thread_id": run_id}}
+        run = self.store.get_run(run_id)
+        if run is None or not self.waiting_for_sign_in(run_id):
+            raise ValueError("this Run is not waiting for FPL sign-in")
+        try:
+            self._check_sign_in()
+        except Exception as e:
+            raise ValueError(
+                f"FPL sign-in could not be confirmed ({redact(str(e))}). The Run stays paused."
+            ) from e
+        now = self._now().isoformat()
+        self._progress_done[run_id] = set()
+        run.status = "running"
+        run.progress = {**run_progress("fetch data", 0), "attempt": run.progress.get("attempt", 1)}
+        cfg["configurable"]["update_run"] = run.to_dict()
+        self.graph.update_state(
+            cfg,
+            {"waiting_for_sign_in": False, "budget_started_at": now, "budget_elapsed_s": 0.0},
+            as_node=START,
+        )
+
     def restore_wait(self, run_id: str) -> bool:
         """Recover the displayed wait even if the process stopped before saving its summary."""
         state = self.graph.get_state({"configurable": {"thread_id": run_id}})
         apply = state.values.get("apply_checkpoint")
         if apply is not None and apply["phase"] == "before_write":
             return True
-        if not _owner_wait(state.values):
+        # An answered wait that never moved on (the app stopped in between) resumes instead.
+        if not owner_wait(state.values) or _answered(state.values):
             return False
         self.store.save_run(self._to_run(state.values, finished=False))
         return True
+
+    def paused_since(self, run: Run) -> str:
+        values = self.graph.get_state({"configurable": {"thread_id": run.run_id}}).values
+        apply = values.get("apply_checkpoint")
+        if apply is not None:
+            checked = (apply.get("outcome") or {}).get("checked_at")
+            return str(checked or run.finished_at or run.started_at)
+        return str(values.get("paused_at", run.started_at))
 
     def get_apply_checkpoint(self, run_id: str) -> ApplyCheckpoint | None:
         values = self.graph.get_state({"configurable": {"thread_id": run_id}}).values
@@ -705,7 +758,7 @@ class RecommendationWorkflow:
                 while snapshot.next:
                     self.graph.invoke(None, cfg, interrupt_before=boundaries, durability="exit")
                     snapshot = self.graph.get_state(cfg)
-                    if _owner_wait(snapshot.values) or any(
+                    if owner_wait(snapshot.values) or any(
                         node in self._user_waits for node in snapshot.next
                     ):
                         break
@@ -741,7 +794,7 @@ class RecommendationWorkflow:
         previous = self.store.get_run(s["run_id"])
         progress = (
             run_progress("grounding check", 100, state="complete")
-            if finished and not failure
+            if finished and not failure and not owner_wait(s)
             else previous.progress
             if previous
             else run_progress("fetch data", 0)
@@ -752,7 +805,7 @@ class RecommendationWorkflow:
                 "failed"
                 if failure
                 else "paused"
-                if _owner_wait(s)
+                if owner_wait(s)
                 else "done"
                 if finished
                 else "running"
@@ -833,7 +886,7 @@ class RecommendationWorkflow:
             )  # type: ignore[call-overload]  # stub overloads
         g.add_edge(START, NODES[0])
         for a, b in zip(NODES, (*NODES[1:], END), strict=True):
-            g.add_conditional_edges(a, _next_unless_failed(b), [b, END] if b != END else [END])
+            g.add_conditional_edges(a, _next_unless_stopped(b), [b, END] if b != END else [END])
         return g.compile(checkpointer=self._checkpoint)
 
     def _record_progress(
@@ -915,6 +968,37 @@ class RecommendationWorkflow:
                 self.store.save_run(current)
 
     def _fetch(self, s: State) -> State:
+        """Data: FPL sign-in comes first, and without it nothing else is read or reused."""
+        try:
+            try:
+                self._check_sign_in()
+            except SIGN_IN_ERRORS:
+                raise
+            except Exception:  # not a sign-in problem: the team read below retries and reports
+                pass
+            return {**self._fetch_data(s), "waiting_for_sign_in": False}
+        except SIGN_IN_ERRORS as e:
+            return self._sign_in_wait(redact(str(e)))
+
+    def _sign_in_wait(self, detail: str) -> State:
+        return {
+            "waiting_for_sign_in": True,
+            "sources": [_source("team", "failed", detail), *_unreached("fpl")],
+            "snapshot_path": "",
+            "plan": None,
+            "explanation": None,
+            "shortlist": [],
+            "reactions": [],
+            "prior_retrospective_review": "",
+            "strategy_review": "",
+            "waiting_for_strategy": False,
+            "swipes_review": "",
+            "waiting_for_swipes": False,
+            "stale": [],
+            "paused_at": self._iso(),
+        }
+
+    def _fetch_data(self, s: State) -> State:
         last: Exception | None = None
         failures = waits = 0
         while True:
@@ -1001,6 +1085,8 @@ class RecommendationWorkflow:
         while True:
             try:
                 return self._fetch_team(snap)
+            except SIGN_IN_ERRORS:
+                raise
             except Exception as e:  # noqa: BLE001 - every cause leaves the squad unavailable
                 failures += 1
                 if failures >= self._attempts:
@@ -1259,6 +1345,7 @@ class RecommendationWorkflow:
         return {"base_rules": dict(s["rules"]), "rules": merged, "waiting_for_swipes": False}
 
     def _explain(self, s: State) -> State:
+        assert s["plan"] is not None  # optimise ran
         plan = plan_from_doc(s["plan"])
         router = self._router(s)
         before = _calls(router)
@@ -1328,11 +1415,23 @@ def _gameweek_fixtures(snap: Snapshot) -> list[dict[str, Any]]:
     ]
 
 
-def _owner_wait(values: Mapping[str, Any]) -> bool:
+def owner_wait(values: Mapping[str, Any]) -> bool:
     return bool(
-        values.get("prior_retrospective_review") == "waiting"
+        values.get("waiting_for_sign_in")
+        or values.get("prior_retrospective_review") == "waiting"
         or values.get("waiting_for_strategy")
         or values.get("waiting_for_swipes")
+    )
+
+
+def _answered(values: Mapping[str, Any]) -> bool:
+    """The owner's answer is saved while the wait it answers is still flagged."""
+    return any(
+        values.get(flag) and values.get(review) in PASSED
+        for flag, review in (
+            ("waiting_for_strategy", "strategy_review"),
+            ("waiting_for_swipes", "swipes_review"),
+        )
     )
 
 
@@ -1437,9 +1536,10 @@ def _guarded(
     return node
 
 
-def _next_unless_failed(nxt: str) -> Callable[[State], str]:
+def _next_unless_stopped(nxt: str) -> Callable[[State], str]:
     def route(s: State) -> str:
-        return END if s.get("failure") else nxt
+        # A sign-in wait ends the graph here; Continue starts it again from Data.
+        return END if s.get("failure") or s.get("waiting_for_sign_in") else nxt
 
     return route
 

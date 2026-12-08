@@ -15,7 +15,7 @@ from fpl_agent.workflow.progress import (
     retrospective_progress,
 )
 from fpl_agent.workflow.service import InvalidPreferences, RunInProgress, WorkflowService
-from fpl_agent.workflow.store import WorkflowNotification
+from fpl_agent.workflow.store import Run, WorkflowNotification
 
 workflow_router = APIRouter()
 
@@ -116,11 +116,36 @@ def _svc(request: Request) -> WorkflowService:
     return svc
 
 
+def _progress(request: Request, run: Run | None) -> WorkflowProgress | None:
+    if run is None:
+        return None
+    apply = getattr(request.app.state, "apply", None)
+    writing = apply is not None and apply.writing
+    return recommendation_progress(_svc(request).workflow, run, writing=writing)
+
+
 @workflow_router.get("/workflow/notifications")
 def workflow_notifications(request: Request, response: Response) -> list[WorkflowNotification]:
     response.headers["Cache-Control"] = "no-store"
     limit = 20
-    notifications = _svc(request).store.run_notifications(limit=limit)
+    service = _svc(request)
+    notifications = service.store.run_notifications(limit=limit)
+    run = service.store.latest_run()
+    progress = _progress(request, run)
+    if run and progress and (pause := progress["pause"]):
+        # Derived like the progress card, so it goes away once the Run moves on.
+        notifications.append(
+            {
+                "id": f"run_paused:{run.run_id}:{pause['action']['stage']}",
+                "kind": "run_paused",
+                "gameweek": progress["gameweek"],
+                "run_id": run.run_id,
+                "occurred_at": service.workflow.paused_since(run),
+                "stage": progress["stage"],
+                "detail": progress["detail"],
+                "pause": pause,
+            }
+        )
     retrospectives = getattr(request.app.state, "retrospectives", None)
     if retrospectives is not None:
         # The saved review is the notification source, including reviews generated
@@ -188,7 +213,7 @@ def workflow_progress(request: Request, response: Response) -> list[WorkflowProg
     response.headers["Cache-Control"] = "no-store"
     service = _svc(request)
     run = service.store.latest_run()
-    progress = recommendation_progress(service.workflow, run) if run else None
+    progress = _progress(request, run)
     result = [progress] if progress else []
     retrospectives = getattr(request.app.state, "retrospectives", None)
     if retrospectives is not None:

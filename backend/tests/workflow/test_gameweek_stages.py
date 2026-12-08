@@ -6,11 +6,14 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from wf_support import GOOD_EXPLANATION, NO_OPINION, league_snapshot, reply, router_factory
 
+from fpl_agent.llm.backends import BackendError
 from fpl_agent.workflow.api import WorkflowService, workflow_router
+from fpl_agent.workflow.service import team_file
 from plan_helpers import team
 
 NOW = datetime(2026, 12, 4, 12, tzinfo=UTC)
@@ -136,7 +139,8 @@ def test_skipping_unreviewed_swipes_needs_acknowledgement(tmp_path: Path) -> Non
 def test_a_completed_run_has_one_plan_notification_after_restart(tmp_path: Path) -> None:
     client = stage_client(tmp_path)
     run_id = at_swipes(client)["run_id"]
-    assert client.get("/api/workflow/notifications").json() == []
+    kinds = [n["kind"] for n in client.get("/api/workflow/notifications").json()]
+    assert kinds == ["run_paused"]
 
     client.post(f"/api/runs/{run_id}/continue", json={"acknowledged": True}).raise_for_status()
     notifications = client.get("/api/workflow/notifications").json()
@@ -347,6 +351,7 @@ def test_the_review_shows_the_plan_recomputed_after_a_strategy_change(tmp_path: 
             tmp_path,
             frontend_dist=None,
             fetch_snapshot=lambda: snap,
+            run_team=team_file(tmp_path / "team.json"),
             router_factory=router_factory(script),
             now=lambda: NOW,
         ),
@@ -375,3 +380,172 @@ def test_the_swipe_cutoff_never_bypasses_an_unreviewed_strategy(tmp_path: Path) 
 
     assert svc.continue_overdue_swipes(datetime(2026, 12, 5, 10, 59, tzinfo=UTC)) == []
     assert client.get(f"/api/runs/{run['run_id']}").json()["stages"]["strategy"] == "waiting"
+
+
+def saved_before_review_stages(client: TestClient) -> str:
+    """A Swipe wait checkpointed before Strategy and Swipes were recorded as review stages."""
+    run_id = str(at_swipes(client)["run_id"])
+    svc: WorkflowService = client.app.state.workflow  # type: ignore[attr-defined]
+    svc.workflow.graph.update_state(
+        {"configurable": {"thread_id": run_id}},
+        {"strategy_review": None, "swipes_review": None, "sources": []},
+    )
+    return run_id
+
+
+def test_a_run_paused_by_older_code_restores_as_a_swipe_wait(tmp_path: Path) -> None:
+    run_id = saved_before_review_stages(stage_client(tmp_path))
+
+    client = stage_client(tmp_path)
+    client.app.state.workflow.resume_unfinished()  # type: ignore[attr-defined]
+
+    run = client.get(f"/api/runs/{run_id}").json()
+    assert run["status"] == "paused" and run["stage"] == "swipes"
+    assert run["stages"] == {
+        "data": "done",
+        "strategy": "done",
+        "swipes": "waiting",
+        "plan": "pending",
+    }
+    [progress] = client.get("/api/workflow/progress").json()
+    assert (progress["stage"], progress["status"]) == ("Swipes", "waiting")
+    assert progress["detail"] == "Nothing is running. It is waiting for your Swipes."
+    assert progress["percent"] is None and progress["estimate"] is None
+    assert progress["pause"]["steps"][0] == (
+        "Review the Shortlist cards, then press Continue to Plan."
+    )
+    assert progress["pause"]["action"] == {"label": "Go to Swipes", "stage": "swipes"}
+    [notice] = client.get("/api/workflow/notifications").json()
+    assert (notice["kind"], notice["stage"], notice["run_id"]) == ("run_paused", "Swipes", run_id)
+    assert notice["pause"] == progress["pause"] and notice["detail"] == progress["detail"]
+
+
+def test_a_run_paused_by_older_code_continues_to_a_plan_with_every_stage_passed(
+    tmp_path: Path,
+) -> None:
+    client = stage_client(tmp_path)
+    run_id = saved_before_review_stages(client)
+
+    done = client.post(f"/api/runs/{run_id}/continue", json={"acknowledged": True}).json()
+
+    assert done["status"] == "done" and done["stage"] == "plan"
+    assert done["stages"]["strategy"] == "done" and done["stages"]["plan"] == "done"
+    [progress] = client.get("/api/workflow/progress").json()
+    assert (progress["stage"], progress["status"]) == ("Plan", "succeeded")
+
+
+def test_a_run_paused_by_older_code_lets_the_owner_change_strategy(tmp_path: Path) -> None:
+    client = stage_client(tmp_path)
+    run_id = saved_before_review_stages(client)
+
+    response = client.post(
+        f"/api/runs/{run_id}/strategy", json={"override": {"strategy": "", "horizon": 2}}
+    )
+
+    assert response.status_code == 200, response.text
+    run = client.get(f"/api/runs/{run_id}").json()
+    assert run["status"] == "paused" and run["stage"] == "swipes"
+    assert run["rules"]["horizon"] == 2
+
+
+def test_a_restart_after_the_owner_answered_a_wait_continues_the_run(tmp_path: Path) -> None:
+    client = stage_client(tmp_path)
+    run_id = start(client)["run_id"]
+    # The app stops after saving the answer and before the Run moves on.
+    client.app.state.workflow.workflow.choose_strategy(run_id, None)  # type: ignore[attr-defined]
+
+    restarted = stage_client(tmp_path)
+    restarted.app.state.workflow.resume_unfinished()  # type: ignore[attr-defined]
+
+    run = restarted.get(f"/api/runs/{run_id}").json()
+    assert run["status"] == "paused" and run["stage"] == "swipes"
+    assert run["stages"]["swipes"] == "waiting"
+
+
+def test_a_strategy_wait_says_how_to_unblock_it_until_it_is_answered(tmp_path: Path) -> None:
+    client = stage_client(tmp_path)
+    run_id = start(client)["run_id"]
+
+    [progress] = client.get("/api/workflow/progress").json()
+    assert progress["pause"]["steps"] == [
+        "Check this Gameweek's Strategy, then press Continue with this Strategy."
+    ]
+    assert progress["pause"]["action"]["stage"] == "strategy"
+    [notice] = client.get("/api/workflow/notifications").json()
+    assert notice["pause"] == progress["pause"]
+
+    client.post(f"/api/runs/{run_id}/strategy", json={})
+    client.post(f"/api/runs/{run_id}/continue", json={"acknowledged": True})
+
+    [progress] = client.get("/api/workflow/progress").json()
+    assert progress["pause"] is None
+    kinds = [n["kind"] for n in client.get("/api/workflow/notifications").json()]
+    assert kinds == ["run_succeeded"]
+
+
+def test_a_paused_run_with_no_recorded_cause_lists_the_checks_in_order(tmp_path: Path) -> None:
+    client = stage_client(tmp_path)
+    run_id = start(client)["run_id"]
+    svc: WorkflowService = client.app.state.workflow  # type: ignore[attr-defined]
+    svc.workflow.graph.update_state(
+        {"configurable": {"thread_id": run_id}},
+        {"waiting_for_strategy": False, "strategy_review": ""},
+    )
+
+    [progress] = client.get("/api/workflow/progress").json()
+
+    assert progress["status"] == "waiting"
+    assert progress["detail"] == "Nothing is running. The cause is not recorded."
+    assert [step.split()[0] for step in progress["pause"]["steps"]] == ["Restart", "If", "Then"]
+    assert "`make up`" in progress["pause"]["steps"][0]
+    assert "`make fpl-login`" in progress["pause"]["steps"][1]
+    assert progress["pause"]["action"]["stage"] == "data"
+
+
+def test_with_no_llm_provider_a_run_still_gets_through_strategy_to_swipes(tmp_path: Path) -> None:
+    unavailable = [BackendError("no provider")] * 12
+    client = stage_client(tmp_path, unavailable)
+    client.put("/api/preferences", json={"strategy": "play it safe"})
+    run = start(client)
+
+    run = client.post(f"/api/runs/{run['run_id']}/strategy", json={}).json()
+
+    assert (run["status"], run["stage"]) == ("paused", "swipes")
+    assert run["stages"]["strategy"] == "done" and run["shortlist"]
+    assert any("could not be used" in notice for notice in run["notices"])
+
+
+def test_a_run_cut_off_during_strategy_work_resumes_when_the_app_starts(tmp_path: Path) -> None:
+    class Stopped(BaseException):
+        pass
+
+    def stop() -> Any:
+        raise Stopped
+
+    client = stage_client(tmp_path, router_factory=stop)
+    client.put("/api/preferences", json={"strategy": "play it safe"})
+    run_id = start(client)["run_id"]
+    with pytest.raises(Stopped):
+        client.post(f"/api/runs/{run_id}/strategy", json={})
+
+    restarted = stage_client(tmp_path)
+    restarted.app.state.workflow.resume_unfinished()  # type: ignore[attr-defined]
+
+    run = restarted.get(f"/api/runs/{run_id}").json()
+    assert (run["status"], run["stage"]) == ("paused", "swipes")
+    assert run["shortlist"]
+
+
+def test_a_run_that_cannot_continue_fails_instead_of_staying_running(tmp_path: Path) -> None:
+    client = stage_client(tmp_path)
+    run_id = start(client)["run_id"]
+    for snapshot_file in (tmp_path / "snapshots").rglob("*"):
+        if snapshot_file.is_file():
+            snapshot_file.unlink()
+
+    restarted = stage_client(tmp_path)
+    restarted.post(f"/api/runs/{run_id}/strategy", json={})
+
+    run = restarted.get(f"/api/runs/{run_id}").json()
+    assert run["status"] == "failed", run
+    assert "could not continue" in run["failure"]["message"]

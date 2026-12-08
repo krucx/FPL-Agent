@@ -78,6 +78,7 @@ def main(data_dir: Path, dist: Path, port: int, *, final_prior: bool = False) ->
         data_dir,
         frontend_dist=dist,
         account_reader=reader,
+        run_team=team_file(data_dir / "team.json"),
         fetch_snapshot=fetch_snapshot,
         router_factory=fake_router,
         review_swipes=False,

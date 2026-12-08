@@ -42,3 +42,6 @@
     background: repeating-linear-gradient(135deg, var(--primary) 0 4px, var(--accent) 4px 10px);
   }
 }
+
+.pause-steps { display: grid; gap: .5rem; font-size: .875rem; overflow-wrap: anywhere; }
+.pause-steps code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 600; }

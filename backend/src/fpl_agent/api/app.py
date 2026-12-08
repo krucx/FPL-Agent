@@ -17,6 +17,7 @@ from typing import Any, cast
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException
+from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.responses import Response
 
@@ -56,16 +57,30 @@ FRONTEND_DIST = Path(
 )
 
 
+# Bodies smaller than this gain little from gzip; Run and player reads are far larger (#182).
+GZIP_MINIMUM_BYTES = 1024
+# Vite names every built script, style and font after its content hash.
+IMMUTABLE = "public, max-age=31536000, immutable"
+
+
 class SpaFiles(StaticFiles):
-    """The built page; an unknown path that is not an API call gets index.html (client routes)."""
+    """The built page; an unknown path that is not an API call gets index.html (client routes).
+
+    Hashed build files are cached for good; the page itself is revalidated on each load, so a
+    new build is picked up at once."""
 
     async def get_response(self, path: str, scope: Any) -> Response:
         try:
-            return await super().get_response(path, scope)
+            response = await super().get_response(path, scope)
         except HTTPException as e:
             if e.status_code != 404 or path.startswith("api/"):
                 raise
-            return await super().get_response("index.html", scope)
+            response = await super().get_response("index.html", scope)
+            path = "index.html"
+        if response.status_code in (200, 304):
+            hashed = path.startswith("assets/") and not path.endswith(".html")
+            response.headers["Cache-Control"] = IMMUTABLE if hashed else "no-cache"
+        return response
 
 
 def create_app(
@@ -192,6 +207,9 @@ def create_app(
         return {"status": "ok"}
 
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=LOCAL_HOSTS + extra_hosts)
+    # Level 6 compresses JSON nearly as well as 9 at a fraction of the CPU. Images, already
+    # compressed, are left alone by the middleware's default exclusions.
+    app.add_middleware(GZipMiddleware, minimum_size=GZIP_MINIMUM_BYTES, compresslevel=6)
     snapshot_source = fetch_snapshot or (
         live_snapshot(
             tracer=provider.get_tracer("fpl_agent"),
@@ -307,7 +325,7 @@ def create_app(
     def latest_plan_key() -> str | None:
         # A Run recomputes its Plan after a revisited Strategy or Swipes: that is a new Plan,
         # so the review (and any owner edits to the old Plan) starts again.
-        run = workflow.store.latest_run()
+        run = workflow.store.latest_run(projections=False)
         return f"{run.run_id}:{run.finished_at}" if run is not None else None
 
     app.state.review = ReviewService(

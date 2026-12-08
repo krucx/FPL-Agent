@@ -45,7 +45,9 @@ async function request(method, path, body) {
   if (response.headers.get("X-FPL-Performance-Replay") !== nonce) throw new Error("Replay server identity mismatch");
   const json = response.headers.get("Content-Type")?.startsWith("application/json")
     ? JSON.parse(new TextDecoder().decode(raw)) : null;
-  return { status: response.status, bytes: raw.byteLength, elapsed, json };
+  // Node's fetch asks for gzip and decodes it; Content-Length is what crossed the wire.
+  const wire = Number(response.headers.get("Content-Length") ?? raw.byteLength);
+  return { status: response.status, bytes: raw.byteLength, wire, elapsed, json };
 }
 
 async function measure(method, route, { path = route, body, count = method === "GET" ? 7 : 1 } = {}) {
@@ -124,7 +126,7 @@ async function profile(browser) {
     const prefix = "/?gw=" + past.gameweek + "&stage=";
     await screen(browser, "History · Runs", prefix + "runs", heading("Runs"));
     await screen(browser, "History · Plan", prefix + "plan", heading("Saved Plan"));
-    await screen(browser, "History · Retrospective", prefix + "retrospective", (page) => page.locator(".retro-page .retro-table-wrap"));
+    await screen(browser, "History · Retrospective", prefix + "retrospective", (page) => page.locator(".retro-page .retro-table-wrap").first());
   }
   const sections = {
     strategy: "Strategy and presets", bets: "Conviction bets", formation: "Formation",
@@ -195,12 +197,12 @@ async function profile(browser) {
   });
   const { plan: checkedPlan } = (await request("GET", "/api/review")).json;
   planId = checkedPlan.id;
-  await measure("POST", planRoute + "/check", { path: currentPlan("check") });
   await screen(browser, "Approval", "/?stage=approval", (page) => page.getByRole("button", { name: "Confirm approval" }));
   const approval = await measure("POST", planRoute + "/approve", {
     path: currentPlan("approve"), body: { play_chip: Boolean(checkedPlan.chip) },
   });
   if (approval.status !== 200) throw new Error("Approve returned " + approval.status);
+  await measure("GET", "/api/actions/{kind}", { path: "/api/actions/approve" });
   await screen(browser, "Apply", "/?stage=apply", (page) => page.getByRole("region", { name: "Manual checklist" }));
   await measure("GET", "/api/apply");
   await measure("PUT", "/api/apply/checklist", { body: { plan_id: planId, done: [] } });
@@ -270,9 +272,10 @@ try {
   if (server.pid && server.exitCode === null) process.kill(-server.pid, "SIGTERM");
   table(["Screen", "First render (ms)", "SPA revisit (ms)"], screens);
   table(["Action", "Elapsed to completion (ms)", "Outcome"], action);
-  table(["API request", "Median (ms)", "Body bytes", "HTTP"], [...api].map(([route, samples]) => [
+  table(["API request", "Median (ms)", "Body bytes", "Sent bytes", "HTTP"], [...api].map(([route, samples]) => [
     "‘" + route + "’", ms(median(samples.map((sample) => sample.elapsed))),
-    median(samples.map((sample) => sample.bytes)), [...new Set(samples.map((sample) => sample.status))].join(", "),
+    median(samples.map((sample) => sample.bytes)), median(samples.map((sample) => sample.wire)),
+    [...new Set(samples.map((sample) => sample.status))].join(", "),
   ]));
   const files = readdirSync("dist/assets").filter((file) => /\.(js|css)$/.test(file));
   table(["Asset", "Raw bytes", "Gzip bytes"], files.map((file) => {

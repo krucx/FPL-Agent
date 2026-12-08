@@ -184,6 +184,26 @@ def test_run_history_lists_past_plans_and_links_to_traces(tmp_path: Path, monkey
     assert "abc123" in history[1]["trace_url"]
 
 
+def test_run_reads_leave_out_the_player_projections_the_run_keeps(tmp_path: Path) -> None:
+    """Every player's Projection stays with the saved Run for the Retrospective; the screens
+    never show it, so Run reads do not send it (#182)."""
+    client = client_for(tmp_path, [reply(GOOD_EXPLANATION)])
+    run_id = client.post("/api/runs").json()["run_id"]
+    store: AgentStore = client.app.state.workflow.store  # type: ignore[attr-defined]
+
+    reads = [
+        client.get(f"/api/runs/{run_id}").json(),
+        client.get("/api/runs/latest").json(),
+        *client.get("/api/runs").json(),
+    ]
+
+    for run in reads:
+        assert "projections" not in run
+        assert run["plan"] is not None
+    assert store.get_run(run_id).projections  # type: ignore[union-attr]
+    assert store.get_run(run_id, projections=False).projections is None  # type: ignore[union-attr]
+
+
 def test_metrics_api_aggregates_run_and_outcome_metrics(tmp_path: Path) -> None:
     client = client_for(tmp_path, [reply(GOOD_EXPLANATION)])
     client.post("/api/runs")

@@ -246,23 +246,29 @@ class ImageCache:
         )
 
     def counts(self, snapshot: Snapshot) -> dict[str, int]:
-        """Return the current player-photo cache state for the latest Snapshot."""
+        """Return the current player-photo cache state for the latest Snapshot.
+
+        Reads the cache listing and the negative entries once; each photo is checked when it
+        is served, not here (#182)."""
         photos = {
             str(player.get("photo", "")).rsplit(".", 1)[0]
             for player in snapshot.bootstrap.get("elements", [])
         }
         photos = {code for code in photos if re.fullmatch(r"[A-Za-z0-9]+", code)}
-        cached = sum(self.get("players", code) is not None for code in photos)
-        no_photo = 0
-        upstream_denied = 0
-        for code in photos:
-            if self.get("players", code) is not None:
-                continue
-            status_code = self._negative_status(
-                "players", code, player_prefix=player_photo_prefix(snapshot)
-            )
-            no_photo += status_code == 404
-            upstream_denied += status_code == 403
+        try:
+            with os.scandir(self.root / "players") as listing:
+                present = {entry.name.removesuffix(".png") for entry in listing}
+        except FileNotFoundError:
+            present = set()
+        cached = len(photos & present)
+        entries = self._negative()
+        prefix = player_photo_prefix(snapshot)
+        statuses = [
+            self._fresh_negative_status(entries.get(f"players/{code}"), "players", prefix)
+            for code in photos - present
+        ]
+        no_photo = statuses.count(404)
+        upstream_denied = statuses.count(403)
         return {
             "cached": cached,
             "missing": len(photos) - cached - no_photo - upstream_denied,
@@ -290,25 +296,19 @@ class ImageCache:
 
     def _is_negative(self, kind: str, code: str, *, player_prefix: str | None = None) -> bool:
         stamp = self._negative().get(f"{kind}/{code}")
-        if not stamp:
-            return False
-        try:
-            _, timestamp, source_version = self._negative_entry(stamp)
-            if source_version != self._source_version(kind, player_prefix):
-                return False
-            return self._now() - datetime.fromisoformat(timestamp) < self._negative_ttl
-        except ValueError:
-            return False
+        return self._fresh_negative_status(stamp, kind, player_prefix) is not None
 
-    def _negative_status(
-        self, kind: str, code: str, *, player_prefix: str | None = None
+    def _fresh_negative_status(
+        self, stamp: str | None, kind: str, player_prefix: str | None
     ) -> int | None:
-        stamp = self._negative().get(f"{kind}/{code}")
-        if not stamp or not self._is_negative(kind, code, player_prefix=player_prefix):
+        """The remembered upstream status, while it is fresh and for this image source."""
+        if not stamp:
             return None
         try:
-            status, _, source_version = self._negative_entry(stamp)
+            status, timestamp, source_version = self._negative_entry(stamp)
             if source_version != self._source_version(kind, player_prefix):
+                return None
+            if self._now() - datetime.fromisoformat(timestamp) >= self._negative_ttl:
                 return None
             return status
         except ValueError:

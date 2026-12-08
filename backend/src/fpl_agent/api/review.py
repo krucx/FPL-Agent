@@ -1,4 +1,4 @@
-"""Review endpoints: open the review, check a Plan, edit it, approve it, and Apply it.
+"""Review endpoints: open the review, edit a Plan, approve it, and Apply it.
 
 Approval records the Plan revision and Chip choice only. Apply is a separate explicit
 confirmation; see fpl_agent.review.apply.
@@ -135,24 +135,6 @@ def revalidate_review(request: Request) -> dict[str, Any]:
         raise _fpl_unreadable(e) from e
     except ApplyError as e:
         raise HTTPException(503, str(e)) from e
-
-
-@review_router.post("/plans/{plan_id}/check")
-def check_plan(plan_id: str, request: Request) -> dict[str, Any]:
-    try:
-        return _apply(request).check_plan(plan_id)
-    except GameweekNotOpenError as e:
-        raise _past_deadline(e) from e
-    except UnknownPlanError as e:
-        raise HTTPException(404, "unknown plan") from e
-    except NoSnapshotError as e:
-        raise HTTPException(503, str(e)) from e
-    except (FplApiError, StaleSnapshotError) as e:
-        raise _fpl_unreadable(e) from e
-    except ApplyError as e:
-        raise HTTPException(503, str(e)) from e
-    except LocksClashError as e:
-        raise HTTPException(409, {"clashing": e.clashing}) from e
 
 
 @review_router.post("/plans/{plan_id}/edit")

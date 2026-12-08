@@ -332,6 +332,7 @@ test("returning to the Workflow does not wait for FPL again", async () => {
   open("/?stage=plan");
   await stageMap();
   await user.click(screen.getByRole("link", { name: "Settings" }));
+  await screen.findByRole("complementary", { name: "Settings sections" }, { timeout: 5000 }); // a separate chunk
   const answered = vi.mocked(fetch).getMockImplementation()!;
   vi.stubGlobal("fetch", vi.fn((url: string, init?: RequestInit) => url === "/api/preferences/options" ? new Promise<Response>(() => {}) : answered(url, init)));
   await user.click(screen.getByRole("link", { name: "Workflow" }));

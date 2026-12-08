@@ -14,6 +14,11 @@ test("swipe is keyboard accessible, checkpointed, responsive, and captures P7 sc
   await page.route("**/api/players", (route) => route.fulfill({ json: { players: Array.from({ length: 700 }, (_, i) => ({ id: i < 2 ? 901 + i : 2000 + i, web_name: `Player ${i}`, full_name: `Player ${i}`, club_name: "Arsenal", club_code: "ARS", position: "Midfielder", price: 5, availability: "Available", photo_url: `/assets/players/${i + 1}.png`, badge_url: "/assets/clubs/1.png" })) } }));
   await page.route("**/assets/{players,clubs}/**", (route) => route.fulfill({ status: 200, contentType: "image/png", body: readFileSync("../backend/tests/fixtures/tiny.png") }));
   await page.route("**/api/runs/latest", (route) => route.fulfill({ json: run }));
+  await page.route("**/api/workflow/progress", (route) => route.fulfill({ json: [{
+    run_id: run.run_id, gameweek: 14, stage: "Swipes", status: "waiting", attempt: 1,
+    detail: "Review the Shortlist or continue to Plan.", completed_tasks: ["Prepared Shortlist"],
+    percent: null, estimate: null,
+  }] }));
   await page.route("**/api/runs/swipe-e2e/swipes", async (route) => {
     const body = route.request().postDataJSON() as { reactions: unknown[] }; saved.push(body);
     await route.fulfill({ json: { ...run, swipes: body.reactions } });
@@ -21,9 +26,11 @@ test("swipe is keyboard accessible, checkpointed, responsive, and captures P7 sc
   await page.route("**/api/runs/swipe-e2e/continue", (route) => route.fulfill({ json: { ...run, plan: {} } }));
   await page.goto("/swipe");
   await expect(page.getByRole("heading", { name: "Shortlist" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Paused at Swipes" })).toBeVisible();
   await expect(page.getByText("£15.0m")).toBeVisible();
   await expect(page.locator(".swipe-stamp")).toHaveCount(0);
   const card = page.locator(".swipe-card");
+  await card.scrollIntoViewIfNeeded();
   const cardHeightBefore = await card.evaluate((element) => (element as HTMLElement).offsetHeight);
   const cardBox = (await card.boundingBox())!;
   await page.mouse.move(cardBox.x + cardBox.width / 2, cardBox.y + cardBox.height / 2);
@@ -41,7 +48,7 @@ test("swipe is keyboard accessible, checkpointed, responsive, and captures P7 sc
   await page.keyboard.press("ArrowRight");
   await swipeSaved;
   await expect(page.getByRole("heading", { name: "Should he start?" })).toBeVisible();
-  await expect(page.getByRole("status")).toContainText("Accept saved, undo?");
+  await expect(page.getByRole("region", { name: "Swipes stage" }).getByRole("status")).toContainText("Accept saved, undo?");
   await page.getByRole("button", { name: "Back" }).click();
   await expect(page.getByRole("heading", { name: "Shortlist" })).toBeVisible();
   await expect(page.getByText("£15.0m")).toBeVisible();

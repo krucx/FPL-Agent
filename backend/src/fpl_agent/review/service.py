@@ -1,7 +1,12 @@
 """The review flow: build a Plan for the owner, check it is still valid, edit it, record Approval.
 
-Approval only records the owner's decision here; nothing is written to FPL (that is the applier,
-a later ticket). Plans are kept in memory for the life of the server, keyed by a content hash.
+The review of a Run reads what the Run kept (its Snapshot and account), so a revisit never reads
+FPL. The checks before Approval and Apply read FPL live, show every difference in prices,
+availability and the squad, and recheck the Plan on the new data.
+
+Approval only validates and records the owner's decision; nothing is written to FPL here. Apply
+is a separate confirmation (fpl_agent.review.apply). Plans are kept in memory for the life of
+the server, keyed by a content hash, and persisted in `review-state.json`.
 """
 
 from __future__ import annotations
@@ -18,8 +23,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from fpl_agent.applier import ApplyOutcome, PlanApplier
-from fpl_agent.chips import ChipReport, UsedChip, advise, load_used_chips, may_auto_apply
+from fpl_agent.chips import ChipReport, UsedChip, advise, label, load_used_chips
 from fpl_agent.fpl_client import FplResponse
 from fpl_agent.llm.grounding import check_grounding
 from fpl_agent.plan import (
@@ -33,9 +37,11 @@ from fpl_agent.plan import (
     make_plan,
     project,
 )
+from fpl_agent.prior import PlayerPrior
 from fpl_agent.review.checklist import build_checklist
 from fpl_agent.review.view import Squad, current_team_view, fixture_grid, plan_view, swap_candidates
 from fpl_agent.rules import gameweek_window, is_final
+from fpl_agent.run_data import RunData
 from fpl_agent.snapshot import GameweekNotOpenError, Snapshot, not_open_message
 from fpl_agent.workflow.store import AgentStore
 
@@ -57,9 +63,31 @@ class ChipError(ValueError):
 
 
 class StalePlanError(Exception):
-    def __init__(self, reasons: list[str]) -> None:
+    def __init__(self, reasons: list[str], found: dict[str, Any] | None = None) -> None:
         self.reasons = reasons
+        # The recheck on the data that showed them, when there was one (`refresh`).
+        self.found = found or {}
         super().__init__("; ".join(reasons))
+
+
+READING_FPL = "Reading FPL's latest prices and fixtures…"
+CHECKING_TEAM = "Checking your team against FPL…"
+
+
+@dataclass(frozen=True)
+class CurrentFpl:
+    """FPL's current data, read once for one check of a Plan."""
+
+    snapshot: Snapshot
+    team: Team | None
+
+
+def _no_step(_text: str) -> None:
+    """Progress is not reported."""
+
+
+# id -> (status, cost, chance of playing)
+Signature = dict[int, tuple[str, int, int | None]]
 
 
 @dataclass(frozen=True)
@@ -69,7 +97,7 @@ class _Record:
     snap: Snapshot
     team: Team
     captain_override: int | None
-    signature: dict[int, tuple[str, int]]  # id -> (status, cost)
+    signature: Signature  # what FPL said about each player when the Plan was made
     chip: str | None = None  # the chip recommended with this Plan; played only if confirmed
     chip_warnings: tuple[str, ...] = ()
     vice_override: int | None = None
@@ -84,6 +112,8 @@ class _Record:
     undo_chip: str | None = None
     manual_edits: bool = False
     undo_manual_edits: bool = False
+    # FPL differences adopted by a check, listed until the Plan is approved.
+    changes: tuple[str, ...] = ()
 
 
 def load_team(path: Path) -> tuple[Team, int | None, int | None]:
@@ -109,27 +139,36 @@ class ReviewService:
         used_chips: Callable[[], list[UsedChip] | None] | None = None,
         fetch_account: Callable[[], tuple[Team, int | None, int | None, list[UsedChip] | None]]
         | None = None,
-        applier: PlanApplier | None = None,
         dry_run: bool = True,
         transfers_write_verified: bool = False,
         fallbacks: list[str] | Callable[[], list[str]] | None = None,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
         fetch_snapshot: Callable[[], Snapshot] | None = None,
         latest_run_id: Callable[[], str | None] = lambda: None,
+        # The owner's current squad alone (no Chip history): what an Approval check compares.
+        fetch_team: Callable[[], Team] | None = None,
+        # FPL read anew, never from a cache: for the checks before Approval and Apply.
+        fetch_live: Callable[[], Snapshot] | None = None,
+        # What the current Run kept, while its Gameweek is open; None without such a Run.
+        run_data: Callable[[], RunData | None] = lambda: None,
     ) -> None:
         self._dir = Path(data_dir)
         self._rules = rules
         # The seam for sign-in (#12): the signed-in my-team endpoint can supply used chips.
         self._used_chips = used_chips or (lambda: load_used_chips(self._dir / "team.json"))
         self._fetch_account = fetch_account
-        self._applier = applier
         self._dry_run = dry_run
         self._transfers_write_verified = transfers_write_verified
         static = [] if callable(fallbacks) else list(fallbacks or [])
         self._fallbacks = fallbacks if callable(fallbacks) else lambda: static
         self._now = now
         self._fetch_snapshot = fetch_snapshot
+        self._fetch_team = fetch_team or (lambda: self._team_data()[0])
         self._latest_run_id = latest_run_id
+        self._fetch_live = fetch_live or fetch_snapshot
+        self._run_data = run_data
+        # The Run Snapshot the cached review was built from (a check may since have updated it).
+        self._built_from: str | None = None
         self._records: dict[str, _Record] = {}
         self._approved: set[tuple[str, str | None]] = set()
         self._state_lock = threading.RLock()
@@ -155,6 +194,16 @@ class ReviewService:
         with self._state_lock:
             return self._review()
 
+    def prepare(self) -> bool:
+        """Open the review ahead of the owner (#181), only from what the Run kept: without
+        its signed-in read that would mean reading FPL, so nothing is done."""
+        with self._state_lock:
+            run = self._run_data()
+            if run is None or run.account is None:
+                return False
+            self._review()
+            return True
+
     def _review(self) -> dict[str, Any]:
         current_run_id = self._latest_run_id()
         if self._cached_review is not None and current_run_id != self._state_run_id:
@@ -163,18 +212,33 @@ class ReviewService:
             # The Plan's Gameweek is locked now; it is replaced by one for the next Gameweek.
             self.invalidate()
         self._state_run_id = current_run_id
+        run = self._run_data()
+        built_from = None if run is None else run.snapshot.taken_at.isoformat()
         current_snapshot: Snapshot | None = None
         if self._cached_review is not None:
-            current_snapshot = self._latest()
+            if run is None:
+                current_snapshot = self._latest()
             current_record = self._records.get(self._cached_review["plan"]["id"])
-            if current_record is not None and current_record.snap == current_snapshot:
+            if current_record is not None and (
+                self._built_from == built_from
+                if run is not None
+                else current_record.snap == current_snapshot
+            ):
                 cached = deepcopy(self._cached_review)
                 cached["dry_run"] = self._dry_run
                 cached["transfers_write_verified"] = self._transfers_write_verified
                 return cached
             self.invalidate()
-        snap = current_snapshot or self._latest()
-        team, cap, vice, used_chips = self._team_data()
+        if run is None:
+            snap = current_snapshot or self._latest()
+            team, cap, vice, used_chips = self._team_data()
+        else:
+            snap, team = run.snapshot, run.team
+            if run.account is None:
+                _, cap, vice, used_chips = self._team_data()
+            else:
+                cap, vice = run.account.captain, run.account.vice_captain
+                used_chips = run.account.used_chips
         rules = self._rules()
         sq = Squad(snap, self._project(snap, rules.horizon, rules.risk_aversion))
         chips = self._chip_advice(snap, team, used_chips, sq.proj)
@@ -195,18 +259,36 @@ class ReviewService:
             bench_boost_scored=chip == "bboost",
             original_chip=chip,
         )
-        view = self._plan_view(sq, record)
+        self._built_from = built_from
+        # Saved once, with the whole review: the state file carries the Snapshot.
+        self._records[_plan_id(record.plan)] = record
+        view = self._plan_view(sq, record, store=False)
+        result = self._review_doc(sq, record, view, cap, vice, chips)
+        self._cached_review = result
+        self._save_state()
+        return deepcopy(result)
+
+    def _review_doc(
+        self,
+        sq: Squad,
+        record: _Record,
+        view: dict[str, Any],
+        captain: int | None,
+        vice_captain: int | None,
+        chips: ChipReport,
+    ) -> dict[str, Any]:
+        snap, plan = record.snap, record.plan
         club_ids = [sq.players[i]["team"] for i in [*record.signature]]
         candidates = swap_candidates(sq)
         roles = {i: "xi" for i in plan.starting_xi} | {i: "bench" for i in plan.bench}
         for candidate in candidates:
             candidate["squad_role"] = roles.get(candidate["id"], "outside")
-        result = {
+        return {
             "gameweek": snap.gameweek,
             "deadline": snap.rules.next_deadline.isoformat() if snap.rules.next_deadline else None,
             "gameweek_in_play": gameweek_window(snap.bootstrap, now=self._now()).in_play,
             "approval": _approval(snap),
-            "current_team": current_team_view(sq, team, cap, vice),
+            "current_team": current_team_view(sq, record.team, captain, vice_captain),
             "fixture_grid": fixture_grid(sq, club_ids),
             "plan": view,
             "chips": asdict(chips),
@@ -214,9 +296,6 @@ class ReviewService:
             "dry_run": self._dry_run,
             "transfers_write_verified": self._transfers_write_verified,
         }
-        self._cached_review = result
-        self._save_state()
-        return deepcopy(result)
 
     def _cached_expired(self) -> bool:
         assert self._cached_review is not None
@@ -224,12 +303,15 @@ class ReviewService:
         return rec is not None and gameweek_window(rec.snap.bootstrap, now=self._now()).opening
 
     def revalidate(self) -> dict[str, Any]:
-        """Check the persisted Plan against the latest Snapshot without replacing owner edits."""
+        """For a Plan opened without a Run, check it against the latest FPL data without
+        replacing owner edits. A Run's Plan is not checked on a revisit."""
         current_run_id = self._latest_run_id()
         if self._cached_review is not None and current_run_id != self._state_run_id:
             self.invalidate()
         if self._cached_review is None:
             self.review()
+        if self._run_data() is not None:
+            return {"stale": False, "reasons": []}
         assert self._cached_review is not None
         plan_id = self._cached_review["plan"]["id"]
         rec = self._record(plan_id)
@@ -249,18 +331,33 @@ class ReviewService:
 
     # ---- check, edit, approve -------------------------------------------------------------
 
-    def check(self, plan_id: str) -> list[str]:
-        """Reasons the Plan no longer fits the latest FPL data; empty when it is still valid."""
-        rec = self._record(plan_id)
-        latest = self._latest()
-        current_team, _, _, _ = self._team_data()
-        return self._check_reasons(rec, latest, current_team)
+    def refresh(self, plan_id: str, current: CurrentFpl) -> dict[str, Any]:
+        """Recheck the Plan on FPL data just read, without reading it again.
 
-    def check_and_refresh(self, plan_id: str) -> dict[str, Any]:
-        """Re-check against fresh data and prepare a replacement Plan when the old one is stale."""
+        The review then shows the new data. A Plan the differences leave standing is kept, with
+        its edits; otherwise the rechecked Plan is offered as a diff.
+        """
+        run = self._run_data()
+        # Captains and used Chips come from the Run's read; the squad is the one just read.
+        if run is None or run.account is None:
+            _, cap, vice, used_chips = self._team_data()
+        else:
+            cap, vice = run.account.captain, run.account.vice_captain
+            used_chips = run.account.used_chips
+        with self._state_lock:
+            # Last season's history does not change, so the Run's copy still applies.
+            latest = current.snapshot.with_priors(self._record(plan_id).snap.priors)
+            team = current.team or self._record(plan_id).team
+            return self._recheck(plan_id, latest, (team, cap, vice, used_chips))
+
+    def _recheck(
+        self,
+        plan_id: str,
+        latest: Snapshot,
+        account: tuple[Team, int | None, int | None, list[UsedChip] | None],
+    ) -> dict[str, Any]:
         rec = self._record(plan_id)
-        latest = self._latest()
-        team, cap, vice, used_chips = self._team_data()
+        team, cap, vice, used_chips = account
         reasons = self._check_reasons(rec, latest, team)
         from opentelemetry import metrics
 
@@ -268,47 +365,71 @@ class ReviewService:
             1, {"result": "stale" if reasons else "current"}
         )
         if not reasons:
-            return {"valid": True, "reasons": []}
+            seen = list(rec.changes)
+            return {"valid": True, "reasons": seen} | ({"plan_changed": False} if seen else {})
+        changes = tuple(dict.fromkeys((*rec.changes, *reasons)))
         old_squad = Squad(
             rec.snap, self._project(rec.snap, rec.rules.horizon, rec.rules.risk_aversion)
         )
         old_view = self._plan_view(old_squad, rec, store=False)
         squad = Squad(latest, self._project(latest, rec.rules.horizon, rec.rules.risk_aversion))
         chips = self._chip_advice(latest, team, used_chips, squad.proj)
-        chip = chips.recommended.name if chips.recommended else None
-        plan = make_plan(latest, team, rec.rules, projections=squad.proj, chip=chip)
+        advised = chips.recommended.name if chips.recommended else None
+        chip = rec.chip if rec.edited else advised
+        plan = self._proposal(squad, rec, team, chip)
+        # The agent's own proposal, before and after, says whether the differences matter.
+        stands = (
+            chip == rec.chip
+            and plan == self._proposal(old_squad, rec, rec.team, chip)
+            and not (rec.edited and _buys_repriced(rec, latest))
+        )
+        if stands:
+            replacement = replace(
+                rec,
+                snap=latest,
+                team=team,
+                signature=self._signature(latest, rec.plan, team),
+                chip_warnings=chips.warnings,
+                changes=changes,
+            )
+        else:
+            replacement = _Record(
+                plan,
+                rec.rules,
+                latest,
+                team,
+                rec.captain_override,
+                self._signature(latest, plan, team),
+                chip,
+                chips.warnings,
+                rec.vice_override,
+                lock_sources=rec.lock_sources,
+                ban_sources=rec.ban_sources,
+                bench_boost_scored=chip == "bboost",
+                original_chip=chip,
+                changes=changes,
+            )
+            self._approved = {entry for entry in self._approved if entry[0] != plan_id}
+            self._mark_schedule_plan_changed(latest.gameweek)
+        view = self._plan_view(squad, replacement)
+        self._cached_review = self._review_doc(squad, replacement, view, cap, vice, chips)
+        self._save_state()
+        return {
+            "valid": stands,
+            "reasons": list(changes),
+            "plan_changed": not stands,
+            "replacement": view,
+            "diff": {"before": old_view, "after": view},
+        }
+
+    def _proposal(self, squad: Squad, rec: _Record, team: Team, chip: str | None) -> Plan:
+        """The Plan these data give under the record's rules and captain choices."""
+        plan = make_plan(squad.snap, team, rec.rules, projections=squad.proj, chip=chip)
         if rec.captain_override is not None:
             plan = self._with_captain(squad, plan, rec.captain_override, strict=False, chip=chip)
         if rec.vice_override is not None:
             plan = self._with_vice(plan, rec.vice_override, strict=False)
-        replacement = _Record(
-            plan,
-            rec.rules,
-            latest,
-            team,
-            rec.captain_override,
-            self._signature(latest, plan, team),
-            chip,
-            chips.warnings,
-            rec.vice_override,
-            bench_boost_scored=chip == "bboost",
-        )
-        new_view = self._plan_view(squad, replacement)
-        changed = plan != rec.plan
-        if changed:
-            self._approved = {entry for entry in self._approved if entry[0] != plan_id}
-            self._mark_schedule_plan_changed(latest.gameweek)
-        else:
-            # Refresh the record's Snapshot and signature while keeping the same Plan and Approval.
-            self._records[plan_id] = replacement
-            return {"valid": True, "reasons": [], "plan_changed": False}
-        return {
-            "valid": False,
-            "reasons": reasons,
-            "plan_changed": changed,
-            "replacement": new_view,
-            "diff": {"before": old_view, "after": new_view},
-        }
+        return plan
 
     @staticmethod
     def _chip_advice(
@@ -356,8 +477,16 @@ class ReviewService:
                 temporary_path.unlink(missing_ok=True)
 
     def _check_reasons(
-        self, rec: _Record, latest: Snapshot, current_team: Team | None = None
+        self,
+        rec: _Record,
+        latest: Snapshot,
+        current_team: Team | None = None,
+        *,
+        every_change: bool = True,
+        settled: frozenset[int] = frozenset(),
     ) -> list[str]:
+        """How FPL's data differs from the record's. `every_change=False`, once Apply has begun,
+        keeps only what threatens the rest of it; `settled` players are already traded."""
         reasons: list[str] = []
         if latest.gameweek != rec.snap.gameweek:
             reasons.append(
@@ -368,19 +497,26 @@ class ReviewService:
                 f"Gameweek {rec.snap.gameweek} is locked now, so this Plan can no longer be applied"
             )
         reasons.extend(_finished_since(rec.snap, latest))
-        if current_team is not None and not _same_team(rec.team, current_team):
+        if current_team is not None and not same_team(rec.team, current_team):
             reasons.append("the current FPL squad, bank, or free transfers changed")
-        names = {p["id"]: p for p in latest.bootstrap["elements"]}
+        players = {p["id"]: p for p in latest.bootstrap["elements"]}
         bought = {t.in_id for t in rec.plan.transfers}
-        for pid, (status, cost) in rec.signature.items():
-            p = names[pid]
-            if pid in bought and p["now_cost"] > cost:
+        for pid, (status, cost, chance) in rec.signature.items():
+            if pid in settled:
+                continue
+            p = players[pid]
+            now_status, now_cost, now_chance = _facts(p)
+            price = now_cost != cost if every_change else pid in bought and now_cost > cost
+            if price:
                 reasons.append(
-                    f"{p['web_name']} price changed from {cost / 10:.1f}m to "
-                    f"{p['now_cost'] / 10:.1f}m"
+                    f"{p['web_name']} price changed from {cost / 10:.1f}m to {now_cost / 10:.1f}m"
                 )
-            current_status = p.get("status", "a")
-            if current_status != status and current_status != "a":
+            available = (
+                (now_status, now_chance) != (status, chance)
+                if every_change
+                else now_status != status and now_status != "a"
+            )
+            if available:
                 reasons.append(f"{p['web_name']}'s availability changed in FPL's data")
         return reasons
 
@@ -458,6 +594,7 @@ class ReviewService:
             or captain is not None
             or vice_captain is not None,
             undo_manual_edits=rec.manual_edits,
+            changes=rec.changes,
         )
         return self._plan_view(sq, new)
 
@@ -882,14 +1019,92 @@ class ReviewService:
             plan, projected_points=projected, net_gain=projected - plan.keep_points - plan.hit_cost
         )
 
-    def approve(self, plan_id: str, *, play_chip: bool = False) -> dict[str, Any]:
-        """Record the Approval. A chip is played only with its own confirmation (`play_chip`)."""
+    def check_chip(self, plan_id: str, play_chip: bool) -> None:
+        """Refuse an Approval whose Chip confirmation does not match the Plan (no FPL read)."""
         rec = self._record(plan_id)
         if play_chip and rec.chip is None:
             raise ChipError("no chip is recommended for this Plan, so there is none to play")
+        if rec.chip is not None and not play_chip:
+            raise ChipError(
+                f"confirm playing {label(rec.chip)}, or decline it to recalculate the Plan "
+                "without it before Approval"
+            )
+
+    def approve(
+        self,
+        plan_id: str,
+        *,
+        play_chip: bool = False,
+        gate: Callable[[int], None] | None = None,
+        current: CurrentFpl | None = None,
+    ) -> dict[str, Any]:
+        """Validate and record Approval of this exact Plan revision. Nothing is sent to FPL.
+
+        A Plan with a Chip needs the Chip's own confirmation (`play_chip`). Declining the Chip
+        is a Plan edit (`choose_chip(None)`) that recalculates a consistent no-Chip Plan first.
+        `current` is FPL's data already read for this Approval (`read_current`); FPL is read
+        outside the review lock either way. `gate(gameweek)` runs after validation and before
+        anything is recorded; it raises to refuse the Approval.
+        """
+        self.check_chip(plan_id, play_chip)
+        reasons = self.upstream_reasons(plan_id, include_team=True, current=current)
+        with self._state_lock:
+            rec = self._record(plan_id)
+            if reasons:
+                raise StalePlanError(reasons)
+            if gate is not None:
+                gate(rec.snap.gameweek)
+            if rec.changes:  # approved, so seen
+                rec = self._records[plan_id] = replace(rec, changes=())
+                shown = (self._cached_review or {}).get("plan", {})
+                if shown.get("id") == plan_id:
+                    shown["changes"] = []
+                self._save_state()
+            sq = Squad(
+                rec.snap, self._project(rec.snap, rec.rules.horizon, rec.rules.risk_aversion)
+            )
+            view = self._plan_view(sq, rec, store=False)
+            if (plan_id, view["chip"]) not in self._approved:
+                self._append_approval(plan_id, rec, view)
+                self._approved.add((plan_id, view["chip"]))
+            return {
+                "plan_id": plan_id,
+                "gameweek": rec.snap.gameweek,
+                "view": view,
+                "plan": asdict(rec.plan),
+                "team": {
+                    "players": [asdict(p) for p in rec.team.players],
+                    "bank": rec.team.bank,
+                    "free_transfers": rec.team.free_transfers,
+                },
+                "checklist": build_checklist(view),
+            }
+
+    def live_team(self) -> Team:
+        """The owner's squad as FPL has it now."""
+        return self._fetch_team()
+
+    def current_plan_id(self) -> str:
+        """The Plan revision the review shows now."""
+        return str(self.review()["plan"]["id"])
+
+    def read_current(
+        self,
+        plan_id: str,
+        *,
+        include_team: bool = False,
+        step: Callable[[str], None] = _no_step,
+    ) -> CurrentFpl:
+        """Read FPL's current data once for a check of this Plan, never from a cache. Takes
+        no lock."""
+        rec = self._record(plan_id)
         try:
-            latest = self._latest()
-            reasons = self._check_reasons(rec, latest, self._team_data()[0])
+            step(READING_FPL)
+            latest = self._latest(live=True)
+            team = None
+            if include_team:
+                step(CHECKING_TEAM)
+                team = self._fetch_team()
         except GameweekNotOpenError as e:
             raise StalePlanError(
                 [
@@ -898,61 +1113,37 @@ class ReviewService:
                     "Deadline."
                 ]
             ) from e
-        blocked = _approval(latest)["reason"]
+        return CurrentFpl(latest, team)
+
+    def upstream_reasons(
+        self,
+        plan_id: str,
+        *,
+        include_team: bool = False,
+        current: CurrentFpl | None = None,
+        every_change: bool = True,
+        settled: frozenset[int] = frozenset(),
+    ) -> list[str]:
+        """Why FPL's current data no longer supports this Plan; empty when it still does.
+
+        The squad check is left out after Approval: Apply itself changes the FPL squad.
+        """
+        rec = self._record(plan_id)
+        current = current or self.read_current(plan_id, include_team=include_team)
+        reasons = self._check_reasons(
+            rec, current.snapshot, current.team, every_change=every_change, settled=settled
+        )
+        blocked = _approval(current.snapshot)["reason"]
         if blocked:
             reasons.append(blocked)
-        if reasons:
-            raise StalePlanError(reasons)
-        sq = Squad(rec.snap, self._project(rec.snap, rec.rules.horizon, rec.rules.risk_aversion))
-        view = self._plan_view(sq, rec, store=False)
-        view["chip"] = rec.chip if play_chip else None
-        if (plan_id, view["chip"]) not in self._approved:
-            self._append_approval(plan_id, rec, view)
-            self._approved.add((plan_id, view["chip"]))
-        result = None
-        if self._applier is not None:
-            result = self._applier.apply(rec.plan, team=rec.team, chip=view["chip"])
-            if result.record_event:
-                self._append_apply_event(plan_id, rec, result)
-        checklist = build_checklist(view)
-        if result is not None:
-            checklist["apply"] = {"success": result.success, "message": result.message}
-        self.invalidate()
-        return {
-            "approved": True,
-            "plan_id": plan_id,
-            "gameweek": rec.snap.gameweek,
-            "checklist": checklist,
-            "apply": (
-                None if result is None else {"success": result.success, "message": result.message}
-            ),
-        }
-
-    def auto_apply_unapproved(self, gameweek: int) -> ApplyOutcome:
-        """Rebuild and apply only a fresh no-Hit, no-Chip Plan under the owner's setting."""
-        if self._applier is None:
-            return ApplyOutcome(False, "The FPL applier is unavailable.")
-        review = self.review()
-        if review["gameweek"] != gameweek:
-            return ApplyOutcome(False, "The current Plan is for a different Gameweek.")
-        plan_id = review["plan"]["id"]
-        record = self._record(plan_id)
-        if not may_auto_apply(chip=record.chip, hit_cost=record.plan.hit_cost):
-            return ApplyOutcome(False, "Auto-apply is limited to Plans with no Hit and no Chip.")
-        current_team, _, _, _ = self._team_data()
-        reasons = self._check_reasons(record, self._latest(), current_team)
-        if reasons:
-            return ApplyOutcome(False, "Plan needs a fresh review: " + "; ".join(reasons))
-        result = self._applier.apply(record.plan, team=record.team, chip=None)
-        if result.record_event:
-            self._append_apply_event(plan_id, record, result)
-        return result
+        return reasons
 
     # ---- helpers --------------------------------------------------------------------------
 
-    def _latest(self) -> Snapshot:
-        if self._fetch_snapshot is not None:
-            return self._fetch_snapshot()
+    def _latest(self, *, live: bool = False) -> Snapshot:
+        fetch = self._fetch_live if live else self._fetch_snapshot
+        if fetch is not None:
+            return fetch()
         raise NoSnapshotError("current FPL data is unavailable; refresh the app after reconnecting")
 
     def _team_data(self) -> tuple[Team, int | None, int | None, list[UsedChip] | None]:
@@ -975,6 +1166,7 @@ class ReviewService:
         extra = [*rec.chip_warnings, *(f"Fallback used: {f}" for f in self._fallbacks())]
         view = plan_view(sq, rec.plan, plan_id, old_prices=prices, extra_warnings=extra)
         view["chip"] = rec.chip
+        view["changes"] = list(rec.changes)
         if rec.chip is not None:
             no_chip = make_plan(rec.snap, rec.team, rec.rules, projections=sq.proj, chip=None)
             without_chip_points = no_chip.projected_points
@@ -1050,6 +1242,7 @@ class ReviewService:
             self._records[_plan_id(rec.plan)] = rec
             self._cached_review = doc.get("review")
             self._state_run_id = doc.get("run_id")
+            self._built_from = doc.get("built_from")
         except (FileNotFoundError, KeyError, TypeError, ValueError):
             self._cached_review = None
 
@@ -1076,13 +1269,17 @@ class ReviewService:
                     delete=False,
                 ) as temporary:
                     temporary_path = Path(temporary.name)
-                    json.dump(
-                        {
-                            "record": _record_doc(rec),
-                            "review": self._cached_review,
-                            "run_id": self._state_run_id,
-                        },
-                        temporary,
+                    # One encode, then one write: json.dump writes the multi-megabyte
+                    # Snapshot in many small chunks, several times slower (#182).
+                    temporary.write(
+                        json.dumps(
+                            {
+                                "record": _record_doc(rec),
+                                "review": self._cached_review,
+                                "run_id": self._state_run_id,
+                                "built_from": self._built_from,
+                            }
+                        )
                     )
                 os.replace(temporary_path, self._state_path)
             finally:
@@ -1090,16 +1287,10 @@ class ReviewService:
                     temporary_path.unlink(missing_ok=True)
 
     @staticmethod
-    def _signature(snap: Snapshot, plan: Plan, team: Team) -> dict[int, tuple[str, int]]:
+    def _signature(snap: Snapshot, plan: Plan, team: Team) -> Signature:
         by_id = {p["id"]: p for p in snap.bootstrap["elements"]}
         ids = {*plan.starting_xi, *plan.bench, *(o.player_id for o in team.players)}
-        return {
-            i: (
-                by_id[i].get("status", "a"),
-                by_id[i]["now_cost"],
-            )
-            for i in sorted(ids)
-        }
+        return {i: _facts(by_id[i]) for i in sorted(ids)}
 
     @staticmethod
     def _with_captain(
@@ -1141,20 +1332,10 @@ class ReviewService:
             "captain": view["captain"]["id"],
             "vice_captain": view["vice_captain"]["id"],
             "chip": view["chip"],
+            "starting_xi": list(rec.plan.starting_xi),
+            "bench": list(rec.plan.bench),
         }
         with (self._dir / "approvals.jsonl").open("a") as f:
-            f.write(json.dumps(entry) + "\n")
-
-    def _append_apply_event(self, plan_id: str, rec: _Record, result: ApplyOutcome) -> None:
-        self._dir.mkdir(parents=True, exist_ok=True)
-        entry = {
-            "plan_id": plan_id,
-            "gameweek": rec.snap.gameweek,
-            "applied_at": self._now().isoformat(),
-            "success": result.success,
-            "message": result.message,
-        }
-        with (self._dir / "apply-events.jsonl").open("a") as f:
             f.write(json.dumps(entry) + "\n")
 
 
@@ -1182,6 +1363,7 @@ def _record_doc(rec: _Record) -> dict[str, Any]:
                 path: {"fetched_at": response.fetched_at.isoformat(), "body": response.body}
                 for path, response in rec.snap.responses.items()
             },
+            "priors": {str(pid): prior.to_doc() for pid, prior in rec.snap.priors.items()},
         },
         "team": {
             "players": [asdict(p) for p in rec.team.players],
@@ -1204,23 +1386,27 @@ def _record_doc(rec: _Record) -> dict[str, Any]:
         "undo_chip": rec.undo_chip,
         "manual_edits": rec.manual_edits,
         "undo_manual_edits": rec.undo_manual_edits,
+        "changes": list(rec.changes),
     }
+
+
+def plan_from_doc(raw: dict[str, Any]) -> Plan:
+    """Rebuild a Plan saved with `asdict`."""
+    return Plan(
+        **{
+            **raw,
+            "transfers": tuple(Transfer(**transfer) for transfer in raw["transfers"]),
+            "starting_xi": tuple(raw["starting_xi"]),
+            "bench": tuple(raw["bench"]),
+            "warnings": tuple(raw["warnings"]),
+            "names": {int(k): v for k, v in raw["names"].items()},
+        }
+    )
 
 
 def _record_from_doc(doc: dict[str, Any]) -> _Record:
     def plan_from(raw: dict[str, Any] | None) -> Plan | None:
-        if raw is None:
-            return None
-        return Plan(
-            **{
-                **raw,
-                "transfers": tuple(Transfer(**transfer) for transfer in raw["transfers"]),
-                "starting_xi": tuple(raw["starting_xi"]),
-                "bench": tuple(raw["bench"]),
-                "warnings": tuple(raw["warnings"]),
-                "names": {int(k): v for k, v in raw["names"].items()},
-            }
-        )
+        return None if raw is None else plan_from_doc(raw)
 
     rules_raw = doc["rules"]
     rules = PlanRules(
@@ -1241,6 +1427,7 @@ def _record_from_doc(doc: dict[str, Any]) -> _Record:
             path: FplResponse(path, datetime.fromisoformat(raw["fetched_at"]), raw["body"])
             for path, raw in snap_raw["responses"].items()
         },
+        {int(pid): PlayerPrior.from_doc(d) for pid, d in snap_raw.get("priors", {}).items()},
     )
     team_raw = doc["team"]
     return _Record(
@@ -1253,7 +1440,11 @@ def _record_from_doc(doc: dict[str, Any]) -> _Record:
             team_raw["free_transfers"],
         ),
         captain_override=doc["captain_override"],
-        signature={int(k): (v[0], int(v[1])) for k, v in doc["signature"].items()},
+        signature={
+            # A record saved before the chance was kept compares as unchanged.
+            int(k): (v[0], int(v[1]), v[2] if len(v) > 2 else None)
+            for k, v in doc["signature"].items()
+        },
         chip=doc["chip"],
         chip_warnings=tuple(doc["chip_warnings"]),
         vice_override=doc["vice_override"],
@@ -1268,11 +1459,24 @@ def _record_from_doc(doc: dict[str, Any]) -> _Record:
         undo_chip=doc.get("undo_chip"),
         manual_edits=doc.get("manual_edits", False),
         undo_manual_edits=doc.get("undo_manual_edits", False),
+        changes=tuple(doc.get("changes", ())),
     )
 
 
 def _plan_id(plan: Plan) -> str:
     return plan_id_from_doc(json.loads(json.dumps(asdict(plan))))
+
+
+def _facts(player: dict[str, Any]) -> tuple[str, int, int | None]:
+    """A player's availability and price. FPL leaves an available player's chance empty or 100."""
+    status = player.get("status", "a")
+    chance = player.get("chance_of_playing_next_round")
+    return status, player["now_cost"], 100 if chance is None and status == "a" else chance
+
+
+def _buys_repriced(rec: _Record, latest: Snapshot) -> bool:
+    costs = {p["id"]: p["now_cost"] for p in latest.bootstrap["elements"]}
+    return any(costs[t.in_id] != t.buy_price for t in rec.plan.transfers)
 
 
 def _approval(snap: Snapshot) -> dict[str, Any]:
@@ -1301,7 +1505,7 @@ def _finished_since(planned: Snapshot, latest: Snapshot) -> list[str]:
     return [f"Gameweek {in_play} has finished; refresh the Plan on its final data"]
 
 
-def _same_team(left: Team, right: Team) -> bool:
+def same_team(left: Team, right: Team) -> bool:
     return (
         {(player.player_id, player.selling_price) for player in left.players}
         == {(player.player_id, player.selling_price) for player in right.players}

@@ -8,12 +8,12 @@ test("Run progress is stage-based, accessible and responsive", async ({ page }) 
   await page.route("**/api/preferences/options", (route) => route.fulfill({ json: { gameweek: 14, positions: [] } }));
   await page.route("**/api/players", (route) => route.fulfill({ json: { players: [] } }));
   await page.route("**/api/images/warmup", (route) => route.fulfill({ json: { stage: "image warm-up", context: "Preparing images.", percent: 0, state: "idle" } }));
-  await page.route("**/api/runs/latest", (route) => route.fulfill({ status: 404, json: { detail: "no Run yet" } }));
+  let started = false;
   await page.route("**/api/runs", async (route) => {
-    if (route.request().method() === "POST") return route.fulfill({ status: 202, json: { run_id: "progress-run" } });
+    if (route.request().method() === "POST") { started = true; return route.fulfill({ status: 202, json: { run_id: "progress-run" } }); }
     return route.continue();
   });
-  await page.route("**/api/runs/progress-run", async (route) => {
+  const progressRun = async (route: import("@playwright/test").Route) => {
     const running = !completeRun;
     return route.fulfill({ json: {
       run_id: "progress-run", status: running ? "running" : "done", started_at: new Date().toISOString(),
@@ -21,13 +21,22 @@ test("Run progress is stage-based, accessible and responsive", async ({ page }) 
       failure: null, llm_calls: 0, finished_at: running ? null : new Date().toISOString(), elapsed_s: null,
       progress: running ? { stage: "project", context: "Working out expected points across your horizon.", percent: 20, state: "running" } : { stage: "grounding check", context: "Checking every claim against the Snapshot.", percent: 100, state: "complete" },
     } });
-  });
+  };
+  await page.route("**/api/runs/progress-run", progressRun);
+  await page.route("**/api/runs/latest", (route) => started ? progressRun(route) : route.fulfill({ status: 404, json: { detail: "no Run yet" } }));
+  await page.route("**/api/workflow/progress", (route) => route.fulfill({ json: started ? [{
+    run_id: "progress-run", stage: "Data", gameweek: 14, attempt: 1,
+    status: completeRun ? "succeeded" : "running",
+    detail: completeRun ? "Plan ready for review." : "Getting the latest FPL data and your team.",
+    percent: completeRun ? 100 : null, estimate: null, completed_tasks: [],
+  }] : [] }));
 
   await page.goto("/run");
-  await page.getByRole("button", { name: "Run now" }).click();
-  await expect(page.getByRole("progressbar", { name: "Progress" })).toBeVisible();
-  await expect(page.locator(".job-progress-heading strong")).toHaveText("Projecting points");
-  await expect(page.getByText("Working out expected points across your horizon.")).toBeVisible();
+  await page.getByRole("button", { name: "Start now" }).click();
+  const status = page.getByRole("region", { name: "Workflow progress" });
+  await expect(status.getByRole("progressbar", { name: "Data progress" })).toBeVisible();
+  await expect(status.getByRole("heading", { name: "Data · Running" })).toBeVisible();
+  await expect(status.getByText("Getting the latest FPL data and your team.")).toBeVisible();
 
   for (const theme of ["light", "dark"] as const) {
     for (const width of [1280, 390] as const) {
@@ -43,5 +52,6 @@ test("Run progress is stage-based, accessible and responsive", async ({ page }) 
   const tablet = await page.evaluate(() => ({ viewport: document.documentElement.clientWidth, content: Math.max(document.body.scrollWidth, document.documentElement.scrollWidth) }));
   expect(tablet.content).toBeLessThanOrEqual(tablet.viewport);
   completeRun = true;
-  await expect(page.getByRole("link", { name: "Open the proposed Plan" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Plan stage" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Plan Current" })).toHaveAttribute("aria-current", "step");
 });

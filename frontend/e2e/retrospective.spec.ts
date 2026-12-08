@@ -1,0 +1,83 @@
+import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import AxeBuilder from "@axe-core/playwright";
+import { expect, test, type Page } from "@playwright/test";
+
+const SHOTS = "../docs/screenshots/ui/fpl-154";
+const scans: Record<string, { serious: number; critical: number }> = {};
+
+test.beforeAll(() => mkdirSync(SHOTS, { recursive: true }));
+test.afterAll(() => writeFileSync(`${SHOTS}/axe-results.json`, JSON.stringify(scans, null, 2)));
+
+async function capture(page: Page, name: string, path: string, ready: () => Promise<void>) {
+  for (const theme of ["light", "dark"] as const) {
+    for (const width of [1280, 390] as const) {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await page.goto(path);
+      await page.getByRole("combobox", { name: "Theme", exact: true }).selectOption(theme);
+      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+      await ready();
+      await expect(page.getByText(/^Loading/)).toHaveCount(0);
+      const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+      expect(overflow).toBeLessThanOrEqual(0);
+      const { violations } = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]).analyze();
+      const found = (impact: string) => violations.filter((violation) => violation.impact === impact);
+      scans[`${name}-${theme}-${width}`] = { serious: found("serious").length, critical: found("critical").length };
+      expect([...found("serious"), ...found("critical")].map((violation) => `${violation.id} ${violation.nodes.map((node) => node.target.join(" ")).join(", ")}`)).toEqual([]);
+      await page.screenshot({ path: `${SHOTS}/${name}-${theme}-${width}.png`, fullPage: true });
+    }
+  }
+}
+
+test("a finished Gameweek's Retrospective is generated, stays pending when opened, and Done records the review", async ({ page, request }) => {
+  test.setTimeout(180_000);
+  // The owner moved the armband before approving the Gameweek 13 Plan, and never applied it.
+  // Like the recommendation (backend/tests/e2e_retro.py) it sells 54 for 64, who starts.
+  const xi = [10, 11, 21, 31, 14, 24, 34, 64, 67, 77, 87];
+  appendFileSync("e2e/.data/approvals.jsonl", `${JSON.stringify({ plan_id: "final-13", gameweek: 13, transfers: [[54, 64]], captain: 34, vice_captain: 21, chip: null, starting_xi: xi, bench: [20, 41, 51, 44] })}\n`);
+  // Two earlier Gameweeks give the third its Lessons (three Gameweeks of evidence).
+  for (const gameweek of [11, 12]) {
+    await request.post(`/api/retrospectives/${gameweek}`);
+    await expect.poll(async () => (await (await request.get(`/api/retrospectives/${gameweek}`)).json()).state).toBe("review");
+  }
+
+  const stage = page.getByRole("region", { name: "Retrospective stage" });
+  const map = page.getByRole("navigation", { name: "Gameweek stages" });
+  await capture(page, "current", "/?stage=retrospective", async () => {
+    await expect(stage.getByText("Available when Gameweek 14 finishes.")).toBeVisible();
+  });
+  await capture(page, "past-pending", "/?gw=13&stage=retrospective", async () => {
+    await expect(stage.getByRole("button", { name: "Run Retrospective for Gameweek 13" })).toBeVisible();
+  });
+
+  await stage.getByRole("button", { name: "Run Retrospective for Gameweek 13" }).click();
+  await expect(stage.getByText("Pending review.")).toBeVisible();
+  await page.reload();
+  await expect(stage.getByText("Pending review.")).toBeVisible();
+  await expect(map.getByRole("link", { name: /^Retrospective/ })).toContainText("To review");
+  await expect(stage.getByText("The Plan was approved but Apply was never verified.")).toBeVisible();
+  await expect(stage.getByRole("group", { name: "Captain choice", exact: true })).toContainText("Differs from the approved Plan");
+  // 64 scored 8 where 54 would have scored 3, and the transfer was free.
+  const baseline = stage.getByRole("group", { name: "Net points against the no-transfer baseline" });
+  await expect(baseline).toContainText("Plan (replay)");
+  await expect(baseline).toContainText("+5");
+  await expect(stage.getByText("P54 replaces P64 in the starting XI.")).toBeVisible();
+  await expect(stage.getByRole("switch", { name: "Apply Lesson" }).first()).toBeChecked();
+  await capture(page, "past-review", "/?gw=13&stage=retrospective", async () => {
+    await expect(stage.getByRole("button", { name: "Done" })).toBeVisible();
+    await expect(stage.getByRole("group", { name: "Captain choice", exact: true })).toBeVisible();
+  });
+  // A past week stays read-only: no Plan or FPL actions beside the review.
+  await expect(page.getByRole("button", { name: /Approve|Apply to FPL|Start now/ })).toHaveCount(0);
+
+  await stage.getByRole("button", { name: "Done" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(stage.getByText(/^Reviewed on/)).toBeVisible();
+  await expect(map.getByRole("link", { name: /^Retrospective/ })).toContainText("Done");
+  await capture(page, "past-done", "/?gw=13&stage=retrospective", async () => {
+    await expect(stage.getByText(/^Reviewed on/)).toBeVisible();
+  });
+
+  // Leave later specs' Plans unaffected by the Lessons derived here.
+  const { lessons } = await (await request.get("/api/retrospectives")).json();
+  for (const lesson of lessons) await request.put(`/api/lessons/${lesson.id}`, { data: { enabled: false } });
+});

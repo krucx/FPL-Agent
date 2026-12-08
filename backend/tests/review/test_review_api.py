@@ -10,13 +10,13 @@ import pytest
 from fastapi.testclient import TestClient
 
 from fpl_agent.api import create_app as app_factory
-from fpl_agent.applier import ApplyOutcome
 from fpl_agent.chips import ChipAdvice, ChipReport
 from fpl_agent.plan import PlanRules
 from fpl_agent.snapshot import SnapshotStore
 from fpl_agent.workflow.preferences import ConvictionBet, Preferences
 from fpl_agent.workflow.store import AgentStore, Run
 from plan_helpers import GW, OWNED_IDS, fixtures, owned_players, player, snapshot, universe
+from run_support import finish_run
 
 STAR = player(99, 3, 4, ppg=9.0)  # a clearly better forward than any owned one
 TEST_NOW = datetime(2026, 12, 4, 12, tzinfo=UTC)
@@ -45,6 +45,7 @@ def write_data(tmp_path, players=None, fix=None, *, captain=10):
 @pytest.fixture
 def client(tmp_path):
     write_data(tmp_path)
+    finish_run(tmp_path, SnapshotStore(tmp_path).latest(), lambda: TEST_NOW)
     return TestClient(create_app(tmp_path), base_url="http://localhost")
 
 
@@ -174,13 +175,19 @@ def test_edit_can_choose_a_different_starting_xi_vice_captain(client):
     assert response.json()["vice_captain"]["id"] == vice
 
 
-def test_check_is_valid_when_nothing_changed(client):
+def test_approval_goes_ahead_when_nothing_changed(client):
     plan_id = open_review(client)["plan"]["id"]
-    r = client.post(f"/api/plans/{plan_id}/check")
-    assert r.status_code == 200 and r.json() == {"valid": True, "reasons": []}
+    assert client.post(f"/api/plans/{plan_id}/approve").status_code == 200
 
 
-def test_check_fails_when_a_target_price_rises(tmp_path):
+def refused_approval(client, plan_id):
+    """Approval compares live FPL first; a difference refuses it and returns the recheck."""
+    response = client.post(f"/api/plans/{plan_id}/approve")
+    assert response.status_code == 409
+    return response.json()["detail"]
+
+
+def test_approval_is_refused_when_a_target_price_rises(tmp_path):
     client = TestClient(create_app(tmp_path), base_url="http://localhost")
     write_data(tmp_path)
     plan_id = open_review(client)["plan"]["id"]
@@ -189,7 +196,7 @@ def test_check_fails_when_a_target_price_rises(tmp_path):
         for p in owned_players(universe()) + [STAR]
     ]
     write_data(tmp_path, risen)
-    r = client.post(f"/api/plans/{plan_id}/check").json()
+    r = refused_approval(client, plan_id)
 
     assert r["valid"] is False and any("P99" in x and "price" in x for x in r["reasons"])
     assert r["plan_changed"] is True
@@ -200,7 +207,7 @@ def test_check_fails_when_a_target_price_rises(tmp_path):
     assert schedule_state["plan_changed"] is True
 
 
-def test_check_refetches_data_at_the_boundary(tmp_path):
+def test_approval_refetches_data_at_the_boundary(tmp_path):
     write_data(tmp_path)
     current = [snapshot(owned_players(universe()) + [STAR])]
     client = TestClient(
@@ -213,44 +220,32 @@ def test_check_refetches_data_at_the_boundary(tmp_path):
     ]
     current[0] = snapshot(changed)
 
-    result = client.post(f"/api/plans/{plan_id}/check").json()
+    result = refused_approval(client, plan_id)
 
     assert result["valid"] is False
     assert result["replacement"]["id"] != plan_id
 
 
-def test_check_does_not_stale_a_plan_when_availability_improves(tmp_path):
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"status": "a", "chance_of_playing_next_round": 100},  # an improvement
+        {"chance_of_playing_next_round": 90},  # the chance alone
+    ],
+)
+def test_approval_shows_any_availability_change(tmp_path, change):
     players = owned_players(universe()) + [dict(STAR, status="d", chance_of_playing_next_round=50)]
     write_data(tmp_path, players)
     client = TestClient(create_app(tmp_path), base_url="http://localhost")
     plan_id = open_review(client)["plan"]["id"]
-    improved = [
-        dict(p, status="a", chance_of_playing_next_round=100) if p["id"] == 99 else p
-        for p in players
-    ]
-    write_data(tmp_path, improved)
+    write_data(tmp_path, [dict(p, **change) if p["id"] == 99 else p for p in players])
 
-    result = client.post(f"/api/plans/{plan_id}/check").json()
+    result = refused_approval(client, plan_id)
 
-    assert result == {"valid": True, "reasons": []}
+    assert any("P99's availability changed" in reason for reason in result["reasons"])
 
 
-def test_check_ignores_chance_only_change_when_status_is_unchanged(tmp_path):
-    players = owned_players(universe()) + [dict(STAR, status="d", chance_of_playing_next_round=50)]
-    write_data(tmp_path, players)
-    client = TestClient(create_app(tmp_path), base_url="http://localhost")
-    plan_id = open_review(client)["plan"]["id"]
-    changed_chance = [
-        dict(p, chance_of_playing_next_round=90) if p["id"] == 99 else p for p in players
-    ]
-    write_data(tmp_path, changed_chance)
-
-    result = client.post(f"/api/plans/{plan_id}/check").json()
-
-    assert result == {"valid": True, "reasons": []}
-
-
-def test_check_fails_when_a_player_in_the_plan_is_flagged(tmp_path):
+def test_approval_is_refused_when_a_player_in_the_plan_is_flagged(tmp_path):
     client = TestClient(create_app(tmp_path), base_url="http://localhost")
     write_data(tmp_path)
     plan_id = open_review(client)["plan"]["id"]
@@ -259,7 +254,7 @@ def test_check_fails_when_a_player_in_the_plan_is_flagged(tmp_path):
         for p in owned_players(universe()) + [STAR]
     ]
     write_data(tmp_path, hurt)
-    r = client.post(f"/api/plans/{plan_id}/check").json()
+    r = refused_approval(client, plan_id)
 
     assert r["valid"] is False and any("P99" in x for x in r["reasons"])
 
@@ -270,7 +265,7 @@ def test_approve_records_approval_and_returns_manual_checklist(client, tmp_path)
     r = client.post(f"/api/plans/{plan['id']}/approve")
     assert r.status_code == 200
     out = r.json()
-    assert out["approved"] is True
+    assert out["phase"] == "approved" and out["plan_id"] == plan["id"]
     steps = out["checklist"]["steps"]
     assert steps[0]["text"].lower().startswith("open")
     assert any("P99" in s["text"] for s in steps)  # the transfer in
@@ -296,29 +291,6 @@ def test_approve_refuses_a_stale_plan_and_records_nothing(tmp_path):
 
 def test_approve_unknown_plan_is_404(client):
     assert client.post("/api/plans/nope/approve").status_code == 404
-
-
-def test_apply_failure_is_returned_with_manual_checklist_and_event(tmp_path):
-    class FailingApplier:
-        def apply(self, _plan, *, team, chip=None):
-            return ApplyOutcome(False, "FPL read-back differs from the approved Plan.")
-
-    write_data(tmp_path)
-    client = TestClient(
-        create_app(tmp_path, plan_applier=FailingApplier()),
-        base_url="http://localhost",  # type: ignore[arg-type]
-    )
-    plan_id = open_review(client)["plan"]["id"]
-
-    response = client.post(f"/api/plans/{plan_id}/approve")
-
-    assert response.status_code == 200
-    body = response.json()
-    assert body["apply"]["success"] is False
-    assert "read-back" in body["checklist"]["apply"]["message"]
-    assert body["checklist"]["fpl_url"] == "https://fantasy.premierleague.com/transfers"
-    event = json.loads((tmp_path / "apply-events.jsonl").read_text().splitlines()[0])
-    assert event["success"] is False and event["gameweek"] == GW
 
 
 def test_edit_swap_bans_the_player_out_and_locks_the_player_in(client):
@@ -392,12 +364,11 @@ def test_review_offers_swap_candidates_outside_the_squad(client):
 
 
 def test_end_to_end_approval_flow(client, tmp_path):
-    """Open, edit the captain, check, approve: the approved plan is the edited one."""
+    """Open, edit the captain, approve: the approved plan is the edited one."""
     first = open_review(client)["plan"]
     other = next(p for p in first["xi"] if p["id"] != first["captain"]["id"])
     edited = client.post(f"/api/plans/{first['id']}/edit", json={"captain": other["id"]}).json()
 
-    assert client.post(f"/api/plans/{edited['id']}/check").json()["valid"] is True
     out = client.post(f"/api/plans/{edited['id']}/approve").json()
 
     assert any(other["name"] in s["text"] for s in out["checklist"]["steps"])
@@ -528,7 +499,7 @@ def test_manual_transfer_rejects_unaffordable_move_without_mutating_plan(tmp_pat
     )
     assert response.status_code == 422
     assert "unaffordable" in response.json()["detail"]
-    assert client.post(f"/api/plans/{plan['id']}/check").json()["valid"] is True
+    assert open_review(client)["plan"]["id"] == plan["id"]
 
 
 def test_manual_transfer_rejects_snapshot_budget_overflow_without_mutating_plan(tmp_path):
@@ -541,7 +512,7 @@ def test_manual_transfer_rejects_snapshot_budget_overflow_without_mutating_plan(
     )
     assert response.status_code == 422
     assert "Snapshot budget" in response.json()["detail"]
-    assert client.post(f"/api/plans/{plan['id']}/check").json()["valid"] is True
+    assert open_review(client)["plan"]["id"] == plan["id"]
 
 
 def test_manual_transfer_rejects_three_from_one_club_without_mutating_plan(client):
@@ -551,7 +522,7 @@ def test_manual_transfer_rejects_three_from_one_club_without_mutating_plan(clien
     )
     assert response.status_code == 422
     assert "no more than 3 players" in response.json()["detail"]
-    assert client.post(f"/api/plans/{plan['id']}/check").json()["valid"] is True
+    assert open_review(client)["plan"]["id"] == plan["id"]
 
 
 def test_squad_size_validation_rejects_a_squad_with_a_missing_player(client):
@@ -590,7 +561,7 @@ def test_lineup_position_minimum_and_maximum_are_snapshot_checked(client, bound)
     )
     assert response.status_code == 422
     assert "position 3" in response.json()["detail"]
-    assert client.post(f"/api/plans/{plan['id']}/check").json()["valid"] is True
+    assert open_review(client)["plan"]["id"] == plan["id"]
 
 
 def test_lineup_validation_rejects_a_swap_that_removes_the_goalkeeper(client):
@@ -603,7 +574,7 @@ def test_lineup_validation_rejects_a_swap_that_removes_the_goalkeeper(client):
     )
     assert response.status_code == 422
     assert "exactly one goalkeeper" in response.json()["detail"]
-    assert client.post(f"/api/plans/{plan['id']}/check").json()["valid"] is True
+    assert open_review(client)["plan"]["id"] == plan["id"]
 
 
 @pytest.mark.parametrize("chip_name", ["wildcard", "freehit"])
@@ -799,3 +770,35 @@ def test_concurrent_review_state_saves_do_not_race_on_a_shared_temp_file(tmp_pat
             future.result()
 
     assert json.loads((tmp_path / "review-state.json").read_text())["review"]
+
+
+def test_a_cold_review_is_saved_once_and_reopens_from_the_saved_state(client, monkeypatch):
+    """The saved review carries its Snapshot; writing it twice per cold open was most of the
+    cold Review time on real data (#182)."""
+    import fpl_agent.review.service as service
+
+    writes: list[str] = []
+    replace = service.os.replace
+
+    def counting_replace(source, target):
+        writes.append(Path(target).name)
+        return replace(source, target)
+
+    monkeypatch.setattr(service.os, "replace", counting_replace)
+    body = open_review(client)
+
+    assert writes == ["review-state.json"]
+    reopened = TestClient(create_app(client.app.state.data_dir), base_url="http://localhost")
+    monkeypatch.setattr("fpl_agent.review.service.make_plan", _no_recompute)
+    assert open_review(reopened) == body
+
+
+def _no_recompute(*_args, **_kwargs):
+    raise AssertionError("a saved review reopens without recomputing the Plan")
+
+
+def test_there_is_no_separate_plan_check_endpoint(client):
+    """Confirm approval makes the live comparison (#178); the unused check was removed (#182)."""
+    plan_id = open_review(client)["plan"]["id"]
+
+    assert client.post(f"/api/plans/{plan_id}/check").status_code in (404, 405)

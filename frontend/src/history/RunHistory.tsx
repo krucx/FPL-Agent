@@ -1,5 +1,4 @@
-import { useEffect, useState } from "react";
-import { api } from "../api";
+import { useQuery } from "../data/query";
 import { LoadError } from "../ui/LoadError";
 import "./history.css";
 
@@ -9,6 +8,7 @@ type RunRecord = {
   gameweek: number | null;
   started_at: string;
   plan: { captain?: number; transfers?: { in_id?: number; out_id?: number }[] } | null;
+  failure?: { message: string } | null;
   outcome?: { actual_points?: number } | null;
   trace_url: string | null;
 };
@@ -17,25 +17,29 @@ function readableStatus(status: string) {
   return status.replaceAll("_", " ").replace(/\b\w/g, (letter) => letter.toUpperCase());
 }
 
-export function RunHistory() {
-  const [runs, setRuns] = useState<RunRecord[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  const load = () => { setRuns(null); void api<RunRecord[]>("/runs").then((value) => { setRuns(value); setError(null); }).catch((reason: unknown) => setError(reason instanceof Error ? reason.message : "Could not load run history")); };
-  useEffect(() => { load(); }, []);
+export function RunHistory({ gameweek, runId }: { gameweek: number | null; runId?: string | null }) {
+  const one = useQuery<RunRecord>(runId ? `/runs/${encodeURIComponent(runId)}` : null);
+  const all = useQuery<RunRecord[]>(runId ? null : "/runs?limit=500");
+  const query = runId ? one : all;
+  const runs: RunRecord[] | null = runId
+    ? (one.data ? [one.data] : null)
+    : all.data?.filter((run) => run.gameweek === gameweek) ?? null;
+  const error = !runs && query.error ? query.error.message : null;
+  const load = () => { void query.refresh().catch(() => undefined); };
 
   return (
     <section className="history-page" aria-labelledby="run-history-title">
       <header className="history-heading">
-        <div><p className="eyebrow">PAST RECOMMENDATIONS</p><h1 id="run-history-title">Run history</h1></div>
+        <div>{gameweek !== null && <p className="eyebrow">GAMEWEEK {gameweek}</p>}<h2 id="run-history-title">Runs</h2></div>
         <p>Review each run, its Gameweek, result and trace.</p>
       </header>
       {error ? <LoadError label="Run history is unavailable" message={error} onRetry={load} /> : null}
       {runs === null && !error ? <p className="history-state" role="status">Loading run history…</p> : null}
-      {runs?.length === 0 ? <div className="history-state"><strong>No runs yet</strong><span>Completed runs will appear here with their outcomes and traces.</span></div> : null}
-      {runs && runs.length > 0 ? <div className="history-table-wrap" role="region" aria-label="Past agent runs table" tabIndex={0}>
+      {runs?.length === 0 ? <div className="history-state"><strong>No Runs saved</strong><span>Saved Runs appear here with their outcomes and traces.</span></div> : null}
+      {runId && runs?.[0]?.failure && <p className="history-state">{runs[0].failure.message}</p>}
+      {runs && runs.length > 0 ? <div className="history-table-wrap" role="region" aria-label="Saved Runs table" tabIndex={0}>
         <table className="history-table">
-          <caption className="sr-only">Past agent runs</caption>
+          <caption className="sr-only">Saved Runs</caption>
           <thead><tr><th scope="col">Gameweek</th><th scope="col">Started</th><th scope="col">Status</th><th scope="col">Outcome</th><th scope="col">Trace</th></tr></thead>
           <tbody>{runs.map((run) => <tr key={run.run_id}>
             <th scope="row">{run.gameweek ? `Gameweek ${run.gameweek}` : "Gameweek pending"}</th>

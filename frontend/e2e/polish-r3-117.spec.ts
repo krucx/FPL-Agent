@@ -2,6 +2,9 @@ import { mkdirSync } from "node:fs";
 import { expect, test } from "@playwright/test";
 import { expectNoSeriousA11yIssues } from "./accessibility";
 
+// Screens refresh quietly in the background (#179); a read still routed when a test ends is dropped.
+test.afterEach(async ({ page }) => { await page.unrouteAll({ behavior: "ignoreErrors" }); });
+
 test("choose a chip, make an edit, return to the Plan and approve with separate chip confirmation", async ({ page }) => {
   const directory = "../docs/screenshots/ui/round3-117";
   mkdirSync(directory, { recursive: true });
@@ -13,12 +16,16 @@ test("choose a chip, make an edit, return to the Plan and approve with separate 
     [key: string]: unknown;
   };
   let plan: PlanShape | undefined;
+  // The edits below are faked, so the faked server returns the edited Plan on later reads.
+  let edited: PlanShape | undefined;
   let approveBody: unknown;
   let manualEdit: unknown;
+  let approved = false;
 
   await page.route("**/api/review", async (route) => {
     const response = await route.fetch();
     const body = await response.json();
+    if (edited) body.plan = edited;
     plan = body.plan;
     body.chips = {
       slots: [{ name: "wildcard", label: "Wildcard", start: 1, stop: 19, number: 1, remaining: 1, status: "available", used_event: null, icon_key: "wildcard", supported: true }],
@@ -33,7 +40,8 @@ test("choose a chip, make an edit, return to the Plan and approve with separate 
   await page.route("**/api/runs/latest", (route) => route.fulfill({ json: {
     run_id: "chip-choice-run", status: "done", started_at: "2026-12-04T12:00:00Z", gameweek: 14,
     plan: { transfers: [] }, rules: null, explanation: null, notices: [], lessons_applied: [],
-    failure: null, llm_calls: 0, finished_at: "2026-12-04T12:01:00Z", elapsed_s: 60, approved: false,
+    failure: null, llm_calls: 0, finished_at: "2026-12-04T12:01:00Z", elapsed_s: 60, approved,
+    apply_outcome: approved ? { plan_id: "plan", phase: "approved" } : null,
   } }));
   await page.route("**/api/runs", (route) => route.fulfill({ json: [] }));
   await page.route("**/api/plans/*/edit", async (route) => {
@@ -47,16 +55,24 @@ test("choose a chip, make an edit, return to the Plan and approve with separate 
       const captain = [...plan.xi, ...plan.bench].find((player) => player.id === edit.captain);
       if (captain) plan = { ...plan, id: "chip-choice-plan-edited", captain };
     }
+    edited = plan;
     await route.fulfill({ json: plan });
   });
-  await page.route("**/api/plans/*/check", (route) => route.fulfill({ json: { valid: true, reasons: [] } }));
   await page.route("**/api/plans/*/approve", async (route) => {
     approveBody = route.request().postDataJSON();
-    await route.fulfill({ json: { approved: true, checklist: { fpl_url: "https://fantasy.premierleague.com/transfers", steps: [{ n: 1, text: "Open FPL" }] } } });
+    approved = true;
+    // Approval answers with the Apply state, which the Apply stage then shows from the cache.
+    const approvedPlan = plan!;
+    await route.fulfill({ json: {
+      plan_id: "plan", gameweek: 14, phase: "approved", approved_at: "2026-12-04T12:05:00Z", chip: { name: "wildcard", label: "Wildcard" },
+      changes: { transfers: [], xi: approvedPlan.xi, bench: approvedPlan.bench, captain: approvedPlan.captain, vice_captain: approvedPlan.vice_captain, hit_cost: approvedPlan.hit_cost, bank_after: 0 },
+      checklist: { fpl_url: "https://fantasy.premierleague.com/transfers", steps: [], done: [] },
+      outcome: null, dry_run: true, transfers_write_verified: false, valid: true, reasons: [],
+    } });
   });
 
   await page.setViewportSize({ width: 1280, height: 900 });
-  await page.goto("/");
+  await page.goto("/?stage=plan");
   await expect(page.getByRole("heading", { name: "Gameweek 14" })).toBeVisible();
 
   for (const theme of ["light", "dark"] as const) {
@@ -89,9 +105,10 @@ test("choose a chip, make an edit, return to the Plan and approve with separate 
   await proposed.locator(`[data-testid="player-${newCaptain}"]`).click();
   await expect.poll(() => manualEdit).toEqual({ captain: newCaptain });
 
-  await page.getByRole("link", { name: "History" }).click();
-  await expect(page).toHaveURL(/\/history$/);
-  await page.getByRole("link", { name: "This Gameweek" }).click();
+  await page.getByRole("link", { name: "Settings" }).click();
+  await expect(page).toHaveURL(/\/settings\/strategy$/);
+  await page.getByRole("link", { name: "Workflow" }).click();
+  await page.getByRole("navigation", { name: "Gameweek stages" }).getByRole("link", { name: /^Plan/ }).click();
   await expect(page.getByRole("heading", { name: "Play Wildcard" })).toBeVisible();
   await expect(page.getByRole("region", { name: "Proposed team" }).locator(`[data-testid="player-${newCaptain}"]`).getByTitle("Captain")).toBeVisible();
 
@@ -108,11 +125,12 @@ test("choose a chip, make an edit, return to the Plan and approve with separate 
 
   await page.getByRole("button", { name: "Approve", exact: true }).click();
   await expect(page.getByText("Chip: Wildcard", { exact: false })).toBeVisible();
-  const confirmation = page.getByRole("checkbox", { name: /play Wildcard/ });
+  const confirmation = page.getByRole("checkbox", { name: /playing Wildcard/ });
   await expect(confirmation).not.toBeChecked();
+  await expect(page.getByRole("button", { name: "Confirm approval" })).toBeDisabled();
   await confirmation.check();
   await page.getByRole("button", { name: "Confirm approval" }).click();
-  await expect(page.getByRole("region", { name: "Manual checklist" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Apply stage" })).toBeVisible();
   expect(approveBody).toEqual({ play_chip: true });
 });
 
@@ -136,7 +154,7 @@ test("compact pitch badges stay separate at desktop, tablet and phone widths", a
     body.plan.captain = makeDoubtful(body.plan.captain);
     await route.fulfill({ response, json: body });
   });
-  await page.goto("/");
+  await page.goto("/?stage=plan");
   const proposed = page.getByRole("region", { name: "Proposed team" });
   await expect(proposed).toBeVisible();
   const captainCard = proposed.locator(`[data-testid="player-${captainId}"]`);

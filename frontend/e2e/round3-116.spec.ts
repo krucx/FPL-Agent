@@ -2,6 +2,9 @@ import { expect, test } from "@playwright/test";
 import { mkdirSync } from "node:fs";
 import { expectNoSeriousA11yIssues } from "./accessibility";
 
+// Screens refresh quietly in the background (#179); a read still routed when a test ends is dropped.
+test.afterEach(async ({ page }) => { await page.unrouteAll({ behavior: "ignoreErrors" }); });
+
 const chips = {
   slots: [
     { name: "bboost", label: "Bench Boost", start: 1, stop: 19, number: 1, remaining: 1, status: "available", used_event: null, icon_key: "bboost", supported: true },
@@ -24,7 +27,7 @@ test("chip helpers are exclusive, dismiss cleanly and fit desktop and phone", as
     body.chips = chips;
     await route.fulfill({ response, json: body });
   });
-  await page.goto("/");
+  await page.goto("/?stage=plan");
   await page.getByRole("button", { name: "Chip status" }).click();
   const panel = page.getByRole("region", { name: "Chips" });
   const first = panel.getByRole("button", { name: /Bench Boost/ });

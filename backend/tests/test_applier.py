@@ -8,6 +8,7 @@ import httpx
 import pytest
 
 from fpl_agent.applier import (
+    ApplyError,
     AuthSession,
     FplAccountReader,
     InvalidGrant,
@@ -19,6 +20,7 @@ from fpl_agent.applier import (
     import_clipboard_token,
     oidc_credentials_from_clipboard,
     run_fpl_login,
+    team_differences,
     transfer_payload,
     used_chips_from_my_team,
 )
@@ -423,6 +425,21 @@ def test_signed_in_my_team_supplies_bank_selling_prices_and_captain():
     assert (current.bank, current.free_transfers, captain, vice) == (8, 2, 17, 18)
 
 
+def test_signed_in_my_team_supplies_the_transfer_state_for_the_no_transfer_baseline():
+    team = SignedInTeam(
+        789,
+        {"picks": [], "transfers": {"bank": 8, "limit": 1, "made": 2, "cost": 4}},
+    )
+
+    current = team.as_review_team()[0]
+
+    assert (current.free_transfers, current.transfers_made, current.hit_points_per_transfer) == (
+        1,
+        2,
+        4,
+    )
+
+
 def test_plan_apply_saves_picks_then_reads_back_and_confirms_match():
     team_doc = {
         "picks": [
@@ -430,7 +447,7 @@ def test_plan_apply_saves_picks_then_reads_back_and_confirms_match():
                 "element": player,
                 "position": pos,
                 "selling_price": 50,
-                "is_captain": player == 1,
+                "is_captain": player == 3,
                 "is_vice_captain": player == 2,
             }
             for pos, player in enumerate(range(1, 16), start=1)
@@ -450,6 +467,10 @@ def test_plan_apply_saves_picks_then_reads_back_and_confirms_match():
         if request.method == "GET":
             return httpx.Response(200, json=team_doc)
         writes.append(json.loads(request.read()))
+        team_doc["picks"] = [
+            {**pick, "selling_price": 50}
+            for pick in writes[-1]["picks"]  # FPL saved them
+        ]
         return httpx.Response(202, json={})
 
     plan = Plan(
@@ -482,7 +503,7 @@ def test_plan_apply_saves_picks_then_reads_back_and_confirms_match():
             team=Team(tuple(OwnedPlayer(i, 50) for i in range(1, 16)), 8, 2),
         )
 
-    assert outcome.success
+    assert outcome.success and outcome.sent and outcome.readback == "matched"
     assert writes == [
         {
             "chip": None,
@@ -551,7 +572,7 @@ def test_dry_run_does_not_read_or_write_private_fpl_endpoints():
     assert "Dry run" in outcome.message
 
 
-def test_unverified_transfer_path_writes_only_picks_and_keeps_transfers_manual():
+def test_unverified_transfers_send_nothing_until_they_are_made_by_hand():
     current = SignedInTeam(
         789,
         {
@@ -614,6 +635,118 @@ def test_unverified_transfer_path_writes_only_picks_and_keeps_transfers_manual()
         transfer_writer=writer,
     ).apply(plan, team=Team(tuple(OwnedPlayer(i, 50) for i in range(1, 16)), 8, 2))
 
-    assert not outcome.success
-    assert "read-back" in outcome.message
-    assert not writer.called and reader.picks_saved
+    assert not outcome.success and not outcome.sent
+    assert "by hand" in outcome.message
+    assert not writer.called and not reader.picks_saved
+
+
+# ---- Apply writes only what remains, and reads FPL back -------------------------------------
+
+
+def _picks(order: list[int], captain: int, vice: int) -> list[dict]:
+    return [
+        {
+            "element": player_id,
+            "position": position,
+            "selling_price": 50,
+            "is_captain": player_id == captain,
+            "is_vice_captain": player_id == vice,
+        }
+        for position, player_id in enumerate(order, start=1)
+    ]
+
+
+def _plan(*, transfers=(), xi=tuple(range(1, 12)), bench=(12, 13, 14, 15), captain=1, vice=2):
+    return Plan(
+        gameweek=15,
+        horizon=5,
+        transfers=transfers,
+        starting_xi=xi,
+        bench=bench,
+        captain=captain,
+        vice_captain=vice,
+        hits=0,
+        hit_cost=0,
+        free_transfers_used=len(transfers),
+        free_transfers_next=1,
+        banking="use" if transfers else "roll",
+        bank_after=8,
+        projected_points=10,
+        keep_points=10,
+        net_gain=0,
+        warnings=(),
+        names={i: f"Player{chr(64 + i)}" for i in range(1, 20)},
+    )
+
+
+class ScriptedReader:
+    """A fake signed-in FPL account: reads return the current team; a picks save changes it."""
+
+    def __init__(self, picks: list[dict], *, bank: int = 8, fail_reads_after_write=False) -> None:
+        self.doc = {"picks": picks, "transfers": {"bank": bank, "limit": 1}, "chips": []}
+        self.saved: list[dict] = []
+        self.fail_reads_after_write = fail_reads_after_write
+
+    def my_team(self, _team_id=None) -> SignedInTeam:
+        if self.saved and self.fail_reads_after_write:
+            raise ApplyError("FPL team read failed (ConnectTimeout)")
+        return SignedInTeam(789, json.loads(json.dumps(self.doc)))
+
+    def save_picks(self, _team_id, payload) -> None:
+        self.saved.append(payload)
+        self.doc["picks"] = [{**pick, "selling_price": 50} for pick in payload["picks"]]
+
+
+STARTING = Team(tuple(OwnedPlayer(i, 50) for i in range(1, 16)), 8, 1)
+
+
+def test_apply_sends_nothing_when_fpl_already_matches_the_plan():
+    reader = ScriptedReader(_picks(list(range(1, 16)), 1, 2))
+
+    outcome = PlanApplier(reader, dry_run=False).apply(_plan(), team=STARTING)  # type: ignore[arg-type]
+
+    assert outcome.success and not outcome.sent and reader.saved == []
+    assert outcome.readback == "matched"
+
+
+def test_transfers_made_by_hand_leave_only_the_lineup_to_write():
+    plan = _plan(
+        transfers=(Transfer(15, "PlayerO", 50, 18, "PlayerR", 50, 1),), bench=(12, 13, 14, 18)
+    )
+    reader = ScriptedReader(_picks([*range(1, 15), 18], 3, 2))  # transfer made, captain not
+
+    outcome = PlanApplier(reader, dry_run=False).apply(plan, team=STARTING)  # type: ignore[arg-type]
+
+    assert outcome.success and outcome.sent and len(reader.saved) == 1
+
+
+def test_a_team_changed_outside_the_plan_is_not_written():
+    reader = ScriptedReader(_picks([*range(1, 15), 19], 1, 2))  # 19 was never in the Plan
+
+    outcome = PlanApplier(reader, dry_run=False).apply(_plan(), team=STARTING)  # type: ignore[arg-type]
+
+    assert not outcome.success and not outcome.sent and reader.saved == []
+    assert "outside the approved Plan" in outcome.message
+
+
+def test_unavailable_read_back_after_a_write_leaves_the_outcome_uncertain():
+    reader = ScriptedReader(_picks(list(range(1, 16)), 3, 2), fail_reads_after_write=True)
+
+    outcome = PlanApplier(reader, dry_run=False).apply(_plan(), team=STARTING)  # type: ignore[arg-type]
+
+    assert not outcome.success and outcome.sent and outcome.readback == "unavailable"
+
+
+def test_read_back_differences_name_exactly_what_is_left():
+    plan = _plan(
+        transfers=(Transfer(15, "PlayerO", 50, 18, "PlayerR", 50, 1),), bench=(12, 13, 14, 18)
+    )
+    team = SignedInTeam(789, {"picks": _picks(list(range(1, 16)), 3, 2), "transfers": {"bank": 8}})
+
+    differences = team_differences(plan, team, chip="bboost")
+
+    assert differences == [
+        "Transfer out PlayerO and in PlayerR.",
+        "Captain should be PlayerA (FPL has PlayerC).",
+        "Play Bench Boost.",
+    ]

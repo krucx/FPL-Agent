@@ -6,7 +6,7 @@ import { ThemeProvider } from "../theme";
 
 const initial = {
   strategy: "", presets: [], conviction_bets: [], formation: [],
-  hit_policy: { margin: null, max_hits: null }, horizon: 5, auto_apply_unapproved: false,
+  hit_policy: { margin: null, max_hits: null }, horizon: 5,
 };
 const presets = [{ key: "safe", label: "Play it safe", description: "Discount doubtful players.", rules: {} }];
 const options = { gameweek: 14, positions: [
@@ -89,14 +89,15 @@ test("retries failed Settings subsection loads", async () => {
 test("retries failed Agent and app subsection loads", async () => {
   let failed = false;
   let settingsCalls = 0;
-  const settings = { reminder_minutes: 120, auto_apply_unapproved: false, backend_order: ["claude", "codex"], call_cap: 12, retry_cap: 3, lessons_enabled: true, projection_minutes_from_starts: true, projection_team_strength: false, projection_strength_blend_weight: 0.5, theme: "system", dry_run: true, confirm_live_writes: false, transfers_write_verified: false, fpl_signed_in: false, last_successful_fetch: null };
+  const settings = { reminder_minutes: 120, backend_order: ["claude", "codex"], call_cap: 12, retry_cap: 3, lessons_enabled: true, projection_minutes_from_starts: true, projection_team_strength: false, projection_strength_blend_weight: 0.5, theme: "system", dry_run: true, confirm_live_writes: false, transfers_write_verified: false, fpl_signed_in: false, last_successful_fetch: null };
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
     if (url.endsWith("/api/preferences")) return Response.json({ preferences: initial, presets });
     if (url.endsWith("/api/preferences/options")) return Response.json(options);
     if (url.endsWith("/api/players")) return Response.json({ players: [] });
     if (url.endsWith("/api/settings")) {
       settingsCalls += 1;
-      if (settingsCalls === 2 && !failed) { failed = true; return Response.json({ detail: "temporarily unavailable" }, { status: 503 }); }
+      // The theme and the section share one read of Settings.
+      if (settingsCalls === 1 && !failed) { failed = true; return Response.json({ detail: "temporarily unavailable" }, { status: 503 }); }
       return Response.json(settings);
     }
     return Response.json({ detail: "not found" }, { status: 404 });
@@ -107,7 +108,7 @@ test("retries failed Agent and app subsection loads", async () => {
 });
 
 test("projection inputs have independent persisted switches and a configurable blend", async () => {
-  let settings = { reminder_minutes: 120, auto_apply_unapproved: false, backend_order: ["claude", "codex"], call_cap: 12, retry_cap: 3, lessons_enabled: true, projection_minutes_from_starts: true, projection_team_strength: false, projection_strength_blend_weight: 0.5, theme: "system" as const, dry_run: true, confirm_live_writes: false, transfers_write_verified: false, fpl_signed_in: false, last_successful_fetch: null };
+  let settings = { reminder_minutes: 120, backend_order: ["claude", "codex"], call_cap: 12, retry_cap: 3, lessons_enabled: true, projection_minutes_from_starts: true, projection_team_strength: false, projection_strength_blend_weight: 0.5, theme: "system" as const, dry_run: true, confirm_live_writes: false, transfers_write_verified: false, fpl_signed_in: false, last_successful_fetch: null };
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     const method = init?.method ?? "GET";
     if (url.endsWith("/api/preferences")) return Response.json({ preferences: initial, presets });
@@ -131,4 +132,68 @@ test("projection inputs have independent persisted switches and a configurable b
   await waitFor(() => expect(settings.projection_team_strength).toBe(true));
   fireEvent.click(minutesSwitch);
   await waitFor(() => expect(settings.projection_minutes_from_starts).toBe(false));
+});
+
+test("checks subscriptions on demand and shows how to renew an expired sign-in", async () => {
+  const fetch = vi.mocked(globalThis.fetch);
+  const baseFetch = fetch.getMockImplementation()!;
+  const check = vi.fn(() => Response.json({ claude: "token_expired", codex: "available" }));
+  fetch.mockImplementation(async (input, init) => {
+    const url = String(input);
+    if (url.endsWith("/api/settings/llm-status") && init?.method === "POST") return check();
+    if (url.endsWith("/api/settings")) return Response.json({ backend_order: ["claude", "codex"] });
+    return baseFetch(input, init);
+  });
+
+  renderSettings("/settings/ai");
+  const button = await screen.findByRole("button", { name: "Check subscriptions" });
+  expect(check).not.toHaveBeenCalled();
+  fireEvent.click(button);
+  expect(await screen.findByText("Claude Code · Sign-in expired")).toBeTruthy();
+  expect(screen.getByText("Codex · Available")).toBeTruthy();
+  expect(screen.getByText("make llm-login")).toBeTruthy();
+});
+
+test("shows each subscription check as it answers and cannot be pressed twice", async () => {
+  const fetch = vi.mocked(globalThis.fetch);
+  const baseFetch = fetch.getMockImplementation()!;
+  let answer: (reply: Response) => void = () => undefined;
+  let progress: unknown = null;
+  fetch.mockImplementation(async (input, init) => {
+    const url = String(input);
+    if (url.endsWith("/api/settings/llm-status") && init?.method === "POST") return new Promise<Response>((resolve) => { answer = resolve; });
+    if (url.endsWith("/api/actions/llm-check")) return progress ? Response.json(progress) : Response.json({ detail: "none" }, { status: 404 });
+    if (url.endsWith("/api/settings")) return Response.json({ backend_order: ["claude", "codex"] });
+    return baseFetch(input, init);
+  });
+
+  renderSettings("/settings/ai");
+  fireEvent.click(await screen.findByRole("button", { name: "Check subscriptions" }));
+  const button = screen.getByRole("button", { name: "Checking subscriptions…" });
+  expect(button.hasAttribute("disabled")).toBe(true);
+  progress = { kind: "llm-check", title: "Checking subscriptions", status: "running", step: "Asking Claude Code and Codex for a one-word reply…", completed: ["Checked Codex"], percent: 50, message: null };
+  const card = await screen.findByRole("region", { name: "Checking subscriptions" });
+  await waitFor(() => expect(card.textContent).toContain("Latest completed · Checked Codex"));
+
+  answer(Response.json({ detail: "boom" }, { status: 500 }));
+  expect(await screen.findByText("Could not check the subscriptions. Try again.")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Check subscriptions" }).hasAttribute("disabled")).toBe(false);
+});
+
+test("loads the players index only when Conviction bets are opened", async () => {
+  const urls: string[] = [];
+  const fetch = vi.mocked(globalThis.fetch);
+  const baseFetch = fetch.getMockImplementation()!;
+  fetch.mockImplementation(async (input, init) => { urls.push(String(input)); return baseFetch(input as string, init); });
+  renderSettings("/settings/strategy");
+  expect(await screen.findByRole("heading", { name: "Strategy and presets" })).toBeTruthy();
+  await waitFor(() => expect(urls.some((url) => url.endsWith("/api/preferences/options"))).toBe(true));
+  expect(urls.some((url) => url.endsWith("/api/players"))).toBe(false);
+  fireEvent.click(screen.getByRole("link", { name: "Conviction bets" }));
+  expect(await screen.findByRole("heading", { name: "Conviction bets" })).toBeTruthy();
+  await waitFor(() => expect(urls.filter((url) => url.endsWith("/api/players"))).toHaveLength(1));
+  fireEvent.click(screen.getByRole("link", { name: "Formation" }));
+  fireEvent.click(await screen.findByRole("link", { name: "Conviction bets" }));
+  expect(await screen.findByRole("heading", { name: "Conviction bets" })).toBeTruthy();
+  expect(urls.filter((url) => url.endsWith("/api/players"))).toHaveLength(1);
 });

@@ -1,7 +1,8 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { clearReviewMemoryCache, ReviewPage } from "./ReviewPage";
+import { ReviewPage } from "./ReviewPage";
+import { PLAN_MOVED } from "./ApproveScreen";
 import { review } from "./fixtures";
 
 type Handler = (body: unknown) => { status?: number; json: unknown };
@@ -9,7 +10,6 @@ let routes: Record<string, Handler>;
 let calls: { path: string; body: unknown }[];
 
 beforeEach(() => {
-  clearReviewMemoryCache();
   window.localStorage?.removeItem("fpl-section:edit-proposed-plan");
   calls = [];
   routes = {
@@ -21,7 +21,6 @@ beforeEach(() => {
     } }),
     "POST /api/review/revalidate": () => ({ json: { stale: false, reasons: [] } }),
     "GET /api/players": () => ({ json: { gameweek: 14, snapshot_time: "2026-12-04T11:00:00Z", players: [...review.plan.xi, ...review.plan.bench, ...review.plan.transfers.map((t) => t.out), ...review.swap_candidates].map((p) => ({ id: p.id, web_name: p.name, full_name: p.name, club_name: p.club, club_code: p.club, position: ({ GK: "Goalkeeper", DEF: "Defender", MID: "Midfielder", FWD: "Forward" } as const)[p.position], price: p.price / 10, availability: p.status === "a" ? "Available" : p.news, photo_url: null, badge_url: null, projected_points: p.projected_points })) } }),
-    "POST /api/plans/plan1/check": () => ({ json: { valid: true, reasons: [] } }),
     "POST /api/plans/plan1/approve": () => ({
       json: {
         approved: true,
@@ -44,35 +43,17 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-test("returns from navigation using the in-memory Plan and revalidates in the background", async () => {
+test("returns from navigation using the saved Plan and refreshes it in the background", async () => {
   const first = render(<ReviewPage />);
-  await screen.findByRole("heading", { name: "Gameweek 14" });
+  await screen.findByRole("heading", { name: "Plan" });
   first.unmount();
   const second = render(<ReviewPage />);
-  expect(screen.getByRole("heading", { name: "Gameweek 14" })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "Plan" })).toBeTruthy();
   expect(screen.queryByRole("status", { name: "Loading…" })).toBeNull();
-  await screen.findByText(/This Plan was produced by a Run at/);
-  await waitFor(() => expect(calls.filter((call) => call.path === "GET /api/review")).toHaveLength(1));
+  await screen.findByText(/Plan produced by Run/);
+  await waitFor(() => expect(calls.filter((call) => call.path === "GET /api/review")).toHaveLength(2));
   await waitFor(() => expect(calls.filter((call) => call.path === "POST /api/review/revalidate")).toHaveLength(2));
   second.unmount();
-});
-
-test("This Gameweek keeps Run now secondary while it is running", async () => {
-  routes["GET /api/runs/latest"] = () => ({ status: 404, json: { detail: "no Run yet" } });
-  routes["POST /api/runs"] = () => ({ status: 202, json: { run_id: "progress-run" } });
-  routes["GET /api/runs/progress-run"] = () => ({ json: {
-    run_id: "progress-run", status: "running", started_at: "2026-12-04T12:00:00Z", gameweek: 14,
-    plan: null, rules: null, explanation: null, notices: [], lessons_applied: [], failure: null,
-    llm_calls: 0, finished_at: null, elapsed_s: null,
-    progress: { stage: "project", context: "Working out expected points.", percent: 20, state: "running" },
-  } });
-  const user = userEvent.setup();
-  render(<ReviewPage />);
-  const runButton = await screen.findByRole("button", { name: "Run now" });
-  expect(runButton.className).toContain("button-secondary");
-  await user.click(runButton);
-  const runningButton = await screen.findByRole("button", { name: "Running…" });
-  expect(runningButton.className).toContain("button-secondary");
 });
 
 test("an edit made during background revalidation stays on screen", async () => {
@@ -95,7 +76,7 @@ test("an edit made during background revalidation stays on screen", async () => 
   }));
   const user = userEvent.setup();
   render(<ReviewPage />);
-  await screen.findByRole("heading", { name: "Gameweek 14" });
+  await screen.findByRole("heading", { name: "Plan" });
   const proposed = screen.getByRole("region", { name: "Proposed team" });
   await user.click(screen.getByRole("button", { name: "Pick up captain badge" }));
   await user.click(within(proposed).getByTestId("player-2"));
@@ -126,11 +107,9 @@ test("first-run Plan is provisional and cannot be approved", async () => {
   routes["GET /api/runs/latest"] = () => ({ status: 404, json: { detail: "no Run yet" } });
   render(<ReviewPage />);
   expect(await screen.findByText("Provisional Plan · no Run yet")).toBeTruthy();
-  expect(await screen.findByText("No run yet. Save your preferences, then run.")).toBeTruthy();
   const approve = screen.getByRole("button", { name: /^Approve$/ }) as HTMLButtonElement;
   expect(approve.disabled).toBe(true);
   expect(screen.getByText("Run the recommendation before approving this Plan.")).toBeTruthy();
-  expect(screen.getByRole("button", { name: /3.*Approve/ }).hasAttribute("disabled")).toBe(true);
 });
 
 test("fixture grid highlights doubles and blanks", async () => {
@@ -170,7 +149,6 @@ test("a previous Run explanation is hidden when it may describe a different Plan
   render(<ReviewPage />);
   expect(await screen.findByText(/Plan produced by Run · Dec 4, 2026/)).toBeTruthy();
   expect((screen.getByRole("button", { name: "Approve" }) as HTMLButtonElement).disabled).toBe(false);
-  expect(await screen.findByText(/This Plan was produced by a Run at/)).toBeTruthy();
   await screen.findByRole("region", { name: "Proposed Plan" });
   expect(screen.queryByText("Keep the squad as it is and roll the free transfer.")).toBeNull();
   const summary = screen.getByRole("group", { name: "Plan summary" });
@@ -178,56 +156,67 @@ test("a previous Run explanation is hidden when it may describe a different Plan
   expect(summary.textContent).toContain("61.3 vs 57.8 · +3.5 net");
 });
 
-test("approve opens warnings and a validity check, then shows the manual checklist", async () => {
+test("approve opens warnings without reading FPL, then records Approval without applying", async () => {
   const user = userEvent.setup();
   render(<ReviewPage />);
   await user.click(await screen.findByRole("button", { name: /^Approve$/ }));
   expect(screen.getByRole("region", { name: "Approve" }).textContent).not.toContain("after the hit");
   const alert = await screen.findByRole("alert");
   expect(within(alert).getByText(/Doubtful: Palmer/)).toBeTruthy();
-  expect(await screen.findByText("Plan is still valid.")).toBeTruthy();
-  expect(calls.some((c) => c.path === "POST /api/plans/plan1/check")).toBe(true);
+  expect(calls.filter((c) => c.path.startsWith("POST /api/plans"))).toEqual([]);
 
+  expect(screen.getByText(/Nothing is changed on FPL: Apply asks for its own confirmation next/)).toBeTruthy();
   await user.click(screen.getByRole("button", { name: "Confirm approval" }));
-  const list = await screen.findByRole("region", { name: "Manual checklist" });
-  expect(within(list).getByText(/Transfer out Saka and in Palmer/)).toBeTruthy();
-  const link = within(list).getByRole("link", { name: /FPL transfers page/ });
-  expect(link.getAttribute("href")).toBe("https://fantasy.premierleague.com/transfers");
+  expect(await screen.findByRole("link", { name: "Go to Apply" })).toBeTruthy();
+  expect(calls.filter((c) => c.path.includes("/apply"))).toEqual([]);
 });
 
-test("a stale plan blocks approval and says why", async () => {
+test("an Approval that finds the Plan no longer fits shows the new Plan and does not approve", async () => {
   const replacement = { ...review.plan, id: "plan2" };
-  routes["POST /api/plans/plan1/check"] = () => ({
-    json: {
-      valid: false,
-      reasons: ["Palmer price changed from 10.5m to 10.6m"],
-      plan_changed: true,
-      replacement,
-    },
-  });
-  const user = userEvent.setup();
-  render(<ReviewPage />);
-  await user.click(await screen.findByRole("button", { name: /^Approve$/ }));
-  expect(await screen.findByText(/Palmer price changed/)).toBeTruthy();
-  expect(screen.getByText("This Plan no longer fits FPL's latest data.")).toBeTruthy();
-  const confirm = screen.getByRole("button", { name: "Confirm approval" }) as HTMLButtonElement;
-  expect(confirm.disabled).toBe(true);
-  expect(calls.some((c) => c.path.endsWith("/approve"))).toBe(false);
-  await user.click(screen.getByRole("button", { name: "Review updated Plan" }));
-  expect(await screen.findByRole("heading", { name: "Proposed Plan for GW14" })).toBeTruthy();
-});
-
-test("approve that finds the plan stale (409) shows the reasons instead of the checklist", async () => {
   routes["POST /api/plans/plan1/approve"] = () => ({
     status: 409,
-    json: { detail: { reasons: ["Palmer's availability changed in FPL's data"] } },
+    json: { detail: { reasons: ["Palmer price changed from 10.5m to 10.6m"], valid: false, plan_changed: true, replacement } },
   });
   const user = userEvent.setup();
   render(<ReviewPage />);
   await user.click(await screen.findByRole("button", { name: /^Approve$/ }));
   await user.click(await screen.findByRole("button", { name: "Confirm approval" }));
-  expect(await screen.findByText(/availability changed/)).toBeTruthy();
-  expect(screen.queryByRole("region", { name: "Manual checklist" })).toBeNull();
+  expect(await screen.findByText("Palmer price changed from 10.5m to 10.6m")).toBeTruthy();
+  expect(screen.getByText("This Plan no longer fits FPL's latest data.")).toBeTruthy();
+  expect((screen.getByRole("button", { name: "Confirm approval" }) as HTMLButtonElement).disabled).toBe(true);
+  expect(calls.some((c) => c.path.endsWith("/check"))).toBe(false);
+  await user.click(screen.getByRole("button", { name: "Review updated Plan" }));
+  expect(await screen.findByRole("heading", { name: "Proposed Plan for GW14" })).toBeTruthy();
+});
+
+test("differences the Plan survives are listed, and the next press approves", async () => {
+  let presses = 0;
+  const approve = routes["POST /api/plans/plan1/approve"];
+  routes["POST /api/plans/plan1/approve"] = (body) => ++presses > 1 ? approve(body) : {
+    status: 409,
+    json: { detail: { reasons: ["Saka price changed from 10.0m to 9.9m"], valid: true, plan_changed: false, replacement: review.plan } },
+  };
+  const user = userEvent.setup();
+  render(<ReviewPage />);
+  await user.click(await screen.findByRole("button", { name: /^Approve$/ }));
+  await user.click(await screen.findByRole("button", { name: "Confirm approval" }));
+  const found = await screen.findByRole("status", { name: "FPL changes since this Plan was prepared" });
+  expect(within(found).getByText("Saka price changed from 10.0m to 9.9m")).toBeTruthy();
+  expect(found.textContent).toContain("rechecked on that data. Check it, then confirm.");
+  // The review is read before the press and again after it (not FPL), so the Plan page shows
+  // the data the Approval read.
+  await waitFor(() => expect(calls.filter((call) => call.path === "GET /api/review")).toHaveLength(3));
+  await user.click(screen.getByRole("button", { name: "Confirm approval" }));
+  expect(await screen.findByRole("link", { name: "Go to Apply" })).toBeTruthy();
+  expect(calls.some((c) => c.path.endsWith("/check"))).toBe(false);
+});
+
+test("differences an earlier press or Apply found are listed on opening Approval", async () => {
+  routes["GET /api/review"] = () => ({ json: { ...review, plan: { ...review.plan, changes: ["Saka price changed from 10.0m to 9.9m"] } } });
+  const user = userEvent.setup();
+  render(<ReviewPage />);
+  await user.click(await screen.findByRole("button", { name: /^Approve$/ }));
+  expect(within(await screen.findByRole("status", { name: "FPL changes since this Plan was prepared" })).getByText("Saka price changed from 10.0m to 9.9m")).toBeTruthy();
 });
 
 test("dragging the captain badge changes captain through the exact edit API", async () => {
@@ -299,4 +288,58 @@ test("reset restores the agent proposal through the manual edit API", async () =
   await user.click(within(proposed).getByTestId("player-2"));
   await user.click(await screen.findByRole("button", { name: "Reset to the agent's Plan" }));
   await waitFor(() => expect(calls.filter((call) => call.path.endsWith("/edit")).at(-1)?.body).toEqual({ reset: true }));
+});
+
+test("Confirm approval shows each step while it works and ends with what to do next", async () => {
+  let reply: (value: Response) => void = () => undefined;
+  const steps = {
+    kind: "approve", title: "Approving the Plan", status: "running", step: "Checking your team against FPL…",
+    completed: ["Reading FPL's latest prices and fixtures…"], percent: 25, message: null,
+  };
+  let started = false;
+  routes["GET /api/actions/approve"] = () => started ? { json: steps } : { status: 404, json: { detail: "none" } };
+  const fetch = vi.mocked(globalThis.fetch);
+  const base = fetch.getMockImplementation()!;
+  fetch.mockImplementation(async (url, init) => {
+    if (String(url) === "/api/plans/plan1/approve") { started = true; return new Promise<Response>((resolve) => { reply = resolve; }); }
+    return base(url, init);
+  });
+  const user = userEvent.setup();
+  render(<ReviewPage />);
+  await user.click(await screen.findByRole("button", { name: /^Approve$/ }));
+
+  await user.click(await screen.findByRole("button", { name: "Confirm approval" }));
+  const working = screen.getByRole("button", { name: "Approving…" }) as HTMLButtonElement;
+  expect(working.disabled).toBe(true);
+  const card = screen.getByRole("region", { name: "Approving the Plan" });
+  await waitFor(() => expect(within(card).getByText("Checking your team against FPL…")).toBeTruthy());
+  expect(within(card).getByRole("progressbar").hasAttribute("aria-valuenow")).toBe(false); // no guessed percentage
+
+  reply(new Response(JSON.stringify({ detail: "FPL API unreachable: ConnectError" }), { status: 503 }));
+  expect(await within(card).findByText("Nothing was approved: FPL API unreachable: ConnectError")).toBeTruthy();
+  expect(within(card).getByText(/Press Confirm approval to try again/)).toBeTruthy();
+  expect((screen.getByRole("button", { name: "Confirm approval" }) as HTMLButtonElement).disabled).toBe(false);
+});
+
+test("Approval reads the Plan again first and approves nothing when it moved", async () => {
+  const user = userEvent.setup();
+  render(<ReviewPage />);
+  await user.click(await screen.findByRole("button", { name: /^Approve$/ }));
+  // An edit in another tab made a new revision while Approval was open.
+  routes["GET /api/review"] = () => ({ json: { ...review, plan: { ...review.plan, id: "plan2" } } });
+  await user.click(await screen.findByRole("button", { name: "Confirm approval" }));
+  expect(await screen.findByText(PLAN_MOVED)).toBeTruthy();
+  expect(calls.some((call) => call.path === "POST /api/plans/plan1/approve")).toBe(false);
+});
+
+test("Approval stops when a newer Run replaced the one that produced the Plan", async () => {
+  const user = userEvent.setup();
+  render(<ReviewPage />);
+  await user.click(await screen.findByRole("button", { name: /^Approve$/ }));
+  const current = routes["GET /api/runs/latest"]!(undefined).json as object;
+  routes["GET /api/runs/latest"] = () => ({ json: { ...current, run_id: "newer", status: "running" } });
+  await user.click(await screen.findByRole("button", { name: "Confirm approval" }));
+  // The newer Run is shown, and Approval waits for it.
+  expect(await screen.findByText("Run the recommendation before approving this Plan.")).toBeTruthy();
+  expect(calls.some((call) => call.path === "POST /api/plans/plan1/approve")).toBe(false);
 });

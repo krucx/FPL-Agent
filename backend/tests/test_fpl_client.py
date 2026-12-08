@@ -1,7 +1,12 @@
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
+
 import httpx
 import pytest
 
-from fpl_agent.fpl_client import FplApiError, FplClient
+from fpl_agent.fpl_client import FplApiError, FplClient, FplRateLimited
 
 
 def test_get_returns_body_and_fetch_timestamp(make_client, now):
@@ -85,3 +90,44 @@ def test_network_failure_raises_fpl_api_error(clock, now):
     )
     with pytest.raises(FplApiError, match="unreachable"):
         client.get("/bootstrap-static/")
+
+
+@pytest.mark.parametrize("fresh", [False, True])
+def test_concurrent_requests_for_one_resource_reach_fpl_once(fresh: bool) -> None:
+    entered, release = threading.Event(), threading.Event()
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.path)
+        entered.set()
+        assert release.wait(10)
+        return httpx.Response(200, json={"n": len(seen)})
+
+    client = FplClient(transport=httpx.MockTransport(handler), min_interval_s=0)
+    get = partial(client.get, "/fixtures/", fresh=fresh)
+    with ThreadPoolExecutor(4) as pool:
+        first = pool.submit(get)
+        assert entered.wait(10)
+        others = [pool.submit(get) for _ in range(3)]
+        time.sleep(0.05)
+        release.set()
+        bodies = [f.result(10).body for f in (first, *others)]
+
+    assert seen == ["/api/fixtures/"]
+    assert bodies == [{"n": 1}] * 4
+
+    # A later live read goes to FPL again, and what it reads replaces the cached copy.
+    assert client.get("/fixtures/", fresh=True).body == {"n": 2}
+    assert client.get("/fixtures/").body == {"n": 2} and len(seen) == 2
+
+
+@pytest.mark.parametrize("header, wait", [({"Retry-After": "30"}, 30.0), ({}, None)])
+def test_a_rate_limit_is_its_own_error_with_fpls_wait(header, wait) -> None:
+    transport = httpx.MockTransport(lambda _r: httpx.Response(429, headers=header))
+    client = FplClient(transport=transport, min_interval_s=0)
+
+    with pytest.raises(FplRateLimited) as error:
+        client.get("/fixtures/")
+
+    assert error.value.retry_after_s == wait
+    assert "rate limit" in str(error.value)

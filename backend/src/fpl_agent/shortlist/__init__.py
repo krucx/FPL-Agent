@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Literal
 
 from fpl_agent.llm.grounding import check_grounding
 from fpl_agent.llm.prompts import load_prompt
-from fpl_agent.llm.router import LlmUnavailable, Router
+from fpl_agent.llm.router import TIME_BUDGET_NOTICE, LlmUnavailable, Router
 from fpl_agent.plan import Team
 from fpl_agent.shortlist.store import Swipe as Swipe
 from fpl_agent.shortlist.store import list_swipes as list_swipes
@@ -151,17 +151,18 @@ def _reason(
         proposed = reasoner(card)
     except Exception:
         return fallback
-    if not isinstance(proposed, str):
-        return fallback
-    allowed_numbers = [float(str(card[k])) for k in ("price", "form", "xgi")]
-    if check_grounding(
-        proposed,
-        snap,
-        allowed_numbers=allowed_numbers,
-        allowed_names=[str(card["name"]), str(card["team"])],
-    ):
+    if not isinstance(proposed, str) or _reason_problems(proposed, snap, card):
         return fallback
     return proposed
+
+
+def _reason_problems(reason: str, snap: Snapshot, card: dict[str, object]) -> list[str]:
+    return check_grounding(
+        reason,
+        snap,
+        allowed_numbers=[float(str(card[k])) for k in ("price", "form", "xgi")],
+        allowed_names=[str(card["name"]), str(card["team"]), "xGI"],
+    )
 
 
 def reason_cards(
@@ -175,7 +176,7 @@ def reason_cards(
     if not cards:
         return cards, None
     if router is None:
-        return cards, "the time budget for LLM calls ran out"
+        return cards, TIME_BUDGET_NOTICE
     facts = [
         {
             k: card[k]
@@ -204,14 +205,7 @@ def reason_cards(
             if not isinstance(reason, str) or len(reason) > 180:
                 issues.append("each reason must be a short string")
                 continue
-            issues.extend(
-                check_grounding(
-                    reason,
-                    snap,
-                    allowed_numbers=[float(str(card[k])) for k in ("price", "form", "xgi")],
-                    allowed_names=[str(card["name"]), str(card["team"])],
-                )
-            )
+            issues.extend(_reason_problems(reason, snap, card))
         return issues
 
     try:

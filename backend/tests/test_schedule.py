@@ -15,39 +15,54 @@ class Clock:
         return self.value
 
 
-def test_missed_main_run_starts_on_wake_once_before_deadline(tmp_path, make_client, now):
-    scheduled_snapshot = build_snapshot(make_client())
-    deadline = scheduled_snapshot.rules.next_deadline
+def test_missed_main_run_waits_for_owner_after_restart(tmp_path, make_client):
+    snap = build_snapshot(make_client())
+    deadline = snap.rules.next_deadline
     assert deadline is not None
-    clock = Clock(deadline - timedelta(hours=23))
-    runs: list[str] = []
-    notices: list[dict] = []
-    scheduler = Scheduler(
-        tmp_path,
-        fetch_snapshot=lambda: scheduled_snapshot,
-        start_run=lambda: runs.append("run") or "run-1",
-        latest_run=lambda: {
-            "status": "done",
-            "gameweek": scheduled_snapshot.gameweek,
-            "run_id": "run-1",
-        },
-        approved=lambda _gw, _plan: False,
-        notify=notices.append,
-        now=clock,
-        continue_overdue_swipes=lambda _now: None,
+    clock = Clock(deadline - timedelta(hours=25))
+    starts: list[str] = []
+    latest: dict[str, object] = {}
+
+    def start_scheduler():
+        return Scheduler(
+            tmp_path,
+            fetch_snapshot=lambda: snap,
+            start_run=lambda: starts.append("automatic") or "auto-1",
+            latest_run=lambda: latest or None,
+            approved=lambda _gw, _plan: False,
+            notify=lambda _notice: None,
+            now=clock,
+            continue_overdue_swipes=lambda _now: None,
+        )
+
+    start_scheduler().tick()
+    clock.value = deadline - timedelta(hours=23)
+    scheduler = start_scheduler()
+    scheduler.tick()
+    scheduler.tick()
+
+    assert starts == []
+    assert scheduler.missed_gameweek() == snap.gameweek
+    scheduler = start_scheduler()
+    scheduler.tick()
+    assert scheduler.missed_gameweek() == snap.gameweek
+
+    latest.update(
+        run_id="owner-started",
+        started_at=clock().isoformat(),
+        status="done",
+        gameweek=snap.gameweek,
     )
-
+    assert scheduler.missed_gameweek() is None
     scheduler.tick()
-    scheduler.tick()
-
-    assert runs == ["run"]
-    assert [notice["kind"] for notice in notices] == ["plan-ready"]
-    assert notices[0]["url"] == "http://127.0.0.1:8000/review"
+    assert scheduler.missed_gameweek() is None
+    assert starts == []
 
 
-def test_auto_apply_runs_shortly_before_deadline_when_enabled_and_plan_is_safe(
+def test_the_scheduler_never_applies_a_plan_even_with_a_legacy_auto_apply_state(
     tmp_path, make_client
 ):
+    """Auto-apply is removed (#153): FPL is written only after Approval and a separate Apply."""
     snap = build_snapshot(make_client())
     deadline = snap.rules.next_deadline
     assert deadline is not None
@@ -57,7 +72,6 @@ def test_auto_apply_runs_shortly_before_deadline_when_enabled_and_plan_is_safe(
         '{"14":{"main_started":true,"main_run_id":"run-1",'
         '"plan_notified":true,"plan":' + json.dumps(plan) + "}}"
     )
-    calls: list[int] = []
     notices: list[dict] = []
     scheduler = Scheduler(
         tmp_path,
@@ -68,50 +82,22 @@ def test_auto_apply_runs_shortly_before_deadline_when_enabled_and_plan_is_safe(
         notify=notices.append,
         now=clock,
         continue_overdue_swipes=lambda _now: None,
-        auto_apply_enabled=lambda: True,
-        auto_apply=lambda gw, _plan: calls.append(gw) or True,
     )
 
     scheduler.tick()
-
-    assert calls == [14]
-    assert any(notice["kind"] == "apply-success" for notice in notices)
-
-
-def test_auto_apply_gate_blocks_hit_plans(tmp_path, make_client):
-    snap = build_snapshot(make_client())
-    deadline = snap.rules.next_deadline
-    assert deadline is not None
-    clock = Clock(deadline - timedelta(minutes=4))
-    plan = {"hit_cost": 4, "chip": None}
-    (tmp_path / "schedule.json").write_text(
-        '{"14":{"main_started":true,"main_run_id":"run-1",'
-        '"plan_notified":true,"plan":' + json.dumps(plan) + "}}"
-    )
-    calls: list[int] = []
-    scheduler = Scheduler(
-        tmp_path,
-        fetch_snapshot=lambda: snap,
-        start_run=lambda: "run-1",
-        latest_run=lambda: {"run_id": "run-1", "status": "done", "gameweek": 14, "plan": plan},
-        approved=lambda _gw, _plan: False,
-        notify=lambda _notice: None,
-        now=clock,
-        continue_overdue_swipes=lambda _now: None,
-        auto_apply_enabled=lambda: True,
-        auto_apply=lambda gw, _plan: calls.append(gw) or True,
-    )
-
+    clock.value = deadline + timedelta(minutes=1)
     scheduler.tick()
 
-    assert calls == []
+    assert "apply-success" not in [notice["kind"] for notice in notices]
+    assert "auto_apply_attempted" not in json.loads((tmp_path / "schedule.json").read_text())["14"]
+    assert any("No FPL changes were made" in notice.get("body", "") for notice in notices)
 
 
 def test_scheduled_run_completion_is_not_hidden_by_a_later_run(tmp_path, make_client):
     scheduled_snapshot = build_snapshot(make_client())
     deadline = scheduled_snapshot.rules.next_deadline
     assert deadline is not None
-    clock = Clock(deadline - timedelta(hours=23))
+    clock = Clock(deadline - timedelta(hours=25))
     notices: list[dict] = []
     runs = {
         "scheduled": {"run_id": "scheduled", "status": "done", "gameweek": 14},
@@ -128,6 +114,7 @@ def test_scheduled_run_completion_is_not_hidden_by_a_later_run(tmp_path, make_cl
         continue_overdue_swipes=lambda _now: None,
     )
 
+    clock.value = deadline - timedelta(hours=23)
     scheduler.tick()
 
     assert [notice["kind"] for notice in notices] == ["plan-ready"]
@@ -317,7 +304,7 @@ def test_scheduler_retries_a_failed_main_start_on_the_next_tick(tmp_path, make_c
     scheduled_snapshot = build_snapshot(make_client())
     deadline = scheduled_snapshot.rules.next_deadline
     assert deadline is not None
-    clock = Clock(deadline - timedelta(hours=23))
+    clock = Clock(deadline - timedelta(hours=25))
     starts = 0
     notices: list[dict] = []
 
@@ -339,6 +326,7 @@ def test_scheduler_retries_a_failed_main_start_on_the_next_tick(tmp_path, make_c
         continue_overdue_swipes=lambda _now: None,
     )
 
+    clock.value = deadline - timedelta(hours=23)
     scheduler.tick()
     scheduler.tick()
 
@@ -417,7 +405,7 @@ def test_main_run_fetch_failure_notifies_even_without_a_gameweek(tmp_path, make_
     scheduled_snapshot = build_snapshot(make_client())
     deadline = scheduled_snapshot.rules.next_deadline
     assert deadline is not None
-    clock = Clock(deadline - timedelta(hours=23))
+    clock = Clock(deadline - timedelta(hours=25))
     notices: list[dict] = []
     scheduler = Scheduler(
         tmp_path,
@@ -435,6 +423,7 @@ def test_main_run_fetch_failure_notifies_even_without_a_gameweek(tmp_path, make_
         continue_overdue_swipes=lambda _now: None,
     )
 
+    clock.value = deadline - timedelta(hours=23)
     scheduler.tick()
 
     assert [notice["kind"] for notice in notices] == ["failure"]
@@ -477,7 +466,7 @@ def test_scheduler_moves_to_the_next_gameweek_deadline_and_says_when_the_live_on
 
     gw14_deadline = datetime.fromisoformat("2026-12-05T11:00:00+00:00")
     gw15_deadline = datetime.fromisoformat("2026-12-12T13:30:00+00:00")
-    clock = Clock(gw14_deadline - timedelta(hours=23))
+    clock = Clock(gw14_deadline - timedelta(hours=25))
     source: list[object] = [snapshot()]
     runs: list[str] = []
     latest: dict[str, object] = {}
@@ -505,6 +494,7 @@ def test_scheduler_moves_to_the_next_gameweek_deadline_and_says_when_the_live_on
         sleep=lambda _s: None,
     )
 
+    clock.value = gw14_deadline - timedelta(hours=23)
     scheduler.tick()
     assert runs == ["run-1"]
     latest.update(run_id="run-1", status="done", gameweek=14, plan={"gameweek": 14})

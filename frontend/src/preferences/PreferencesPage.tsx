@@ -2,7 +2,11 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, NavLink, useLocation, useNavigate } from "react-router-dom";
 import * as Dialog from "@radix-ui/react-dialog";
 import { api } from "../api";
+import { afterMutation, setQueryData, useQuery } from "../data/query";
+import { usePageTiming } from "../pageTiming";
 import { LoadError } from "../ui/LoadError";
+import { ActionProgress, BusyButton } from "../ui/ActionProgress";
+import { useServerAction } from "../ui/useServerAction";
 import { useThemeSetting, type Theme } from "../theme";
 import { Avatar, PlayerSearch } from "../players/PlayerSearch";
 import type { Player } from "../players/search";
@@ -11,7 +15,7 @@ import "./preferences.css";
 
 type Status = "saved" | "error" | "saving" | null;
 type Item = { id: string; label: string; section: string };
-type AgentSettings = { reminder_minutes: number; auto_apply_unapproved: boolean; backend_order: string[]; call_cap: number; retry_cap: number; lessons_enabled: boolean; projection_minutes_from_starts: boolean; projection_team_strength: boolean; projection_strength_blend_weight: number; theme: "light" | "dark" | "system"; dry_run: boolean; confirm_live_writes: boolean; transfers_write_verified: boolean; fpl_signed_in: boolean; last_successful_fetch: string | null };
+type AgentSettings = { reminder_minutes: number; backend_order: string[]; call_cap: number; retry_cap: number; lessons_enabled: boolean; projection_minutes_from_starts: boolean; projection_team_strength: boolean; projection_strength_blend_weight: number; theme: "light" | "dark" | "system"; dry_run: boolean; confirm_live_writes: boolean; transfers_write_verified: boolean; fpl_signed_in: boolean; last_successful_fetch: string | null };
 const items: Item[] = [
   { id: "strategy", label: "Strategy and presets", section: "Preferences" },
   { id: "bets", label: "Conviction bets", section: "Preferences" },
@@ -22,17 +26,27 @@ const items: Item[] = [
   { id: "appearance", label: "Appearance and connection", section: "Agent and app" },
 ];
 const emptyOptions: Options = { gameweek: null, positions: [] };
+const noPlayers: Player[] = [];
+const noPresets: Preset[] = [];
 const phrases = ["Prefer players with strong upcoming fixtures.", "Avoid Hits unless the long-term gain is clear.", "Prioritise secure starters."];
 
 export function PreferencesPage() {
   const location = useLocation();
   const navigate = useNavigate();
   const active = location.pathname.split("/").filter(Boolean).at(-1) ?? "strategy";
-  const [prefs, setPrefs] = useState<Preferences | null>(null);
-  const latest = useRef<Preferences | null>(null);
-  const [presets, setPresets] = useState<Preset[]>([]);
-  const [options, setOptions] = useState<Options>(emptyOptions);
-  const [players, setPlayers] = useState<Player[]>([]);
+  const prefsQuery = useQuery<{ preferences: Preferences; presets: Preset[] }>("/preferences");
+  const options = useQuery<Options>("/preferences/options").data ?? emptyOptions;
+  // The players index is large and only Conviction bets use it: read it once they are opened.
+  const [playersWanted, setPlayersWanted] = useState(active === "bets");
+  if (active === "bets" && !playersWanted) setPlayersWanted(true);
+  const playersQuery = useQuery<{ players: Player[] }>(playersWanted ? "/players" : null);
+  const players = playersQuery.data?.players ?? noPlayers;
+  const playersLoading = playersWanted && !playersQuery.data && !playersQuery.error;
+  const presets = prefsQuery.data?.presets ?? noPresets;
+  // The form edits a local copy. Newer server data replaces it only while nothing is unsaved.
+  const [prefs, setPrefs] = useState<Preferences | null>(prefsQuery.data?.preferences ?? null);
+  const latest = useRef<Preferences | null>(prefs);
+  const synced = useRef<Preferences | null>(prefs);
   const [status, setStatus] = useState<Status>(null);
   const [error, setError] = useState("");
   const [undoValue, setUndoValue] = useState<Preferences | null>(null);
@@ -48,16 +62,15 @@ export function PreferencesPage() {
     if (location.pathname === "/settings" || location.pathname === "/settings/") navigate("/settings/strategy", { replace: true });
     if (!items.some((item) => item.id === active)) navigate("/settings/strategy", { replace: true });
   }, [active, location.pathname, navigate]);
-  const loadPreferences = () => {
-    void api<{ preferences: Preferences; presets: Preset[] }>("/preferences").then((data) => {
-      latest.current = data.preferences; setPrefs(data.preferences); setPresets(data.presets); setError("");
-    }).catch((reason: Error) => setError(`Could not load preferences: ${reason.message}`));
-  };
+  const server = prefsQuery.data?.preferences;
   useEffect(() => {
-    loadPreferences();
-    api<Options>("/preferences/options").then(setOptions).catch(() => setOptions(emptyOptions));
-    api<{ players: Player[] }>("/players").then((index) => setPlayers(index.players)).catch(() => setPlayers([]));
-  }, []);
+    if (!server || server === synced.current) return;
+    const unsaved = prefs !== null && JSON.stringify(prefs) !== JSON.stringify(synced.current);
+    if (unsaved || status === "saving") return;
+    synced.current = server; latest.current = server; setPrefs(server);
+  }, [server, prefs, status]);
+  const loadError = !prefs && prefsQuery.error ? `Could not load preferences: ${prefsQuery.error.message}` : "";
+  const loadPreferences = () => { void prefsQuery.refresh().catch(() => undefined); };
 
   const persist = (next: Preferences, previous: Preferences) => {
     const id = ++sequence.current;
@@ -67,7 +80,11 @@ export function PreferencesPage() {
     saveQueue.current = saveQueue.current.then(async () => {
       try {
         const result = await api<{ preferences: Preferences }>("/preferences", { method: "PUT", body: next });
-        if (sequence.current === id) { latest.current = result.preferences; setPrefs(result.preferences); setStatus("saved"); }
+        if (sequence.current === id) {
+          synced.current = result.preferences; latest.current = result.preferences; setPrefs(result.preferences); setStatus("saved");
+          // Preferences apply from the next Run, so their own answer is all that changes.
+          setQueryData<{ preferences: Preferences; presets: Preset[] }>("/preferences", (current) => current && { ...current, preferences: result.preferences });
+        }
       } catch (reason) {
         if (sequence.current === id) {
           latest.current = previous; setPrefs(previous); setStatus("error"); setError((reason as Error).message);
@@ -87,36 +104,47 @@ export function PreferencesPage() {
     persist(previous, current); setUndoValue(null);
   };
   const playerById = useMemo(() => new Map(players.map((player) => [player.id, player])), [players]);
+  usePageTiming(items.some((item) => item.id === active) ? `settings.${active}` : null, prefs !== null);
 
-  if (error.startsWith("Could not load") && !prefs) return <LoadError label="Settings could not be loaded" message={error} onRetry={loadPreferences} />;
+  if (loadError) return <LoadError label="Settings could not be loaded" message={loadError} onRetry={loadPreferences} />;
   if (!prefs) return <p>Loading preferences…</p>;
 
   const body = () => {
     if (active === "strategy") return <Strategy prefs={prefs} presets={presets} help={presetHelp} setHelp={setPresetHelp} onText={(text) => setPrefs((current) => current ? { ...current, strategy: text } : current)} onTextBlur={() => commit({ strategy: prefs.strategy })} onPreset={(key) => commit({ presets: prefs.presets.includes(key) ? prefs.presets.filter((item) => item !== key) : [...prefs.presets, key] })} />;
-    if (active === "bets") return <section className="settings-card"><div className="section-title"><div><p className="eyebrow">PREFERENCES</p><h2>Conviction bets</h2></div><Dialog.Root open={dialogOpen} onOpenChange={setDialogOpen}><Dialog.Trigger asChild><button className="button-primary" type="button">Add a player</button></Dialog.Trigger><Dialog.Portal><Dialog.Overlay className="dialog-overlay" /><Dialog.Content className="settings-dialog"><Dialog.Title>Add a Conviction bet</Dialog.Title><Dialog.Description>Choose a player and decide whether to Lock or Ban them.</Dialog.Description><PlayerSearch label="Player" players={players.filter((player) => !prefs.conviction_bets.some((bet) => bet.player_id === player.id))} selectedId={selectedPlayer?.id} onSelect={setSelectedPlayer} placeholder={players.length ? "Search players" : "Fetch a Snapshot first"} /><div className="control-row"><label>Bet<select value={betKind} onChange={(event) => setBetKind(event.target.value as BetKind)}><option value="lock">Lock</option><option value="ban">Ban</option></select></label><label>Until Gameweek<select value={until} onChange={(event) => setUntil(event.target.value)}><option value="">No expiry</option>{Array.from({ length: Math.max(1, prefs.horizon + 1) }, (_, index) => (options.gameweek ?? 1) + index).map((gw) => <option key={gw} value={gw}>{gw}</option>)}</select></label></div><div className="dialog-actions"><Dialog.Close asChild><button className="button-secondary" type="button">Cancel</button></Dialog.Close><button type="button" className="button-primary" disabled={!selectedPlayer} onClick={() => { commit({ conviction_bets: [...prefs.conviction_bets, { player_id: selectedPlayer!.id, kind: betKind, until_gw: until ? Number(until) : null }] }); setSelectedPlayer(null); setUntil(""); setDialogOpen(false); }}>Add bet</button></div></Dialog.Content></Dialog.Portal></Dialog.Root></div><p className="hint">A Lock keeps a player in your squad; a Ban keeps them out. Changes apply from the next Run.</p><ul className="bet-list">{prefs.conviction_bets.map((bet) => { const player = playerById.get(bet.player_id); return <li key={bet.player_id}>{player && <Avatar player={player} size="small" />}<strong>{player?.web_name ?? `Player ${bet.player_id}`}</strong><div className="bet-controls"><button type="button" aria-pressed={bet.kind === "lock"} className={bet.kind === "lock" ? "selected" : ""} onClick={() => commit({ conviction_bets: prefs.conviction_bets.map((item) => item.player_id === bet.player_id ? { ...item, kind: "lock" } : item) })}>Lock</button><button type="button" aria-pressed={bet.kind === "ban"} className={bet.kind === "ban" ? "selected" : ""} onClick={() => commit({ conviction_bets: prefs.conviction_bets.map((item) => item.player_id === bet.player_id ? { ...item, kind: "ban" } : item) })}>Ban</button></div><label className="until-field">Until<select aria-label={`Until Gameweek for ${player?.web_name ?? bet.player_id}`} value={bet.until_gw ?? ""} onChange={(event) => commit({ conviction_bets: prefs.conviction_bets.map((item) => item.player_id === bet.player_id ? { ...item, until_gw: event.target.value ? Number(event.target.value) : null } : item) })}><option value="">No expiry</option>{Array.from({ length: Math.max(1, prefs.horizon + 1) }, (_, index) => (options.gameweek ?? 1) + index).map((gw) => <option key={gw} value={gw}>{gw}</option>)}</select></label><button className="remove-button" type="button" onClick={() => commit({ conviction_bets: prefs.conviction_bets.filter((item) => item.player_id !== bet.player_id) })}>Remove</button></li>; })}</ul></section>;
+    if (active === "bets") return <section className="settings-card"><div className="section-title"><div><p className="eyebrow">PREFERENCES</p><h2>Conviction bets</h2></div><Dialog.Root open={dialogOpen} onOpenChange={setDialogOpen}><Dialog.Trigger asChild><button className="button-primary" type="button">Add a player</button></Dialog.Trigger><Dialog.Portal><Dialog.Overlay className="dialog-overlay" /><Dialog.Content className="settings-dialog"><Dialog.Title>Add a Conviction bet</Dialog.Title><Dialog.Description>Choose a player and decide whether to Lock or Ban them.</Dialog.Description><PlayerSearch label="Player" players={players.filter((player) => !prefs.conviction_bets.some((bet) => bet.player_id === player.id))} selectedId={selectedPlayer?.id} onSelect={setSelectedPlayer} placeholder={players.length ? "Search players" : playersLoading ? "Loading players…" : "Fetch a Snapshot first"} /><div className="control-row"><label>Bet<select value={betKind} onChange={(event) => setBetKind(event.target.value as BetKind)}><option value="lock">Lock</option><option value="ban">Ban</option></select></label><label>Until Gameweek<select value={until} onChange={(event) => setUntil(event.target.value)}><option value="">No expiry</option>{Array.from({ length: Math.max(1, prefs.horizon + 1) }, (_, index) => (options.gameweek ?? 1) + index).map((gw) => <option key={gw} value={gw}>{gw}</option>)}</select></label></div><div className="dialog-actions"><Dialog.Close asChild><button className="button-secondary" type="button">Cancel</button></Dialog.Close><button type="button" className="button-primary" disabled={!selectedPlayer} onClick={() => { commit({ conviction_bets: [...prefs.conviction_bets, { player_id: selectedPlayer!.id, kind: betKind, until_gw: until ? Number(until) : null }] }); setSelectedPlayer(null); setUntil(""); setDialogOpen(false); }}>Add bet</button></div></Dialog.Content></Dialog.Portal></Dialog.Root></div><p className="hint">A Lock keeps a player in your squad; a Ban keeps them out. Changes apply from the next Run.</p><ul className="bet-list">{prefs.conviction_bets.map((bet) => { const player = playerById.get(bet.player_id); return <li key={bet.player_id}>{player && <Avatar player={player} size="small" />}<strong>{player?.web_name ?? `Player ${bet.player_id}`}</strong><div className="bet-controls"><button type="button" aria-pressed={bet.kind === "lock"} className={bet.kind === "lock" ? "selected" : ""} onClick={() => commit({ conviction_bets: prefs.conviction_bets.map((item) => item.player_id === bet.player_id ? { ...item, kind: "lock" } : item) })}>Lock</button><button type="button" aria-pressed={bet.kind === "ban"} className={bet.kind === "ban" ? "selected" : ""} onClick={() => commit({ conviction_bets: prefs.conviction_bets.map((item) => item.player_id === bet.player_id ? { ...item, kind: "ban" } : item) })}>Ban</button></div><label className="until-field">Until<select aria-label={`Until Gameweek for ${player?.web_name ?? bet.player_id}`} value={bet.until_gw ?? ""} onChange={(event) => commit({ conviction_bets: prefs.conviction_bets.map((item) => item.player_id === bet.player_id ? { ...item, until_gw: event.target.value ? Number(event.target.value) : null } : item) })}><option value="">No expiry</option>{Array.from({ length: Math.max(1, prefs.horizon + 1) }, (_, index) => (options.gameweek ?? 1) + index).map((gw) => <option key={gw} value={gw}>{gw}</option>)}</select></label><button className="remove-button" type="button" onClick={() => commit({ conviction_bets: prefs.conviction_bets.filter((item) => item.player_id !== bet.player_id) })}>Remove</button></li>; })}</ul></section>;
     if (active === "formation") return <Formation prefs={prefs} options={options} onChange={(formation) => commit({ formation })} />;
     if (active === "transfers") return <Transfers prefs={prefs} onHorizon={(horizon) => commit({ horizon })} onHit={(hit_policy) => commit({ hit_policy })} />;
     return <AgentSettingsSection active={active} />;
   };
 
-  return <div className="settings-page"><header className="page-heading"><p className="eyebrow">SETTINGS</p><h1>Settings</h1><p>Shape how each recommendation Run fits your approach.</p><Link className="run-link" to="/run">Start a Run →</Link></header>
+  return <div className="settings-page"><header className="page-heading"><p className="eyebrow">SETTINGS</p><h1>Settings</h1><p>Shape how each recommendation Run fits your approach.</p><Link className="run-link" to="/?stage=data">Start a Run →</Link></header>
     <div className="settings-layout"><aside className="settings-nav" aria-label="Settings sections">{["Preferences", "Agent and app"].map((group) => <details key={group} open><summary>{group}</summary><nav aria-label={group}>{items.filter((item) => item.section === group).map((item) => <NavLink key={item.id} to={`/settings/${item.id}`} aria-current={active === item.id ? "page" : undefined}>{item.label}</NavLink>)}</nav></details>)}</aside>
-      <main className="settings-content"><p className="applies-note">Each change applies from the next Run.</p>{error && !error.startsWith("Could not load") && <p className="inline-error" role="alert">Not saved: {error}. Your previous value is still in place.</p>}{body()}{active === "strategy" && <p className="strategy-footer">Preferences always take precedence over the strategy interpretation.</p>}</main>
+      <main className="settings-content"><p className="applies-note">Each change applies from the next Run.</p>{error && <p className="inline-error" role="alert">Not saved: {error}. Your previous value is still in place.</p>}{body()}{active === "strategy" && <p className="strategy-footer">Preferences always take precedence over the strategy interpretation.</p>}</main>
     </div>{status === "saved" && <div className="save-toast" role="status"><span>Saved</span>{undoValue && <button type="button" onClick={undo}>Undo</button>}</div>}{status === "saving" && <p className="save-indicator" role="status">Saving…</p>}
   </div>;
 }
 
 function AgentSettingsSection({ active }: { active: string }) {
   const { theme, setTheme } = useThemeSetting();
-  const [settings, setSettings] = useState<AgentSettings | null>(null);
-  const [error, setError] = useState("");
+  const query = useQuery<AgentSettings>("/settings");
+  const settings = query.data ?? null;
+  const setSettings = (value: AgentSettings) => setQueryData("/settings", value);
+  const [saveError, setError] = useState("");
+  const error = saveError || (!settings && query.error ? query.error.message : "");
   const [confirmDryRun, setConfirmDryRun] = useState(false);
-  const [confirmAutoApply, setConfirmAutoApply] = useState(false);
   const [undo, setUndo] = useState<AgentSettings | null>(null);
-  const [callCapDraft, setCallCapDraft] = useState("12");
-  const [retryCapDraft, setRetryCapDraft] = useState("3");
-  const load = () => { void api<AgentSettings>("/settings").then((value) => { setSettings(value); setCallCapDraft(String(value.call_cap)); setRetryCapDraft(String(value.retry_cap)); setError(""); }).catch((e: Error) => setError(e.message)); };
-  useEffect(() => { load(); }, []);
+  // The number fields save on blur; newer server values replace them unless being edited.
+  const [callCapDraft, setCallCapDraft] = useState(String(settings?.call_cap ?? 12));
+  const [retryCapDraft, setRetryCapDraft] = useState(String(settings?.retry_cap ?? 3));
+  const shown = useRef(settings);
+  useEffect(() => {
+    if (!settings) return;
+    const before = shown.current;
+    shown.current = settings;
+    setCallCapDraft((draft) => (!before || draft === String(before.call_cap) ? String(settings.call_cap) : draft));
+    setRetryCapDraft((draft) => (!before || draft === String(before.retry_cap) ? String(settings.retry_cap) : draft));
+  }, [settings]);
+  const load = () => { setError(""); void query.refresh().catch(() => undefined); };
   const save = async (patch: Partial<AgentSettings>) => {
     if (!settings) return;
     const previous = settings;
@@ -127,6 +155,7 @@ function AgentSettingsSection({ active }: { active: string }) {
     try {
       const saved = await api<AgentSettings>("/settings", { method: "PUT", body: next });
       setSettings(saved); setCallCapDraft(String(saved.call_cap)); setRetryCapDraft(String(saved.retry_cap));
+      void afterMutation("settings");
     }
     catch (e) { setSettings(previous); setError((e as Error).message); }
   };
@@ -137,9 +166,9 @@ function AgentSettingsSection({ active }: { active: string }) {
     {active === "reminders" && <>
       <label className="agent-setting-field">Approval reminder timing <select aria-label="Approval reminder timing" value={settings.reminder_minutes} onChange={(e) => void save({ reminder_minutes: Number(e.target.value) })}><option value={30}>30 minutes</option><option value={60}>1 hour</option><option value={120}>2 hours (default)</option><option value={240}>4 hours</option><option value={360}>6 hours</option><option value={720}>12 hours</option><option value={1440}>24 hours</option></select></label>
       <p className="hint">The main Run remains at 24 hours before the Deadline; the Plan re-check stays at 3 hours.</p>
-      {switchField("Auto-apply approved Plans", settings.auto_apply_unapproved, (v) => v ? setConfirmAutoApply(true) : void save({ auto_apply_unapproved: false }))}<p className="hint">Auto-apply never applies a Plan with a Hit or Chip. Changes apply from the next Run.</p>
     </>}
     {active === "ai" && <>
+      <LlmStatus />
       <label className="agent-setting-field">Backend order <select aria-label="Backend order" value={settings.backend_order.join(",")} onChange={(e) => void save({ backend_order: e.target.value.split(",") })}><option value="claude,codex">Claude Code, then Codex</option><option value="codex,claude">Codex, then Claude Code</option></select></label>
       <label className="agent-setting-field">LLM calls per Run <input type="number" aria-label="LLM calls per Run" min={1} max={50} value={callCapDraft} onChange={(e) => setCallCapDraft(e.target.value)} onBlur={() => { const value = Number(callCapDraft); if (Number.isInteger(value) && value >= 1 && value <= 50) void save({ call_cap: value }); else setCallCapDraft(String(settings.call_cap)); }} /></label>
       <label className="agent-setting-field">Retry cap <input type="number" aria-label="Retry cap" min={0} max={10} value={retryCapDraft} onChange={(e) => setRetryCapDraft(e.target.value)} onBlur={() => { const value = Number(retryCapDraft); if (Number.isInteger(value) && value >= 0 && value <= 10) void save({ retry_cap: value }); else setRetryCapDraft(String(settings.retry_cap)); }} /></label>
@@ -156,8 +185,54 @@ function AgentSettingsSection({ active }: { active: string }) {
     </>}
     {error && <p className="inline-error" role="alert">Not saved: {error}</p>}{undo && <div className="save-toast" role="status"><span>Saved</span><button type="button" onClick={() => { void save(undo); setUndo(null); }}>Undo</button></div>}
     <Dialog.Root open={confirmDryRun} onOpenChange={setConfirmDryRun}><Dialog.Portal><Dialog.Overlay className="dialog-overlay"/><Dialog.Content className="settings-dialog"><Dialog.Title>Allow real FPL writes?</Dialog.Title><Dialog.Description>Turning off dry-run means the agent will be able to write changes to your real FPL team after you approve a Plan.</Dialog.Description><div className="dialog-actions"><Dialog.Close asChild><button type="button" className="button-secondary">Cancel</button></Dialog.Close><button type="button" className="button-primary" onClick={() => { setConfirmDryRun(false); void save({ dry_run: false, confirm_live_writes: true }); }}>Turn off dry-run</button></div></Dialog.Content></Dialog.Portal></Dialog.Root>
-    <Dialog.Root open={confirmAutoApply} onOpenChange={setConfirmAutoApply}><Dialog.Portal><Dialog.Overlay className="dialog-overlay"/><Dialog.Content className="settings-dialog"><Dialog.Title>Turn on auto-apply?</Dialog.Title><Dialog.Description>The agent will apply eligible Plans automatically. It never applies a Plan that includes a Hit or a Chip.</Dialog.Description><div className="dialog-actions"><Dialog.Close asChild><button type="button" className="button-secondary">Cancel</button></Dialog.Close><button type="button" className="button-primary" onClick={() => { setConfirmAutoApply(false); void save({ auto_apply_unapproved: true }); }}>Turn on auto-apply</button></div></Dialog.Content></Dialog.Portal></Dialog.Root>
   </section>;
+}
+
+const providerStatusLabel = {
+  available: "Available",
+  cli_missing: "CLI missing",
+  not_logged_in: "Sign-in required",
+  token_expired: "Sign-in expired",
+  usage_limit: "Usage limit reached",
+  timed_out: "Timed out",
+  unavailable: "Check failed",
+};
+
+type SubscriptionStatus = Record<"claude" | "codex", keyof typeof providerStatusLabel>;
+
+function LlmStatus() {
+  const [statuses, setStatuses] = useState<SubscriptionStatus | null>(null);
+  // Each subscription gets up to 45 seconds to answer; the backend reports each one as it does.
+  const checking = useServerAction("llm-check", {
+    title: "Checking subscriptions",
+    firstStep: "Asking Claude Code and Codex for a one-word reply…",
+  });
+
+  async function check() {
+    setStatuses(null);
+    try {
+      setStatuses(await checking.run(() => api<SubscriptionStatus>("/settings/llm-status", { method: "POST" }), {
+        success: "Checked.",
+        failure: () => "Could not check the subscriptions. Try again.",
+      }));
+    } catch { /* shown in the progress */ }
+  }
+
+  return <div className="agent-status">
+    <strong>LLM subscriptions</strong>
+    <div aria-live="polite">
+      {statuses && <>
+        <div>Claude Code · {providerStatusLabel[statuses.claude]}</div>
+        <div>Codex · {providerStatusLabel[statuses.codex]}</div>
+        {Object.values(statuses).some((s) => s === "not_logged_in" || s === "token_expired") &&
+          <p className="hint">Run <code>make llm-login</code> to set up or renew sign-in.</p>}
+      </>}
+    </div>
+    {checking.view && checking.view.status !== "succeeded" && <ActionProgress {...checking.view} completedNoun="step" />}
+    <BusyButton className="button-secondary" busy={checking.busy} busyLabel="Checking subscriptions…" onClick={() => void check()}>
+      Check subscriptions
+    </BusyButton>
+  </div>;
 }
 
 function Strategy({ prefs, presets, help, setHelp, onText, onTextBlur, onPreset }: { prefs: Preferences; presets: Preset[]; help: string | null; setHelp: (key: string | null) => void; onText: (text: string) => void; onTextBlur: () => void; onPreset: (key: string) => void }) {

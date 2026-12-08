@@ -1,0 +1,37 @@
+.action-progress { display: grid; gap: .4rem; padding: .8rem 1rem; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); overflow-wrap: anywhere; }
+.action-progress.is-failed { border-color: var(--danger); }
+.action-progress.is-succeeded { border-color: var(--success); }
+.action-progress-heading { display: flex; align-items: center; gap: .55rem; }
+.action-progress-heading > h2, .action-progress-heading > h3, .action-progress-heading > strong { margin: 0; font-size: 1rem; font-weight: 700; line-height: 1.3; }
+.action-progress-heading > :last-child:not(:first-child):not(h2, h3, strong) { margin-left: auto; flex-shrink: 0; color: var(--muted); font-size: .875rem; }
+.action-progress p, .action-progress ul { margin: 0; }
+.action-progress p, .action-progress details { color: var(--muted); font-size: .875rem; }
+.action-progress.is-failed .action-progress-detail { color: var(--danger); font-weight: 600; }
+.action-progress.is-succeeded .action-progress-detail { color: var(--success); font-weight: 600; }
+.action-progress ul { padding-left: 1.25rem; list-style: disc; }
+.action-progress-meter { display: flex; align-items: center; gap: .75rem; font-size: .875rem; font-variant-numeric: tabular-nums; color: var(--muted); }
+.action-progress-track { flex: 1; height: .5rem; overflow: hidden; border-radius: 999px; background: var(--accent); }
+.action-progress-track > span { display: block; height: 100%; border-radius: inherit; background: var(--primary); transition: width .45s ease; }
+.action-progress.is-failed .action-progress-track > span { background: var(--danger); }
+.action-progress.is-succeeded .action-progress-track > span { background: var(--success); }
+.action-progress-track:not([aria-valuenow]) > span { width: 30%; animation: action-progress-slide 1.6s ease-in-out infinite alternate; }
+.action-progress summary { width: fit-content; min-height: 1.5rem; cursor: pointer; }
+.action-progress details[open] + .action-progress-latest { display: none; }
+
+.spinner { display: inline-block; flex-shrink: 0; width: 1em; height: 1em; border: 2px solid currentColor; border-right-color: transparent; border-radius: 50%; animation: spinner-turn .8s linear infinite; }
+.action-progress-heading .spinner { color: var(--primary); }
+.busy-button { display: inline-flex; align-items: center; justify-content: center; gap: .5rem; }
+.busy-button[aria-busy="true"] { cursor: progress; }
+
+@keyframes action-progress-slide { to { transform: translateX(233.33%); } }
+@keyframes spinner-turn { to { transform: rotate(360deg); } }
+
+@media (prefers-reduced-motion: reduce) {
+  .action-progress-track > span { transition: none; }
+  .action-progress-track:not([aria-valuenow]) > span {
+    width: 100%;
+    animation: none;
+    background: repeating-linear-gradient(135deg, var(--primary) 0 4px, var(--accent) 4px 10px);
+  }
+  .spinner { animation-duration: 2.4s; }
+}

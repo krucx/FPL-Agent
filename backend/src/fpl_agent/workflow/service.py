@@ -1,7 +1,7 @@
 """The workflow as the app and the CLI use it: real defaults, one Run at a time.
 
 Defaults: the Snapshot comes from the FPL API; the owner's team (selling prices, bank, free
-transfers) comes from signed-in `my-team`, with `team.json` as the missing-login fallback; LLM
+transfers) comes from signed-in `my-team`, without which a Run pauses at Data; LLM
 calls go to Claude Code, then Codex (ADR 0002), unless `llm.json` in the data dir says otherwise.
 """
 
@@ -12,15 +12,15 @@ import re
 import threading
 from collections.abc import Callable
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 
 from opentelemetry import trace
 from opentelemetry.trace import Tracer
 
 from fpl_agent.applier import (
     FplAccountReader,
-    MissingCredentials,
     configured_team_id_override,
     default_token_store,
 )
@@ -31,10 +31,13 @@ from fpl_agent.llm.router import Router
 from fpl_agent.odds_api import OddsApiSource
 from fpl_agent.plan import PlanRules, Team
 from fpl_agent.plan.cli import load_team
-from fpl_agent.retro import RETRO_NODE
+from fpl_agent.retro import RETRO_NODE, RetrospectiveService
+from fpl_agent.rules import gameweek_window
+from fpl_agent.run_data import Account, RunData, read_signed_account
 from fpl_agent.shadow import OddsSource
 from fpl_agent.shortlist import REASON_NODE, Reaction
 from fpl_agent.snapshot import Snapshot, SnapshotStore
+from fpl_agent.workflow.checkpoint import ApplyCheckpoint
 from fpl_agent.workflow.explain import NODE as EXPLAIN_NODE
 from fpl_agent.workflow.graph import (
     PriorsFetcher,
@@ -43,7 +46,6 @@ from fpl_agent.workflow.graph import (
     TeamSource,
     live_priors,
     live_snapshot,
-    new_run_id,
 )
 from fpl_agent.workflow.interpret import NODE as INTERPRET_NODE
 from fpl_agent.workflow.preferences import (
@@ -56,6 +58,7 @@ from fpl_agent.workflow.preferences import (
     with_hit_evidence,
 )
 from fpl_agent.workflow.store import AgentStore, Run
+from fpl_agent.workflow.store import RunInProgress as RunInProgress
 
 DEFAULT_CHAIN = [{"provider": "claude"}, {"provider": "codex"}]
 DEFAULT_LLM_CONFIG: dict[str, Any] = {
@@ -68,10 +71,6 @@ DEFAULT_LLM_CONFIG: dict[str, Any] = {
     "call_cap": 12,
     "retry_cap": 3,
 }
-
-
-class RunInProgress(Exception):
-    pass
 
 
 class InvalidPreferences(ValueError):
@@ -103,18 +102,9 @@ def team_file(path: Path) -> TeamSource:
     return fetch
 
 
-def signed_team_source(path: Path) -> TeamSource:
-    """Prefer signed-in my-team data, with `team.json` as the missing-login fallback."""
-    reader = FplAccountReader(default_token_store())
-    fallback = team_file(path)
-
-    def fetch(snap: Snapshot) -> Team:
-        try:
-            return reader.my_team(configured_team_id_override()).as_review_team()[0]
-        except MissingCredentials:
-            return fallback(snap)
-
-    return fetch
+def _signed_team(read_account: Callable[[], Account]) -> TeamSource:
+    """The squad of the signed-in account. No saved team stands in for it."""
+    return lambda _snap: read_account().team
 
 
 class WorkflowService:
@@ -124,6 +114,8 @@ class WorkflowService:
         *,
         fetch_snapshot: SnapshotSource | None = None,
         fetch_team: TeamSource | None = None,
+        account_reader: FplAccountReader | None = None,
+        read_account: Callable[[], Account] | None = None,
         fetch_used_chips: Callable[[], list[UsedChip] | None] | None = None,
         fetch_priors: PriorsFetcher | None = None,
         odds_source: OddsSource | None = None,
@@ -133,6 +125,9 @@ class WorkflowService:
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
         swipe_cutoff_hours: float = 4.0,
         review_swipes: bool = True,
+        review_strategy: bool = True,
+        retrospectives: RetrospectiveService | None = None,
+        retry_delay_s: float = 10.0,
     ) -> None:
         self.data_dir = Path(data_dir)
         self._tracer = tracer or trace.get_tracer("fpl_agent.workflow")
@@ -144,24 +139,52 @@ class WorkflowService:
         )
         if fetch_priors is None and fetch_snapshot is None:  # live data: fetch last season's too
             fetch_priors = live_priors(self.data_dir / "prior-cache")
+        if fetch_team is None:  # the signed-in team, which a Run cannot start without
+            if read_account is None:
+                reader = account_reader or FplAccountReader(default_token_store())
+                read_account = partial(read_signed_account, reader, configured_team_id_override())
+            fetch_team = _signed_team(read_account)
+        else:  # a Run given its own team source needs no FPL sign-in
+            read_account = None
         self.workflow = RecommendationWorkflow(
             store=self.store,
             snapshots=self.snapshots,
             fetch_snapshot=self._fetch_snapshot,
-            fetch_team=fetch_team or signed_team_source(self.data_dir / "team.json"),
+            fetch_team=fetch_team,
+            read_account=read_account,
             fetch_used_chips=fetch_used_chips,
             fetch_priors=fetch_priors,
             odds_source=odds_source or OddsApiSource(),
             router_factory=self.router_factory,
             tracer=self._tracer,
             review_swipes=review_swipes,
+            review_strategy=review_strategy,
+            retrospectives=retrospectives,
+            retry_delay_s=retry_delay_s,
             swipe_cutoff_hours=swipe_cutoff_hours,
             now=now,
         )
         self._background = background
-        self._lock = threading.Lock()
-        self._active: str | None = None
         self._now = now
+        # Set by the app: opens the review of a finished Plan before the owner asks for it.
+        self.prepare_review: Callable[[], bool] | None = None
+        self.workflow.ahead.schedule(self._prepare_next, background=background)
+
+    # ---- preparing ahead (#181) ---------------------------------------------------------
+
+    def prepare_ahead(self) -> None:
+        """The current Run moved or an input changed: prepare its next stage again."""
+        self.workflow.ahead.poke()
+
+    def _prepare_next(self) -> tuple[str, list[str]] | None:
+        run = self.store.latest_run()
+        if run is None:
+            return None
+        if run.status == "paused":
+            return run.run_id, self.workflow.prepare(run.run_id)
+        if run.status == "done" and self.prepare_review is not None and self.prepare_review():
+            return run.run_id, ["review"]
+        return None
 
     # ---- Preferences --------------------------------------------------------------------
 
@@ -182,6 +205,7 @@ class WorkflowService:
         if bad:
             raise InvalidPreferences(f"unknown positions: {bad}")
         self.store.save_preferences(prefs)
+        self.prepare_ahead()
         return self.preferences()
 
     def options(self) -> dict[str, Any]:
@@ -203,7 +227,7 @@ class WorkflowService:
         }
 
     def players_index(self) -> dict[str, Any]:
-        """Player facts and image codes from one latest Snapshot."""
+        """Player facts and image codes from one Snapshot, labelled with its time."""
         snap = self.current_snapshot()
         boot = snap.bootstrap
         teams = {t["id"]: t for t in boot["teams"]}
@@ -260,7 +284,7 @@ class WorkflowService:
         the latest finished Run for that Gameweek, else the saved Preferences without the
         strategy text (presets and explicit settings only)."""
         snap = self.current_snapshot()
-        run = self.store.latest_run()
+        run = self.store.latest_run(projections=False)
         gw = snap.gameweek
         if run is not None and run.status == "done" and run.rules and run.gameweek == gw:
             return to_plan_rules(run.rules)
@@ -272,7 +296,7 @@ class WorkflowService:
         """What the review's Plan had to fall back on, for the Approve screen's warnings: the
         latest Run's notices, or why its rules could not be used."""
         snap = self.current_snapshot()
-        run = self.store.latest_run()
+        run = self.store.latest_run(projections=False)
         if run is None or run.gameweek not in (None, snap.gameweek):
             if self.store.load_preferences().strategy.strip():
                 return [
@@ -292,109 +316,184 @@ class WorkflowService:
         )
 
     def current_snapshot(self) -> Snapshot:
-        """Fetch validated FPL data for an app view; saved Run snapshots are audit/resume data."""
-        return self._fetch_snapshot()
+        """The FPL data app views show: the current Run's Snapshot while its Gameweek is open,
+        otherwise a validated live fetch."""
+        run = self.current_run_data()
+        return self._fetch_snapshot() if run is None else run.snapshot
+
+    def current_run_data(self) -> RunData | None:
+        """What the latest Run read from FPL, until its Gameweek's Deadline passes."""
+        run = self.store.latest_run(projections=False)
+        data = None if run is None else self.workflow.run_data(run.run_id)
+        if data is None or gameweek_window(data.snapshot.bootstrap, now=self._now()).opening:
+            return None
+        return data
 
     # ---- Runs ---------------------------------------------------------------------------
 
     def start_run(self, *, rules_override: dict[str, Any] | None = None) -> str:
-        with self._lock:
-            if self._active is not None:
-                raise RunInProgress(self._active)
-            run_id = self._active = new_run_id()
-        if self._background:
-            threading.Thread(target=self._run, args=(run_id, rules_override), daemon=True).start()
-        else:
-            self._run(run_id, rules_override)
-        return run_id
-
-    def _run(self, run_id: str, rules_override: dict[str, Any] | None = None) -> None:
+        lease = self.store.acquire_execution()
         try:
-            self.workflow.run(run_id, rules_override=rules_override)
-        finally:
-            with self._lock:
-                self._active = None
+            run_id = self.workflow.start(rules_override=rules_override)
+            self._dispatch(lease, lambda: self.workflow.run_started(run_id))
+            return run_id
+        except BaseException:
+            lease.close()
+            raise
 
-    def submit_swipes(self, run_id: str, reactions: list[Reaction]) -> dict[str, Any]:
-        run = self.workflow.submit_swipes(run_id, reactions)
-        self.store.save_run(run)
-        return run.to_dict()
+    def retry_run(self, run_id: str) -> None:
+        lease = self.store.acquire_execution()
+        try:
+            self.workflow.prepare_retry(run_id)
+            self._dispatch(lease, lambda: self.workflow.resume(run_id))
+        except BaseException:
+            lease.close()
+            raise
+
+    def get_apply_checkpoint(self, run_id: str) -> ApplyCheckpoint | None:
+        return self.workflow.get_apply_checkpoint(run_id)
+
+    def save_apply_checkpoint(self, run_id: str, checkpoint: ApplyCheckpoint) -> None:
+        with self.store.acquire_execution():
+            self.workflow.save_apply_checkpoint(run_id, checkpoint)
+
+    def latest_run_record(self) -> Run | None:
+        return self.store.latest_run()
+
+    def clear_apply_checkpoint(self, run_id: str) -> None:
+        with self.store.acquire_execution():
+            self.workflow.clear_apply_checkpoint(run_id)
+
+    def _dispatch(self, lease: IO[bytes], work: Callable[[], Run]) -> None:
+        def execute() -> None:
+            with lease:
+                work()
+            self.prepare_ahead()
+
+        if self._background:
+            threading.Thread(target=execute, daemon=True).start()
+        else:
+            execute()
+
+    def choose_strategy(
+        self, run_id: str, override: dict[str, Any] | None, *, bypass: bool = False
+    ) -> dict[str, Any]:
+        """Answer the Strategy wait, or revisit Strategy and recompute Swipes and the Plan."""
+        lease = self.store.acquire_execution()
+        try:
+            waiting = self.workflow.choose_strategy(run_id, override, bypass=bypass)
+            work = self.workflow.resume if waiting else self.workflow.run_started
+            self._dispatch(lease, lambda: work(run_id))
+        except BaseException:
+            lease.close()
+            raise
+        return self.store.get_run(run_id).to_view()  # type: ignore[union-attr]
+
+    def resolve_prior_retrospective(self, run_id: str, *, bypass: bool) -> dict[str, Any]:
+        lease = self.store.acquire_execution()
+        try:
+            self.workflow.resolve_prior_retrospective(run_id, bypass=bypass)
+            self._dispatch(lease, lambda: self.workflow.resume(run_id))
+        except BaseException:
+            lease.close()
+            raise
+        return self.store.get_run(run_id).to_view()  # type: ignore[union-attr]
+
+    def submit_swipes(
+        self, run_id: str, reactions: list[Reaction], *, acknowledged: bool = False
+    ) -> dict[str, Any]:
+        """Continue to the Plan. Leaving cards unreviewed needs the owner's acknowledgement;
+        the Plan then uses the agent's Shortlist for them."""
+        with self.store.acquire_execution():
+            if not acknowledged:
+                self.workflow.save_swipes(run_id, reactions)
+                left = self.workflow.unreviewed_cards(run_id)
+                if left:
+                    raise ValueError(
+                        f"{left} Shortlist cards are not reviewed; acknowledge continuing "
+                        "without them"
+                    )
+            run = self.workflow.submit_swipes(run_id, reactions)
+        self.prepare_ahead()
+        return run.to_view()
 
     def save_swipes(self, run_id: str, reactions: list[Reaction]) -> dict[str, Any]:
-        existing = self.store.get_run(run_id)
-        if existing is None:
-            raise ValueError("unknown Run")
-        if existing.approved:
-            raise ValueError("this Plan is approved; Shortlist reactions are locked")
-        if existing.status == "done" and existing.plan:
-            run = self.workflow.reopen_swipes(run_id, reactions)
-        else:
-            run = self.workflow.save_swipes(run_id, reactions)
-        self.store.save_run(run)
-        return run.to_dict()
-
-    def mark_gameweek_approved(self, gameweek: int) -> None:
-        run = self.store.latest_run()
-        if run and run.gameweek == gameweek:
-            run.approved = True
+        with self.store.acquire_execution():
+            existing = self.store.get_run(run_id)
+            if existing is None:
+                raise ValueError("unknown Run")
+            unverified = (existing.apply_outcome or {}).get("phase") == "before_write"
+            if existing.plan and (existing.status == "done" or unverified):
+                run = self.workflow.reopen_swipes(run_id, reactions)
+            else:
+                run = self.workflow.save_swipes(run_id, reactions)
             self.store.save_run(run)
+        self.prepare_ahead()
+        return run.to_view()
 
-    def continue_swipe(self, run_id: str) -> dict[str, Any]:
-        return self.submit_swipes(run_id, [])
+    def continue_swipe(self, run_id: str, *, acknowledged: bool = False) -> dict[str, Any]:
+        """Continue a paused Run: run Data again, or use the reactions saved so far."""
+        if self.workflow.waiting_at_data(run_id):
+            return self._continue_data(run_id)
+        run = self.store.get_run(run_id)
+        saved = [Reaction(**r) for r in (run.swipes if run else [])]
+        return self.submit_swipes(run_id, saved, acknowledged=acknowledged)
+
+    def _continue_data(self, run_id: str) -> dict[str, Any]:
+        lease = self.store.acquire_execution()
+        try:
+            self.workflow.confirm_data(run_id)
+            self._dispatch(lease, lambda: self.workflow.resume(run_id))
+        except BaseException:
+            lease.close()
+            raise
+        return self.store.get_run(run_id).to_view()  # type: ignore[union-attr]
 
     def continue_overdue_swipes(self, now: datetime | None = None) -> list[str]:
         """Resume Swipe Runs past their Snapshot-based cutoff; safe to call repeatedly."""
         now = now or self._now()
         if now.tzinfo is None:
             raise ValueError("now must include a timezone")
-        continued: list[str] = []
-        for run_id in self.store.unfinished_runs():
-            cutoff = self.workflow.swipe_cutoff(run_id)
-            if cutoff is not None and cutoff <= now:
-                with self._lock:
-                    if self._active is not None:
-                        break
-                    self._active = run_id
-                try:
+        try:
+            with self.store.acquire_execution():
+                pending = self.store.unfinished_runs()
+                if not pending:
+                    return []
+                run_id = pending[0]
+                cutoff = self.workflow.swipe_cutoff(run_id)
+                if cutoff is not None and cutoff <= now:
                     self.workflow.resume(run_id)
-                    continued.append(run_id)
-                finally:
-                    with self._lock:
-                        self._active = None
-        return continued
+                    self.prepare_ahead()
+                    return [run_id]
+        except RunInProgress:
+            pass
+        return []
 
     def resume_unfinished(self) -> None:
-        """After a restart, finish any Run that was cut off part-way (one Run at a time)."""
-        pending = [
-            rid for rid in self.store.unfinished_runs() if self.workflow.swipe_cutoff(rid) is None
-        ]
-        with self._lock:
-            if not pending or self._active is not None:
+        """Restore the current Run's wait or resume work interrupted by shutdown."""
+        try:
+            lease = self.store.acquire_execution()
+        except RunInProgress:
+            return
+        try:
+            pending = self.store.unfinished_runs()
+            if pending and not self.workflow.restore_wait(pending[0]):
+                run_id = pending[0]
+                self._dispatch(lease, lambda: self.workflow.resume(run_id))
                 return
-            self._active = pending[0]
-
-        def work() -> None:
-            try:
-                for run_id in pending:
-                    self.workflow.resume(run_id)
-            finally:
-                with self._lock:
-                    self._active = None
-
-        if self._background:
-            threading.Thread(target=work, daemon=True).start()
-        else:
-            work()
+        except BaseException:
+            lease.close()
+            raise
+        lease.close()
+        self.prepare_ahead()
 
     def get_run(self, run_id: str) -> dict[str, Any] | None:
-        run = self.store.get_run(run_id)
-        if run is None and run_id == self._active:
-            return {"run_id": run_id, "status": "running"}
-        return None if run is None else run.to_dict()
+        run = self.store.get_run(run_id, projections=False)
+        return None if run is None else run.to_view()
 
     def latest_run(self) -> dict[str, Any] | None:
-        run: Run | None = self.store.latest_run()
-        return None if run is None else run.to_dict()
+        run: Run | None = self.store.latest_run(projections=False)
+        return None if run is None else run.to_view()
 
     def metrics_summary(self) -> dict[str, Any]:
         runs = self.store.list_runs()

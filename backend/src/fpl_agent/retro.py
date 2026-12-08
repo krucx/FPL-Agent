@@ -2,26 +2,41 @@
 
 from __future__ import annotations
 
+import builtins
+import contextlib
 import json
 import os
 import re
+import sqlite3
 import threading
 import uuid
 from collections import defaultdict
 from collections.abc import Callable
-from dataclasses import asdict, is_dataclass
+from dataclasses import asdict, is_dataclass, replace
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Protocol, cast
+from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
 
 from fpl_agent.applier import LOGIN_HINT, InvalidGrant
 from fpl_agent.fpl_client import FplClient, FplResponse
 from fpl_agent.llm.grounding import check_grounding
 from fpl_agent.llm.prompts import load_prompt
 from fpl_agent.progress import RETROSPECTIVE_STAGES, progress_for
+from fpl_agent.retro_baseline import baseline_report
+from fpl_agent.retro_choices import (
+    actual_choices,
+    approved_choices,
+    compare_choices,
+    projected_points,
+    recommended_choices,
+)
 from fpl_agent.rules import is_final
 from fpl_agent.shortlist.store import list_swipes
 from fpl_agent.snapshot import Snapshot
 from fpl_agent.workflow.lessons import Lesson
+
+if TYPE_CHECKING:
+    from fpl_agent.workflow.store import AgentStore
 
 RETRO_NODE = "retrospective"
 RETRO_SCHEMA: dict[str, Any] = {
@@ -95,7 +110,7 @@ def compare_gameweek(
     bench_points = sum(points.get(pid, 0) for pid in bench_ids)
     hist = picks.get("entry_history", {})
     hit_cost = int(hist.get("event_transfers_cost", 0))
-    active_chip = hist.get("active_chip")
+    active_chip = picks.get("active_chip") or hist.get("active_chip")
     chip_points: int | None = (
         sum(
             points.get(p["element"], 0) * p.get("multiplier", 1)
@@ -303,8 +318,6 @@ def derive_lessons(
             continue
         factor = sum(sum(values) / len(values) for values in by_gw.values()) / len(by_gw)
         factor = max(-0.15, min(0.15, factor))
-        from typing import cast
-
         lessons.append(
             Lesson(
                 id=f"retro-{scope}-{target}",
@@ -328,8 +341,16 @@ class GameweekNotFinishedError(ValueError):
         super().__init__(f"Gameweek points are not final. {self.message}")
 
 
+class NoChoicesError(ValueError):
+    """Neither the owner nor the agent recorded a choice for the Gameweek."""
+
+    def __init__(self, gameweek: int) -> None:
+        self.message = f"There are no choices to review for Gameweek {gameweek}."
+        super().__init__(self.message)
+
+
 class RetrospectiveService:
-    """Public FPL data source and persistent retrospective view model."""
+    """One Retrospective per finished Gameweek: generated once, then reviewed by the owner."""
 
     def __init__(
         self,
@@ -341,7 +362,13 @@ class RetrospectiveService:
         router_factory: Any = None,
         swipe_source: SwipeSource | None = None,
         prompt_version: str | None = None,
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
     ):
+        self._now = now
+        # Generation is serial, so a Gameweek is never generated twice; the saved reports have
+        # their own lock so Done never waits for a generation.
+        self._generation_lock = threading.Lock()
+        self._file_lock = threading.Lock()
         self.data_dir = Path(data_dir)
         self.client = client or FplClient()
         self.entry_id = entry_id
@@ -356,24 +383,143 @@ class RetrospectiveService:
         self._jobs: dict[str, dict[str, Any]] = {}
         self._jobs_lock = threading.Lock()
 
+    def status(self, gameweek: int) -> dict[str, Any]:
+        """Where this Gameweek's Retrospective stands. Reading it changes nothing."""
+        job_id = None
+        saved = self._saved(gameweek)
+        if saved is not None:
+            state = "done" if saved.get("reviewed_at") else "review"
+        else:
+            with self._jobs_lock:
+                job_id = self._running_job(gameweek)
+            if job_id is not None:
+                state = "generating"
+            else:
+                try:
+                    self._require_eligible(gameweek, self.client.get("/bootstrap-static/").body)
+                    state = "ready"
+                except GameweekNotFinishedError:
+                    state = "not_final"
+                except NoChoicesError:
+                    state = "not_eligible"
+        return {"gameweek": gameweek, "state": state, "job_id": job_id}
+
+    def mark_done(self, gameweek: int) -> dict[str, Any]:
+        """The owner's explicit Done: the only thing that records a review."""
+        with self._file_lock:
+            docs = self.list()
+            doc = next((item for item in docs if item["gameweek"] == gameweek), None)
+            if doc is None:
+                raise KeyError(f"Gameweek {gameweek} has no Retrospective yet")
+            if not doc.get("reviewed_at"):
+                doc["reviewed_at"] = self._now().isoformat()
+                self._write(docs)
+            return doc
+
+    def is_reviewed(self, gameweek: int) -> bool:
+        return bool((self._saved(gameweek) or {}).get("reviewed_at"))
+
     def start_run(self, gameweek: int) -> str:
-        self._require_final(gameweek, self.client.get("/bootstrap-static/").body)
-        job_id = uuid.uuid4().hex[:12]
+        if self._saved(gameweek) is None:
+            self._require_eligible(gameweek, self.client.get("/bootstrap-static/").body)
+        return self._start_job(gameweek)
+
+    def start_prior_review(self, snapshot: Snapshot) -> Literal["unavailable", "pending", "done"]:
+        """Open the previous Gameweek's pending review using the planning Run's finality data."""
+        gameweek = snapshot.gameweek - 1
+        if gameweek < 1:
+            return "unavailable"
+        try:
+            self._require_final(gameweek, snapshot.bootstrap)
+        except GameweekNotFinishedError:
+            return "unavailable"
+        saved = self._saved(gameweek)
+        if saved is not None:
+            return "done" if saved.get("reviewed_at") else "pending"
+        if not self._has_choices(gameweek):
+            return "unavailable"
+        self._start_job(gameweek)
+        return "pending"
+
+    def lessons_excluding(self, store: AgentStore, gameweek: int) -> builtins.list[Lesson]:
+        """Keep the stored settings and derive adjustments without this Gameweek's evidence."""
+        with self._file_lock:
+            stored = store.load_lessons()
+            docs = self.list()
+        if not any(doc["gameweek"] == gameweek for doc in docs):
+            return stored
+        evidence = [doc for doc in docs if doc["gameweek"] != gameweek]
+        derived = {
+            lesson.id: lesson
+            for lesson in derive_lessons(
+                evidence, current_gw=max((doc["gameweek"] for doc in evidence), default=0)
+            )
+        }
+        retrospective_ids = {lesson["id"] for doc in docs for lesson in doc.get("lessons", [])}
+        return [
+            replace(derived[lesson.id], enabled=lesson.enabled) if lesson.id in derived else lesson
+            for lesson in stored
+            if lesson.id in derived or lesson.id not in retrospective_ids
+        ]
+
+    def _start_job(self, gameweek: int) -> str:
+        job_id, created = self._open_job(gameweek)
+        if created:
+            threading.Thread(target=self._run_job, args=(job_id, gameweek), daemon=True).start()
+        return job_id
+
+    def _open_job(self, gameweek: int) -> tuple[str, bool]:
         with self._jobs_lock:
+            prior = next(
+                (job for job in reversed(self._jobs.values()) if job["gameweek"] == gameweek),
+                None,
+            )
+            if prior and prior["status"] == "running":
+                return prior["job_id"], False
+            attempt = 1
+            if prior is not None and prior["status"] == "failed":
+                # Scheduled retries may repeat for a while. Reuse the Run ID and put the
+                # refreshed entry at the end so the shared view selects it as the latest.
+                job_id = prior["job_id"]
+                attempt = prior["attempt"] + 1
+                del self._jobs[job_id]
+            else:
+                job_id = uuid.uuid4().hex[:12]
             self._jobs[job_id] = {
                 "job_id": job_id,
+                "gameweek": gameweek,
+                "attempt": attempt,
                 "status": "running",
                 "progress": progress_for(RETROSPECTIVE_STAGES, "fetch results", 0),
             }
-        threading.Thread(target=self._run_job, args=(job_id, gameweek), daemon=True).start()
-        return job_id
+        return job_id, True
+
+    def _running_job(self, gameweek: int) -> str | None:
+        return next(
+            (
+                job_id
+                for job_id, job in self._jobs.items()
+                if job["gameweek"] == gameweek and job["status"] == "running"
+            ),
+            None,
+        )
 
     def job_status(self, job_id: str) -> dict[str, Any] | None:
         with self._jobs_lock:
             job = self._jobs.get(job_id)
             return None if job is None else dict(job)
 
-    def _run_job(self, job_id: str, gameweek: int) -> None:
+    def progress_runs(self) -> list[dict[str, Any]]:
+        with self._jobs_lock:
+            # Keep active work visible and retain the latest result for the viewed Gameweek.
+            latest: dict[int, dict[str, Any]] = {}
+            for job in reversed(self._jobs.values()):
+                latest.setdefault(job["gameweek"], dict(job))
+            return list(latest.values())
+
+    def _run_job(
+        self, job_id: str, gameweek: int, *, raise_on_failure: bool = False
+    ) -> dict[str, Any] | None:
         completed = 0
 
         def report(stage: str) -> None:
@@ -388,7 +534,7 @@ class RetrospectiveService:
             report(stage)
 
         try:
-            self.run(gameweek, on_stage=report, on_stage_complete=finish_stage)
+            result = self.run(gameweek, on_stage=report, on_stage_complete=finish_stage)
             with self._jobs_lock:
                 self._jobs[job_id].update(
                     status="done",
@@ -399,21 +545,40 @@ class RetrospectiveService:
                         "state": "complete",
                     },
                 )
+            return result
         except Exception as error:
             with self._jobs_lock:
                 job = self._jobs[job_id]
                 job.update(status="failed", error=f"Retrospective failed ({type(error).__name__}).")
                 job["progress"] = {**job["progress"], "state": "failed"}
+            if raise_on_failure:
+                raise
+            return None
 
     def run_finalized(self) -> list[dict[str, Any]]:
-        """Run any newly final Gameweeks; safe for a scheduler to call repeatedly."""
-        events = self.client.get("/bootstrap-static/").body.get("events", [])
-        completed = {int(item["gameweek"]) for item in self.list()}
+        """Generate what is final, eligible and missing; safe to call repeatedly.
+
+        Reads saved Runs only: it starts no Run and never touches the current checkpoint.
+        One Gameweek that cannot be generated does not hold back the others.
+        """
+        boot = self.client.get("/bootstrap-static/").body
         results = []
-        for event in events:
+        failure: Exception | None = None
+        for event in boot.get("events", []):
             gw = int(event["id"])
-            if event.get("finished") and event.get("data_checked") and gw not in completed:
-                results.append(self.run(gw))
+            if not is_final(event) or self._saved(gw) is not None or not self._has_choices(gw):
+                continue
+            job_id, created = self._open_job(gw)
+            if not created:
+                continue
+            try:
+                result = self._run_job(job_id, gw, raise_on_failure=True)
+                assert result is not None
+                results.append(result)
+            except Exception as error:
+                failure = failure or error
+        if failure is not None:
+            raise failure
         return results
 
     def start_auto(self, *, interval_s: float = 900) -> None:
@@ -456,6 +621,19 @@ class RetrospectiveService:
         on_stage: Callable[[str], None] | None = None,
         on_stage_complete: Callable[[str], None] | None = None,
     ) -> dict[str, Any]:
+        """Generate this Gameweek's Retrospective, or return the one already saved."""
+        with self._generation_lock:
+            saved = self._saved(gameweek)
+            if saved is not None:
+                return saved
+            return self._generate(gameweek, on_stage, on_stage_complete)
+
+    def _generate(
+        self,
+        gameweek: int,
+        on_stage: Callable[[str], None] | None,
+        on_stage_complete: Callable[[str], None] | None,
+    ) -> dict[str, Any]:
         def stage(name: str) -> None:
             if on_stage:
                 on_stage(name)
@@ -466,7 +644,7 @@ class RetrospectiveService:
 
         stage("fetch results")
         boot = self.client.get("/bootstrap-static/").body
-        self._require_final(gameweek, boot)
+        self._require_eligible(gameweek, boot)
         eid = self.entry_id or (
             self.entry_id_provider()
             if self.entry_id_provider is not None
@@ -489,17 +667,18 @@ class RetrospectiveService:
             points.get(int(t["element_in"]), 0) - points.get(int(t["element_out"]), 0)
             for t in gw_transfers
         )
-        run = self._run_for_gw(gameweek)
-        plan = run.get("plan") if run else None
+        run = next((r for r in self._runs(gameweek) if r.get("plan")), None)
+        projected = projected_points(run, gameweek)
+        plan = {**run["plan"], "projected_points": projected} if run else None
         positions = {int(p["id"]): int(p["element_type"]) for p in boot.get("elements", [])}
         player_names = {int(p["id"]): str(p["web_name"]) for p in boot.get("elements", [])}
-        approvals = self._approvals(gameweek)
+        approval = self._approval(gameweek)
         doc = compare_gameweek(
             gameweek=gameweek,
             live=live,
             picks=picks,
             plan=plan,
-            recommended=approvals or plan,
+            recommended=plan,
             final_points=score,
             projections=run.get("projections") if run else None,
             positions=positions,
@@ -507,7 +686,28 @@ class RetrospectiveService:
             swipes=self.swipe_source.list_swipes(gameweek),
             player_names=player_names,
         )
+        for key in ("chosen", "best"):
+            doc["captain"][f"{key}_name"] = player_names.get(doc["captain"][key])
+        doc["decisions"] = compare_choices(
+            recommended=recommended_choices(run),
+            approved=approved_choices(approval),
+            actual=actual_choices(picks, gw_transfers),
+            applied=approval is not None and self._applied(approval.get("plan_id")),
+            names=player_names,
+        )
         doc["hit"]["gain"] = transfer_gain
+        doc["actual_net_points"] = score - doc["hit"]["cost"]
+        doc["baseline_comparison"] = baseline_report(
+            bootstrap=boot,
+            live=live,
+            run=run,
+            approval=approval,
+            # The FPL result is the Plan's only when FPL was read back and still matches it.
+            fpl_result=(doc["actual_net_points"], doc["hit"]["cost"])
+            if doc["decisions"]["plan_status"] == "applied"
+            and not doc["decisions"]["changed"]["actual"]
+            else None,
+        )
         complete("compare")
         stage("explain")
         if self.router_factory is not None:
@@ -525,38 +725,64 @@ class RetrospectiveService:
                 allowed = [float(x) for x in re.findall(r"\d+(?:\.\d+)?", json.dumps(doc))]
                 prompt = load_prompt("retrospective", self.prompt_version)
                 user_prompt, system_prompt = prompt.render({"comparison_json": json.dumps(doc)})
-                narrative = (
-                    self.router_factory()
-                    .call(
-                        RETRO_NODE,
-                        user_prompt,
-                        prompt_version=f"{prompt.name}-{prompt.version}",
-                        prompt_name=prompt.name,
-                        grounding_retry_template=prompt.grounding_retry_template,
-                        system=system_prompt,
-                        schema=RETRO_SCHEMA,
-                        validator=lambda out: check_grounding(out, snap, allowed_numbers=allowed),
-                    )
-                    .data
+                version = f"{prompt.name}-{prompt.version}"
+                result = self.router_factory().call(
+                    RETRO_NODE,
+                    user_prompt,
+                    prompt_version=version,
+                    prompt_name=prompt.name,
+                    grounding_retry_template=prompt.grounding_retry_template,
+                    system=system_prompt,
+                    schema=RETRO_SCHEMA,
+                    validator=lambda out: check_grounding(out, snap, allowed_numbers=allowed),
                 )
-                doc["narrative"] = {**narrative, "source": "llm"}
+                doc["narrative"] = {
+                    **result.data,
+                    "source": "llm",
+                    "prompt_version": version,
+                    "inputs_hash": result.inputs_hash,
+                }
             except Exception:
                 pass  # deterministic comparison remains available without a narrative
         complete("explain")
         stage("save lessons")
-        path = self.data_dir / "retrospectives.json"
-        prior = json.loads(path.read_text()) if path.exists() else []
-        prior = [x for x in prior if x["gameweek"] != gameweek] + [doc]
-        prior = sorted(prior, key=lambda x: x["gameweek"])
-        path.write_text(json.dumps(prior))
-        if (self.data_dir / "agent.db").exists():
-            from fpl_agent.workflow.store import AgentStore
-
-            store = AgentStore(self.data_dir / "agent.db")
-            for lesson in derive_lessons(prior, current_gw=gameweek):
-                store.save_lesson(lesson)
+        doc["generated_at"] = self._now().isoformat()
+        doc["reviewed_at"] = None
+        with self._file_lock:
+            docs = sorted([*self.list(), doc], key=lambda x: x["gameweek"])
+            doc["lessons"] = [asdict(lesson) for lesson in self._save_lessons(docs)]
+            self._write(docs)
         complete("save lessons")
-        return doc
+        return cast("dict[str, Any]", json.loads(json.dumps(doc)))  # exactly as saved
+
+    def _save_lessons(self, docs: list[dict[str, Any]]) -> list[Lesson]:
+        """Lessons need no approval: the Lessons setting decides whether they influence Plans."""
+        # Expiry counts from the newest reviewed Gameweek, even when an older one is done late.
+        lessons = derive_lessons(docs, current_gw=max(int(x["gameweek"]) for x in docs))
+        if not (self.data_dir / "agent.db").exists():
+            return lessons
+        from fpl_agent.workflow.store import AgentStore
+
+        store = AgentStore(self.data_dir / "agent.db")
+        existing = {lesson.id: lesson.enabled for lesson in store.load_lessons()}
+        default = bool(store.get_setting("lessons_enabled", True))
+        lessons = [replace(x, enabled=existing.get(x.id, default)) for x in lessons]
+        for lesson in lessons:
+            store.save_lesson(lesson)
+        return lessons
+
+    def _require_eligible(self, gameweek: int, boot: dict[str, Any]) -> None:
+        """Final results, and a choice by the owner or the agent to review."""
+        self._require_final(gameweek, boot)
+        if not self._has_choices(gameweek):
+            raise NoChoicesError(gameweek)
+
+    def _has_choices(self, gameweek: int) -> bool:
+        return (
+            any(r.get("plan") or r.get("strategy_override") for r in self._runs(gameweek))
+            or self._approval(gameweek) is not None
+            or bool(self.swipe_source.list_swipes(gameweek))
+        )
 
     @staticmethod
     def _require_final(gameweek: int, boot: dict[str, Any]) -> None:
@@ -566,9 +792,19 @@ class RetrospectiveService:
 
     def list(self) -> list[dict[str, Any]]:
         path = self.data_dir / "retrospectives.json"
-        from typing import cast
+        if not path.exists():
+            return []
+        return cast("builtins.list[dict[str, Any]]", json.loads(path.read_text()))
 
-        return cast(list[dict[str, Any]], json.loads(path.read_text())) if path.exists() else []
+    def _saved(self, gameweek: int) -> dict[str, Any] | None:
+        return next((x for x in self.list() if x["gameweek"] == gameweek), None)
+
+    def _write(self, docs: builtins.list[dict[str, Any]]) -> None:
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        path = self.data_dir / "retrospectives.json"
+        partial = path.with_suffix(".json.tmp")
+        partial.write_text(json.dumps(docs))
+        partial.replace(path)
 
     def auto_error(self) -> str | None:
         path = self.data_dir / "retrospective-status.json"
@@ -576,23 +812,27 @@ class RetrospectiveService:
             return None
         return cast(dict[str, str], json.loads(path.read_text())).get("error")
 
-    def _run_for_gw(self, gw: int) -> dict[str, Any] | None:
+    def _runs(self, gameweek: int) -> builtins.list[dict[str, Any]]:
+        """This Gameweek's saved Runs, newest first."""
         path = self.data_dir / "agent.db"
         if not path.exists():
-            return None
-        import sqlite3
-
-        with sqlite3.connect(path) as db:
+            return []
+        with contextlib.closing(sqlite3.connect(path)) as db:
             rows = db.execute("SELECT doc FROM runs ORDER BY started_at DESC").fetchall()
-        for (raw,) in rows:
-            run = cast(dict[str, Any], json.loads(raw))
-            if run.get("gameweek") == gw and run.get("plan"):
-                return run
-        return None
+        runs = (cast("dict[str, Any]", json.loads(raw)) for (raw,) in rows)
+        return [run for run in runs if run.get("gameweek") == gameweek]
 
-    def _approvals(self, gw: int) -> dict[str, Any] | None:
-        path = self.data_dir / "approvals.jsonl"
+    def _approval(self, gameweek: int) -> dict[str, Any] | None:
+        rows = self._log("approvals.jsonl")
+        return next((r for r in reversed(rows) if r.get("gameweek") == gameweek), None)
+
+    def _applied(self, plan_id: Any) -> bool:
+        """FPL was read back and matched this approved Plan."""
+        events = self._log("apply-events.jsonl")
+        return any(e.get("plan_id") == plan_id and e.get("success") for e in events)
+
+    def _log(self, name: str) -> builtins.list[dict[str, Any]]:
+        path = self.data_dir / name
         if not path.exists():
-            return None
-        rows = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
-        return next((r for r in reversed(rows) if r.get("gameweek") == gw), None)
+            return []
+        return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]

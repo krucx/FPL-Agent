@@ -6,6 +6,7 @@ threads and a running workflow can share one file.
 
 from __future__ import annotations
 
+import fcntl
 import json
 import sqlite3
 from collections.abc import Iterator
@@ -13,14 +14,32 @@ from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import IO, Any, Literal, NotRequired, TypedDict
 
 from fpl_agent.telemetry import trace_url
 from fpl_agent.workflow.interpret import LastGood
 from fpl_agent.workflow.lessons import Lesson
+from fpl_agent.workflow.pause import Pause
 from fpl_agent.workflow.preferences import Preferences
 
 RunStatus = Literal["running", "paused", "done", "failed"]
+NotificationKind = Literal["run_succeeded", "run_failed", "run_paused", "retrospective_ready"]
+
+
+class WorkflowNotification(TypedDict):
+    id: str
+    kind: NotificationKind
+    gameweek: int | None
+    run_id: str | None
+    occurred_at: str
+    # A paused Run only: where it waits and the same words the progress card shows.
+    stage: NotRequired[str]
+    detail: NotRequired[str]
+    pause: NotRequired[Pause]
+
+
+class RunInProgress(Exception):
+    pass
 
 
 @dataclass
@@ -47,14 +66,32 @@ class Run:
     trace_url: str | None = None
     metrics: dict[str, Any] = field(default_factory=dict)
     outcome: dict[str, Any] | None = None
+    apply_outcome: dict[str, Any] | None = None
     finished_at: str | None = None
     elapsed_s: float | None = None
     progress: dict[str, Any] = field(default_factory=dict)
     chip_report: dict[str, Any] | None = None
+    # The Gameweek workflow stage needing attention and each stage's status (workflow.stages).
+    stage: str | None = None
+    stages: dict[str, str] = field(default_factory=dict)
+    # Data stage: each configured source's status and freshness.
+    sources: list[dict[str, Any]] = field(default_factory=list)
+    # A Gameweek-only Strategy override; None means the saved default applies.
+    strategy_override: dict[str, Any] | None = None
+    # The squad and transfer state the Run started from, for the no-transfer baseline.
+    pre_run_team: dict[str, Any] | None = None
+    prior_retrospective_gameweek: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         doc = asdict(self)
         doc["trace_url"] = self.trace_url or trace_url(self.trace_id)
+        return doc
+
+    def to_view(self) -> dict[str, Any]:
+        """What the app reads: the saved Run without every player's Projection, which only
+        the Retrospective uses (it reads the saved Run)."""
+        doc = self.to_dict()
+        del doc["projections"]
         return doc
 
 
@@ -63,6 +100,11 @@ CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS runs (
   run_id TEXT PRIMARY KEY, started_at TEXT NOT NULL, status TEXT NOT NULL, doc TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS run_notifications (
+  run_id TEXT NOT NULL, kind TEXT NOT NULL, gameweek INTEGER, occurred_at TEXT NOT NULL,
+  PRIMARY KEY(run_id, kind)
+);
+CREATE INDEX IF NOT EXISTS runs_by_start ON runs(started_at);
 CREATE TABLE IF NOT EXISTS lessons (id TEXT PRIMARY KEY, doc TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS swipes (
   run_id TEXT NOT NULL,
@@ -76,6 +118,10 @@ CREATE TABLE IF NOT EXISTS swipes (
   PRIMARY KEY(run_id, player_id)
 );
 """
+
+
+def _doc(projections: bool) -> str:
+    return "doc" if projections else "json_remove(doc, '$.projections')"
 
 
 class AgentStore:
@@ -113,7 +159,11 @@ class AgentStore:
 
     def load_preferences(self) -> Preferences:
         raw = self._get("preferences")
-        return Preferences() if raw is None else Preferences.model_validate(raw)
+        if raw is None:
+            return Preferences()
+        # Auto-apply was removed (#153): a stored legacy value has no effect and is dropped.
+        raw.pop("auto_apply_unapproved", None)
+        return Preferences.model_validate(raw)
 
     def save_preferences(self, prefs: Preferences) -> None:
         self._put("preferences", prefs.model_dump(mode="json"))
@@ -152,31 +202,87 @@ class AgentStore:
 
     # ---- Runs ---------------------------------------------------------------------------
 
+    def acquire_execution(self) -> IO[bytes]:
+        """Hold the lease while mutating the current Run, including across app processes."""
+        lease = self.path.with_suffix(".run.lock").open("ab")
+        try:
+            fcntl.flock(lease.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as e:
+            lease.close()
+            current = self.latest_run()
+            raise RunInProgress(current.run_id if current else "starting") from e
+        except BaseException:
+            lease.close()
+            raise
+        return lease
+
     def save_run(self, run: Run) -> None:
         with self._db() as db:
+            self.write_run(db, run)
+
+    @staticmethod
+    def write_run(db: sqlite3.Connection, run: Run) -> None:
+        db.execute(
+            "INSERT INTO runs VALUES (?, ?, ?, ?) ON CONFLICT(run_id) DO UPDATE SET "
+            "started_at = excluded.started_at, status = excluded.status, doc = excluded.doc",
+            (run.run_id, run.started_at, run.status, json.dumps(run.to_dict())),
+        )
+        # The outcome and its notification commit together. A retry can change the
+        # summary, but saving or resuming the same outcome keeps the original notice.
+        if run.finished_at is not None and run.status in ("done", "failed"):
+            kind = "run_succeeded" if run.status == "done" else "run_failed"
             db.execute(
-                "INSERT OR REPLACE INTO runs VALUES (?, ?, ?, ?)",
-                (run.run_id, run.started_at, run.status, json.dumps(run.to_dict())),
+                "INSERT INTO run_notifications VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(run_id, kind) DO NOTHING",
+                (run.run_id, kind, run.gameweek, run.finished_at),
             )
 
-    def get_run(self, run_id: str) -> Run | None:
+    def run_notifications(self, *, limit: int) -> list[WorkflowNotification]:
         with self._db() as db:
-            row = db.execute("SELECT doc FROM runs WHERE run_id = ?", (run_id,)).fetchone()
-        return None if row is None else Run(**json.loads(row[0]))
+            rows = db.execute(
+                "SELECT run_id, kind, gameweek, occurred_at FROM run_notifications "
+                "ORDER BY occurred_at DESC, rowid DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
+        return [
+            {
+                "id": f"{kind}:{run_id}",
+                "kind": kind,
+                "gameweek": gameweek,
+                "run_id": run_id,
+                "occurred_at": occurred_at,
+            }
+            for run_id, kind, gameweek, occurred_at in rows
+        ]
 
-    def latest_run(self) -> Run | None:
+    # Reads with `projections=False` leave every player's Projection out in SQLite, before it
+    # is decoded (#182). Such a Run is for reading only: saving it would drop them.
+
+    def get_run(self, run_id: str, *, projections: bool = True) -> Run | None:
         with self._db() as db:
             row = db.execute(
-                "SELECT doc FROM runs ORDER BY started_at DESC, rowid DESC LIMIT 1"
+                f"SELECT {_doc(projections)} FROM runs WHERE run_id = ?",  # noqa: S608
+                (run_id,),
             ).fetchone()
         return None if row is None else Run(**json.loads(row[0]))
 
-    def list_runs(self, *, limit: int = 100) -> list[Run]:
+    def latest_run(self, *, projections: bool = True) -> Run | None:
+        with self._db() as db:
+            row = db.execute(
+                f"SELECT {_doc(projections)} FROM runs "  # noqa: S608
+                "ORDER BY started_at DESC, rowid DESC LIMIT 1"
+            ).fetchone()
+        return None if row is None else Run(**json.loads(row[0]))
+
+    def list_runs(self, *, limit: int = 100, projections: bool = True) -> list[Run]:
+        """Newest first."""
         if limit < 1:
             raise ValueError("run history limit must be positive")
         with self._db() as db:
             rows = db.execute(
-                "SELECT doc FROM runs ORDER BY started_at DESC, rowid DESC LIMIT ?", (limit,)
+                f"SELECT {_doc(projections)} FROM runs "  # noqa: S608
+                "ORDER BY started_at DESC, rowid DESC LIMIT ?",
+                (limit,),
             ).fetchall()
         return [Run(**json.loads(row[0])) for row in rows]
 

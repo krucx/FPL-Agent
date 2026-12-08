@@ -81,7 +81,7 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - run: npm run e2e
 
-  # infra/test.sh lints launchd plists with `plutil`, which only exists on macOS.
+  # Check infrastructure scripts on the owner's platform.
   infra:
     name: infra
     runs-on: macos-latest
@@ -100,6 +100,7 @@ jobs:
         run: |
           cp .env.example .env
           test "$(docker compose -f compose.yaml config --services | sort | tr '\n' ' ')" = "backend grafana prometheus tempo "
+          test "$(docker compose -f compose.yaml --profile evaluation config --services | sort | tr '\n' ' ')" = "backend grafana phoenix prometheus tempo "
           docker compose -f compose.yaml config --quiet
           docker compose -f compose.yaml build backend
           if docker image inspect fpl-agent-backend --format '{{json .Config.Env}}' | grep -E 'FPL_CREDENTIAL_FILE'; then exit 1; fi

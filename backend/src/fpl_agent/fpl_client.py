@@ -6,6 +6,7 @@ Never sends credentials; signed-in endpoints belong to the applier module, not h
 from __future__ import annotations
 
 import re
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -36,6 +37,14 @@ _ALLOWED = [
 
 class FplApiError(Exception):
     """The FPL API could not be read."""
+
+
+class FplRateLimited(FplApiError):
+    """FPL refused the request for now. `retry_after_s` is the wait it asked for, if any."""
+
+    def __init__(self, path: str, retry_after_s: float | None = None) -> None:
+        self.retry_after_s = retry_after_s
+        super().__init__(f"FPL API rate limit reached for {path}")
 
 
 @dataclass(frozen=True)
@@ -71,16 +80,26 @@ class FplClient:
         self._wall = wall_clock
         self._cache: dict[str, tuple[float, FplResponse]] = {}
         self._last_request: float | None = None
+        # One request at a time: concurrent readers of the same path then share the cached body.
+        self._lock = threading.Lock()
+        self._fetched: dict[str, int] = {}  # how many times each path has been downloaded
         self._tracer = trace.get_tracer("fpl_agent.fpl_client")
 
     def set_tracer(self, tracer: trace.Tracer) -> None:
         self._tracer = tracer
 
-    def get(self, path: str) -> FplResponse:
+    def get(self, path: str, *, fresh: bool = False) -> FplResponse:
+        """`fresh` reads FPL now instead of using the cached body, and caches what it reads."""
         if not any(p.match(path) for p in _ALLOWED):
             raise ValueError(f"path not allowed for the read-only client: {path}")
+        downloads = self._fetched.get(path, 0)
+        with self._lock:
+            # A live read still shares a download that finished while it waited for its turn.
+            return self._get(path, use_cache=not fresh or self._fetched.get(path, 0) > downloads)
+
+    def _get(self, path: str, *, use_cache: bool) -> FplResponse:
         hit = self._cache.get(path)
-        if hit and self._monotonic() - hit[0] < self._ttl:
+        if use_cache and hit and self._monotonic() - hit[0] < self._ttl:
             return hit[1]
         self._wait_turn()
         with self._tracer.start_as_current_span("fpl.request") as span:
@@ -90,6 +109,8 @@ class FplClient:
             except httpx.HTTPError as e:
                 raise FplApiError(f"FPL API unreachable: {type(e).__name__}") from e
             span.set_attribute("http.status_code", r.status_code)
+            if r.status_code == 429:
+                raise FplRateLimited(path, _seconds(r.headers.get("Retry-After")))
             if r.status_code != 200:
                 raise FplApiError(f"FPL API returned {r.status_code} for {path}")
             try:
@@ -98,6 +119,7 @@ class FplClient:
                 raise FplApiError(f"FPL API returned invalid JSON for {path}") from e
         resp = FplResponse(path, self._wall(), body)
         self._cache[path] = (self._monotonic(), resp)
+        self._fetched[path] = self._fetched.get(path, 0) + 1
         return resp
 
     def _wait_turn(self) -> None:
@@ -107,3 +129,10 @@ class FplClient:
             if wait > 0:
                 self._sleep(wait)
         self._last_request = self._monotonic()
+
+
+def _seconds(retry_after: str | None) -> float | None:
+    try:
+        return None if retry_after is None else max(0.0, float(retry_after))
+    except ValueError:  # an HTTP date: the caller's own retry delay applies
+        return None

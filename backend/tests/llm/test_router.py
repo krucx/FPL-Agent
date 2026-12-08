@@ -153,7 +153,7 @@ def test_call_cap_signals_continue_without_narrative(fake: Callable[..., FakeBac
     r.call("explain", "x", prompt_version="v")
     with pytest.raises(CallCapReached) as e:
         r.call("explain", "x", prompt_version="v")
-    assert isinstance(e.value, LlmUnavailable) and "no narrative" in str(e.value)
+    assert isinstance(e.value, LlmUnavailable) and "raise the call cap in Settings" in str(e.value)
     assert len(a.calls) == 2
 
 
@@ -197,3 +197,66 @@ def test_errors_do_not_leak_prompt_into_records(fake: Callable[..., FakeBackend]
         r.call("explain", "my prompt", prompt_version="v")
     assert "SECRET" not in str(e.value)
     assert "SECRET" not in repr(r.records)
+
+
+def test_stored_answers_serve_the_same_question_without_a_call(
+    fake: Callable[..., FakeBackend],
+) -> None:
+    a = fake("claude", [ok({"n": 1}), ok({"n": 2}), ok({"n": 3})])
+    r = make([a])
+    r.answers = {}
+
+    def ask(prompt: str, version: str = "explain-v1") -> object:
+        return r.call("explain", prompt, prompt_version=version, schema=SCHEMA).data
+
+    assert ask("hi") == ask("hi") == {"n": 1}
+    assert len(a.calls) == len(r.records) == 1
+    assert ask("other facts") == {"n": 2}
+    assert ask("hi", "explain-v2") == {"n": 3}
+    stored = next(iter(r.answers.values()))
+    assert stored["prompt_version"] == "explain-v1" and len(stored["inputs_hash"]) == 64
+
+
+def test_a_stored_answer_must_still_pass_grounding(fake: Callable[..., FakeBackend]) -> None:
+    a = fake("claude", [ok({"n": 1}), ok({"n": 2})])
+    r = make([a])
+    r.answers = {}
+    r.call("explain", "hi", prompt_version="v1", schema=SCHEMA)
+
+    res = r.call(
+        "explain",
+        "hi",
+        prompt_version="v1",
+        schema=SCHEMA,
+        validator=lambda data: [] if data["n"] == 2 else ["stale"],
+    )
+
+    assert res.data == {"n": 2} and len(a.calls) == 2
+
+
+def test_when_no_call_may_be_made_only_stored_answers_serve(
+    fake: Callable[..., FakeBackend],
+) -> None:
+    a = fake("claude", [ok({"n": 1})])
+    r = make([a])
+    r.answers = {}
+    r.call("explain", "hi", prompt_version="v1", schema=SCHEMA)
+    r.stored_only = "Out of time."
+
+    assert r.call("explain", "hi", prompt_version="v1", schema=SCHEMA).data == {"n": 1}
+    with pytest.raises(LlmUnavailable, match="Out of time"):
+        r.call("explain", "new", prompt_version="v1", schema=SCHEMA)
+    assert len(a.calls) == 1
+
+
+def test_a_router_without_stored_answers_asks_every_time(
+    fake: Callable[..., FakeBackend],
+) -> None:
+    # Evaluations repeat a question on purpose.
+    a = fake("claude", [ok({"n": 1}), ok({"n": 2})])
+    r = make([a])
+
+    for _ in range(2):
+        r.call("explain", "hi", prompt_version="v1", schema=SCHEMA)
+
+    assert len(a.calls) == 2

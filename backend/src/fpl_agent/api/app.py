@@ -17,9 +17,12 @@ from typing import Any, cast
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException
+from starlette.middleware.gzip import GZipMiddleware
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.responses import Response
 
+from fpl_agent.actions import KINDS, ActionTracker, ActionView
+from fpl_agent.api.performance import performance_router
 from fpl_agent.api.retro import retro_router
 from fpl_agent.api.review import review_router
 from fpl_agent.api.settings import settings_router
@@ -34,17 +37,18 @@ from fpl_agent.applier import (
 )
 from fpl_agent.chips import UsedChip, load_used_chips
 from fpl_agent.image_cache import ImageCache
-from fpl_agent.notifications import configured_notifier
 from fpl_agent.plan import Team
 from fpl_agent.progress import IMAGE_WARMUP_STAGE, progress_for
 from fpl_agent.retro import RetrospectiveService
+from fpl_agent.review.apply import ApplyService
 from fpl_agent.review.service import ReviewService, load_team
+from fpl_agent.run_data import Account, read_signed_account
 from fpl_agent.schedule import REVIEW_URL, Scheduler
-from fpl_agent.snapshot import Snapshot
+from fpl_agent.single_flight import SingleFlight
 from fpl_agent.telemetry import metrics_text, setup_tracing, shutdown_metrics
 from fpl_agent.workflow.api import workflow_router
-from fpl_agent.workflow.graph import SnapshotSource, live_snapshot
-from fpl_agent.workflow.service import WorkflowService, team_file
+from fpl_agent.workflow.graph import FplSnapshots, SnapshotSource, TeamSource, live_snapshot
+from fpl_agent.workflow.service import WorkflowService, default_router_factory
 from fpl_agent.workflow.store import AgentStore
 
 LOCAL_HOSTS = ["localhost", "127.0.0.1", "[::1]", "testserver"]
@@ -53,16 +57,30 @@ FRONTEND_DIST = Path(
 )
 
 
+# Bodies smaller than this gain little from gzip; Run and player reads are far larger (#182).
+GZIP_MINIMUM_BYTES = 1024
+# Vite names every built script, style and font after its content hash.
+IMMUTABLE = "public, max-age=31536000, immutable"
+
+
 class SpaFiles(StaticFiles):
-    """The built page; an unknown path that is not an API call gets index.html (client routes)."""
+    """The built page; an unknown path that is not an API call gets index.html (client routes).
+
+    Hashed build files are cached for good; the page itself is revalidated on each load, so a
+    new build is picked up at once."""
 
     async def get_response(self, path: str, scope: Any) -> Response:
         try:
-            return await super().get_response(path, scope)
+            response = await super().get_response(path, scope)
         except HTTPException as e:
             if e.status_code != 404 or path.startswith("api/"):
                 raise
-            return await super().get_response("index.html", scope)
+            response = await super().get_response("index.html", scope)
+            path = "index.html"
+        if response.status_code in (200, 304):
+            hashed = path.startswith("assets/") and not path.endswith(".html")
+            response.headers["Cache-Control"] = IMMUTABLE if hashed else "no-cache"
+        return response
 
 
 def create_app(
@@ -73,9 +91,12 @@ def create_app(
     schedule_enabled: bool = False,
     plan_applier: PlanApplier | None = None,
     account_reader: FplAccountReader | None = None,
+    # Replaces the signed-in team a Run starts from (browser tests); None requires sign-in.
+    run_team: TeamSource | None = None,
     fetch_snapshot: SnapshotSource | None = None,
     router_factory: Any | None = None,
     review_swipes: bool = True,
+    retrospectives: RetrospectiveService | None = None,
     notify: Any | None = None,
     review_url: str = REVIEW_URL,
     now: Callable[[], datetime] = lambda: datetime.now(UTC),
@@ -84,6 +105,7 @@ def create_app(
     extra_hosts = [h for h in os.getenv("FPL_ALLOWED_HOSTS", "").split(",") if h]
     image_cache = ImageCache(Path(data_dir))
     stop_warmup = threading.Event()
+    scheduler: Scheduler | None = None
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -104,6 +126,8 @@ def create_app(
                     else:
                         snap = None
                         signature = last_seen
+                    if stop_warmup.is_set():
+                        return
                     if snap is not None and (signature != last_seen or refresh_due):
                         visible_players: list[int] = []
                         try:
@@ -129,7 +153,14 @@ def create_app(
                                 (IMAGE_WARMUP_STAGE,), "image warm-up", percent
                             )
 
-                        image_cache.warm(snap, priority_players=visible_players, progress=report)
+                        image_cache.warm(
+                            snap,
+                            priority_players=visible_players,
+                            progress=report,
+                            stop=stop_warmup,
+                        )
+                        if stop_warmup.is_set():
+                            return
                         _app.state.image_warm_progress = progress_for(
                             (IMAGE_WARMUP_STAGE,), "image warm-up", 100, state="complete"
                         )
@@ -145,13 +176,27 @@ def create_app(
                     )
                 stop_warmup.wait(2)
 
-        worker = threading.Thread(target=warm_snapshots, daemon=True)
-        worker.start()
+        _app.state.workflow.resume_unfinished()
+        workers = [threading.Thread(target=warm_snapshots, name="fpl-image-warmup", daemon=True)]
+        if scheduler is not None:
+            workers.append(
+                threading.Thread(
+                    target=_scheduler_loop, args=(scheduler,), name="fpl-scheduler", daemon=True
+                )
+            )
+        if _team_id_override() is not None or schedule_enabled:
+            _app.state.retrospectives.start_auto()
+        for worker in workers:
+            worker.start()
         try:
             yield
         finally:
             stop_warmup.set()
-            worker.join(timeout=1)
+            if scheduler is not None:
+                scheduler.stopped.set()
+            _app.state.retrospectives.stop_auto()
+            for worker in workers:
+                worker.join(timeout=1)
             provider.shutdown()
             shutdown_metrics()
 
@@ -162,6 +207,9 @@ def create_app(
         return {"status": "ok"}
 
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=LOCAL_HOSTS + extra_hosts)
+    # Level 6 compresses JSON nearly as well as 9 at a fraction of the CPU. Images, already
+    # compressed, are left alone by the middleware's default exclusions.
+    app.add_middleware(GZipMiddleware, minimum_size=GZIP_MINIMUM_BYTES, compresslevel=6)
     snapshot_source = fetch_snapshot or (
         live_snapshot(
             tracer=provider.get_tracer("fpl_agent"),
@@ -182,15 +230,27 @@ def create_app(
         (IMAGE_WARMUP_STAGE,), "image warm-up", 0, state="idle"
     )
 
+    app.state.actions = ActionTracker(now=now)
+
+    @app.get("/api/actions/{kind}")
+    def action_progress(kind: str, response: Response) -> ActionView:
+        """The latest long owner action of this kind and the step it is on (#175)."""
+        response.headers["Cache-Control"] = "no-store"
+        action = app.state.actions.get(kind) if kind in KINDS else None
+        if action is None:
+            raise HTTPException(404, "no such action has run")
+        return cast(ActionView, action)
+
     @app.get("/api/images/warmup")
     def image_warmup_progress() -> dict[str, Any]:
         return cast(dict[str, Any], app.state.image_warm_progress)
 
-    def fetch_current_team(snap: Snapshot) -> Team:
-        try:
-            return account_reader.my_team(_team_id_override()).as_review_team()[0]
-        except MissingCredentials:
-            return team_file(Path(data_dir) / "team.json")(snap)
+    account_reads: SingleFlight[Account] = SingleFlight()
+
+    def read_account() -> Account:
+        return account_reads.run(
+            "my-team", lambda: read_signed_account(account_reader, _team_id_override())
+        )
 
     def fetch_used_chips() -> list[UsedChip] | None:
         try:
@@ -205,14 +265,24 @@ def create_app(
             history = None
         return cross_check_used_chips(signed_team, history)
 
+    tracer = provider.get_tracer("fpl_agent")
+    router_factory = router_factory or default_router_factory(Path(data_dir), tracer=tracer)
+    retrospectives = retrospectives or RetrospectiveService(
+        Path(data_dir),
+        entry_id=_team_id_override(),
+        entry_id_provider=lambda: account_reader.my_team(_team_id_override()).entry_id,
+        router_factory=router_factory,
+    )
     workflow = WorkflowService(
         Path(data_dir),
         fetch_snapshot=snapshot_source,
-        fetch_team=fetch_current_team,
+        fetch_team=run_team,
+        read_account=read_account,
         fetch_used_chips=fetch_used_chips,
         router_factory=router_factory,
-        tracer=provider.get_tracer("fpl_agent"),
+        tracer=tracer,
         review_swipes=review_swipes,
+        retrospectives=retrospectives,
         now=now,
     )
     # the review's Plan follows the owner's Preferences, as the latest Run interpreted them
@@ -234,20 +304,29 @@ def create_app(
 
     def fetch_account() -> tuple[Team, int | None, int | None, list[UsedChip] | None]:
         try:
-            signed_team = account_reader.my_team(_team_id_override())
-            team, captain, vice = signed_team.as_review_team()
-            try:
-                history = account_reader.manager_history_chips(signed_team.entry_id)
-            except Exception:
-                history = None
-            return team, captain, vice, cross_check_used_chips(signed_team, history)
+            account = read_account()
         except MissingCredentials:
             team, captain, vice = load_team(Path(data_dir) / "team.json")
             return team, captain, vice, load_used_chips(Path(data_dir) / "team.json")
+        return account.team, account.captain, account.vice_captain, account.used_chips
 
-    def latest_run_id() -> str | None:
-        run = workflow.store.latest_run()
-        return run.run_id if run is not None else None
+    squad_reads: SingleFlight[Team] = SingleFlight()
+
+    def fetch_current_team() -> Team:
+        # An Approval compares the squad alone: no Chip history read is needed.
+        try:
+            return squad_reads.run(
+                "my-team",
+                lambda: account_reader.my_team(_team_id_override()).as_review_team()[0],
+            )
+        except MissingCredentials:
+            return load_team(Path(data_dir) / "team.json")[0]
+
+    def latest_plan_key() -> str | None:
+        # A Run recomputes its Plan after a revisited Strategy or Swipes: that is a new Plan,
+        # so the review (and any owner edits to the old Plan) starts again.
+        run = workflow.store.latest_run(projections=False)
+        return f"{run.run_id}:{run.finished_at}" if run is not None else None
 
     app.state.review = ReviewService(
         Path(data_dir),
@@ -255,26 +334,29 @@ def create_app(
         fallbacks=lambda: static + workflow.fallbacks_used(),
         fetch_snapshot=snapshot_source,
         fetch_account=fetch_account,
-        applier=applier,
         dry_run=apply_settings["dry_run"],
         transfers_write_verified=apply_settings["transfers_write_verified"],
-        latest_run_id=latest_run_id,
+        latest_run_id=latest_plan_key,
+        fetch_team=fetch_current_team,
+        fetch_live=(
+            snapshot_source.live if isinstance(snapshot_source, FplSnapshots) else snapshot_source
+        ),
+        run_data=workflow.current_run_data,
         now=now,
+    )
+    workflow.prepare_review = app.state.review.prepare
+    app.state.apply = ApplyService(
+        Path(data_dir),
+        review=app.state.review,
+        checkpoints=workflow,
+        applier=applier,
+        now=now,
+        actions=app.state.actions,
     )
     app.include_router(review_router, prefix="/api")
     app.include_router(settings_router, prefix="/api")
     app.state.workflow = workflow
-    app.state.retrospectives = RetrospectiveService(
-        Path(data_dir),
-        entry_id=_team_id_override(),
-        entry_id_provider=lambda: account_reader.my_team(_team_id_override()).entry_id,
-        router_factory=workflow.router_factory,
-    )
-    if _team_id_override() is not None or schedule_enabled:
-        app.state.retrospectives.start_auto()
-        app.router.on_shutdown.append(app.state.retrospectives.stop_auto)
-    app.state.workflow.resume_unfinished()  # a Run cut off by a restart carries on
-    app.state.workflow.continue_overdue_swipes(datetime.now(UTC))
+    app.state.retrospectives = retrospectives
     app.include_router(workflow_router, prefix="/api")
 
     @app.get("/assets/{kind}/{image_code}.png")
@@ -310,17 +392,22 @@ def create_app(
             latest_run=workflow.latest_run,
             get_run=workflow.get_run,
             approved=lambda gw, plan: _is_approved(Path(data_dir), gw, plan),
-            notify=notify or configured_notifier(),
+            notify=notify or _log_schedule_event,
             review_url=review_url,
+            now=now,
             continue_overdue_swipes=workflow.continue_overdue_swipes,
-            auto_apply_enabled=lambda: bool(
-                workflow.preferences()["preferences"]["auto_apply_unapproved"]
-            ),
-            auto_apply=lambda gameweek, _plan: app.state.review.auto_apply_unapproved(gameweek),
         )
         app.state.scheduler = scheduler
-        threading.Thread(target=_scheduler_loop, args=(scheduler,), daemon=True).start()
+
+    @app.get("/api/schedule")
+    def schedule_status() -> dict[str, int | None]:
+        return {
+            "checked_gameweek": scheduler.checked_gameweek if scheduler else None,
+            "missed_gameweek": scheduler.missed_gameweek() if scheduler else None,
+        }
+
     app.include_router(retro_router, prefix="/api")
+    app.include_router(performance_router, prefix="/api")
     if os.getenv("FPL_METRICS_ENABLED") == "1":
 
         @app.get("/metrics", include_in_schema=False)
@@ -365,16 +452,20 @@ def _is_approved(data_dir: Path, gameweek: int, plan: Mapping[str, Any] | None) 
 
 
 def _scheduler_loop(scheduler: Scheduler) -> None:
-    while True:
+    while not scheduler.stopped.is_set():
         try:
             scheduler.tick()
         except Exception as e:
-            # Keep the service alive; Scheduler emits owner-visible notifications for FPL and
-            # Run failures. A later tick retries after transient OS or API errors.
+            # A later tick retries after transient OS or API errors.
             logging.getLogger("fpl_agent.schedule").error(
                 "scheduler tick failed (%s)", type(e).__name__
             )
-        time.sleep(60)
+        scheduler.stopped.wait(60)
+
+
+def _log_schedule_event(event: dict[str, Any]) -> None:
+    log = logging.getLogger("fpl_agent.schedule")
+    log.log(logging.WARNING if event["urgent"] else logging.INFO, "%s", event["title"])
 
 
 def _team_id_override() -> int | None:

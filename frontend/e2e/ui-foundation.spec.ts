@@ -22,11 +22,11 @@ test("captures foundation gallery at desktop and phone sizes in both themes", as
   }
 });
 
-test("legacy routes redirect to the three areas", async ({ page }) => {
+test("legacy routes redirect to Workflow stages", async ({ page }) => {
   await page.goto("/review");
   await expect(page).toHaveURL(/\/$/);
   await page.goto("/swipe");
-  await expect(page).toHaveURL(/\/swipe$/);
+  await expect(page).toHaveURL(/stage=swipes$/);
   await page.goto("/retrospective");
-  await expect(page.getByRole("tab", { name: "Retrospective" })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("region", { name: "Retrospective stage" })).toBeVisible();
 });

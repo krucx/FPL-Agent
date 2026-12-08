@@ -4,7 +4,7 @@ When a [Deadline](../GLOSSARY.md#deadline) passes, the owner's team is locked fo
 
 ## 1. Information sources
 
-Everything comes from FPL's public `bootstrap-static` events in the [Snapshot](../GLOSSARY.md#snapshot): `is_current`, `is_next`, `deadline_time`, `finished`, `data_checked` and `can_manage`. Nothing is assumed: the Gameweek after the one in play is the one FPL lists next, and its Deadline is FPL's. Projections use the statistics FPL has published so far (form, points per game, and minutes over finished Gameweeks). The Gameweek in play has no final results yet, and the screen says so. Nothing in the app waits for those results. The current team is the locked squad as FPL reports it (signed-in my-team, or `team.json`).
+Everything comes from FPL's public `bootstrap-static` events in the [Snapshot](../GLOSSARY.md#snapshot): `is_current`, `is_next`, `deadline_time`, `finished`, `data_checked` and `can_manage`. Nothing is assumed: the Gameweek after the one in play is the one FPL lists next, and its Deadline is FPL's. Projections use the statistics FPL has published so far (form, points per game, and minutes over finished Gameweeks). The Gameweek in play has no final results yet, and the screen says so. Nothing in the app waits for those results. The current team is the locked squad as FPL reports it (signed-in my-team; only the review page can fall back to `team.json`).
 
 ## 2. Strategy
 
@@ -15,9 +15,9 @@ One pure function, `gameweek_window` in [`rules.py`](../../backend/src/fpl_agent
 | Before the GW14 Deadline | GW14 is next | Plans GW14 as usual. |
 | Deadline passed, FPL still rolling over | GW14 still next, Deadline in the past | Run waits and retries for up to an hour: "FPL has not opened Gameweek 15 yet, retrying." The review page retries every 30 seconds. The scheduler retries on its next tick, with no failure notification. |
 | GW14 live | GW14 current, GW15 next with `can_manage` true | Run, review and Plan target GW15. The screen says "Gameweek 14 is in play and locked. This Plan is for Gameweek 15." Approve is possible because FPL accepts changes for GW15. |
-| GW14 finished | GW14 `finished` and `data_checked` | The existing stale-Plan check flags a GW15 Plan made during GW14 ("Gameweek 14 has finished; refresh the Plan on its final data"). The scheduler sends one "Gameweek 14 has finished" notification. An owner-edited Plan is never replaced silently: the refresh is offered as a diff. |
+| GW14 finished | GW14 `finished` and `data_checked` | The check before Approval flags a GW15 Plan made during GW14 ("Gameweek 14 has finished; refresh the Plan on its final data"). The scheduler sends one "Gameweek 14 has finished" notification. An owner-edited Plan is never replaced silently: the refresh is offered as a diff. |
 
-An old stored Snapshot or cached Plan whose Deadline has passed is not shown. The review answers `409 snapshot_expired`, and the page starts a Run with the usual progress bar. A paused Run whose Deadline passed starts again from fresh data on the same Run. Approve follows FPL's own `can_manage` flag on the target Gameweek. When FPL does not accept changes, Approve is disabled and the reason is shown. Dry run and read-back rules are unchanged.
+An old stored Snapshot or cached Plan whose Deadline has passed is not shown. The review answers `409 snapshot_expired`, and the page starts a refresh Run with the usual progress bar once the scheduler checks that Gameweek. If Compose missed the scheduled Run, the page offers **Start now** instead. A paused Run whose Deadline passed starts again from fresh data on the same Run. Approve follows FPL's own `can_manage` flag on the target Gameweek. When FPL does not accept changes, Approve is disabled and the reason is shown. Dry run and read-back rules are unchanged.
 
 The Retrospective for the Gameweek in play answers "Available when Gameweek 14 finishes." instead of failing.
 

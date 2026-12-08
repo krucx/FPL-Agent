@@ -26,15 +26,13 @@ and domain terms.
   simple, reusable code over fewer lines.
 - No secrets in the repo, logs or traces. The FPL refresh token lives only in
   one private credential file (`~/.config/fpl-agent/refresh-token`, or `FPL_CREDENTIAL_FILE`),
-  shared by the native app and the containers under one lock file; never in the Keychain
-  (ADR 0007). Notifications use native
-  `terminal-notifier` locally or the host-side queue consumer in Compose. See
-  [ADR 0006](docs/adr/0006-container-runtime-credentials-and-notifications.md) and
+  shared by the login command and the Compose backend under one lock file; never in the Keychain. See
   [ADR 0007](docs/adr/0007-credential-file-is-the-only-token-store.md). All FPL writes
   go through the one isolated applier module.
-- For the planned workflow, require Plan Approval and a separate explicit Apply confirmation
-  for each FPL write. Remove Auto-apply as part of [#153](https://github.com/krucx/FPL-Agent/issues/153).
-  Show the hit cost before Approval. Development and evals run in dry-run mode.
+- Require Plan Approval and a separate explicit Apply confirmation for each FPL write; there is
+  no Auto-apply. Record the attempt before writing and resolve it only by FPL read-back
+  ([Apply](docs/workflows/apply.md)). Show the hit cost before Approval. Development and evals
+  run in dry-run mode.
 
 ## Contribution workflow
 
@@ -53,7 +51,7 @@ and domain terms.
   [docs/agents/domain.md](docs/agents/domain.md).
 - UI/UX: read [the original UI decisions](docs/requirement-spec/decisions-ui-v0.1.md) and the current [Gameweek workflow decisions](docs/requirement-spec/gameweek-workflow-v0.1.md) before changing screens.
 - See [infra/README.md](infra/README.md) for running the current four-service stack. The
-  approved design makes Compose the only app runtime and delivers notifications in the app
+  app runs only in Compose and the approved design delivers notifications in the app
   ([ADR 0009](docs/adr/0009-single-active-gameweek-workflow.md)). Phoenix is planned as an opt-in
   evaluation profile ([ADR 0010](docs/adr/0010-phoenix-local-evaluation-profile.md)). Operational
   traces go to Tempo and metrics go to Prometheus. Keep prompt text, response text, and player
@@ -64,7 +62,6 @@ and domain terms.
 ## CI
 
 `.github/workflows/ci.yml` runs the same checks as `make check` on every PR to `main` and every
-push to `main` (ubuntu for backend, evals and frontend; macOS only for `infra/`, which needs
-`plutil`). No secrets, no live LLM or FPL calls. The one check to require in branch protection
+push to `main` (Ubuntu for backend, evals, frontend, and Compose; macOS for the infrastructure smoke check). No secrets, no live LLM or FPL calls. The one check to require in branch protection
 is **`ci`** (it aggregates all jobs; the owner applies the setting). A `v*` tag runs
 `.github/workflows/release.yml`: checks, backend wheel, frontend bundle, GitHub Release.

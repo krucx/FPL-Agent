@@ -1,0 +1,11 @@
+.workflow-progress {
+  display: grid;
+  gap: .5rem;
+  margin-block: 0 1rem;
+}
+
+.workflow-progress p { margin: 0; color: var(--muted); font-size: .875rem; }
+.workflow-stage-content .job-progress:not([data-work-stage="image warm-up"]) { display: none; }
+
+.pause-steps { display: grid; gap: .5rem; font-size: .875rem; overflow-wrap: anywhere; }
+.pause-steps code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-weight: 600; }

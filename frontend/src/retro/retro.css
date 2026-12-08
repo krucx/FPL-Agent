@@ -1,8 +1,8 @@
-.retro-page { display: grid; gap: 1.25rem; }
+.retro-page { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.25rem; }
 .retro-heading, .section-heading, .retro-card-heading { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
 .retro-heading { align-items: end; }
 .retro-heading > div > p:last-child { color: var(--muted); margin: 0; }
-.retro-heading h1, .section-heading h2, .retro-card-heading h2 { margin-bottom: 0; }
+.retro-heading h2, .section-heading h2, .retro-card-heading h2 { margin-bottom: 0; }
 .retro-run { white-space: nowrap; }
 .retro-page .panel { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 1.25rem; margin: 0; }
 .retro-trend { display: grid; gap: 1rem; }
@@ -15,7 +15,7 @@
 .retro-table tbody tr:last-child > * { border-bottom: 0; }
 .retro-table tbody th { font-weight: 650; }
 .delta-positive { color: var(--success); font-weight: 700; }
-.retro-reviews, .lesson-list { display: grid; gap: 1rem; }
+.retro-reviews, .lesson-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; }
 .retro-card { display: grid; gap: 1rem; }
 .retro-card-heading { padding-bottom: .85rem; border-bottom: 1px solid var(--border); }
 .retro-card-heading h2 { font-size: 1.15rem; }
@@ -27,10 +27,23 @@
 .retro-metrics dt { color: var(--muted); font-size: .8rem; }
 .retro-metrics dd { margin: 0; font-size: 1.05rem; font-weight: 700; }
 .metric-detail { color: var(--muted); font-size: .78rem; font-weight: 500; }
-.owner-decisions, .retro-narrative { padding-top: .9rem; border-top: 1px solid var(--border); }
-.owner-decisions h3, .retro-narrative h3 { margin: 0 0 .4rem; font-size: .96rem; }
-.owner-decisions p, .retro-narrative p { margin: .3rem 0; }
+.owner-decisions, .retro-narrative, .baseline-comparison { padding-top: .9rem; border-top: 1px solid var(--border); }
+.owner-decisions h3, .retro-narrative h3, .baseline-comparison h3 { margin: 0 0 .4rem; font-size: .96rem; }
+.owner-decisions p, .retro-narrative p, .baseline-comparison p { margin: .3rem 0; }
+.baseline-comparison .retro-metrics { margin: .5rem 0; }
+.baseline-fallbacks { margin: .3rem 0; padding-left: 1.2rem; }
 .retro-narrative strong { margin-right: .25rem; }
+.retro-review { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; }
+.retro-review p { margin: 0; }
+.retro-lessons-setting { color: var(--muted); }
+.retro-lessons-setting a { display: inline-block; padding: .2rem 0; text-decoration: underline; }
+.choice { margin: 0 0 .65rem; padding: .8rem; border: 0; border-radius: .65rem; background: var(--background); min-width: 0; }
+.choice h4 { margin: 0 0 .4rem; font-size: .9rem; }
+.choice dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: .6rem; margin: 0; }
+.choice dl > div { min-width: 0; }
+.choice dt { color: var(--muted); font-size: .8rem; }
+.choice dd { margin: 0; overflow-wrap: anywhere; }
+.choice-changed { display: block; font-size: .8rem; font-weight: 700; }
 .narrative-source { margin: 0 0 .5rem !important; }
 .player-projections { border-top: 1px solid var(--border); padding-top: .8rem; }
 .player-projections summary { padding: .15rem 0 .6rem; }

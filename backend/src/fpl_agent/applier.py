@@ -14,7 +14,7 @@ from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 import httpx
 from opentelemetry import trace
@@ -67,6 +67,10 @@ class InvalidGrant(ApplyError):
 
 class MissingCredentials(ApplyError):
     """There is no credential file, so a caller may use its documented local fallback."""
+
+
+# The owner must sign in again; trying again with the same sign-in cannot work.
+SIGN_IN_ERRORS = (MissingCredentials, InvalidGrant)
 
 
 class TokenStore(Protocol):
@@ -203,14 +207,23 @@ class AuthSession:
     http: httpx.Client | None = None
     lock_path: Path | None = None
 
+    def _cache_key(self) -> tuple[str, str, object]:
+        return (self.authority, self.client_id, getattr(self.store, "cache_key", id(self.store)))
+
+    def forget(self) -> None:
+        """Drop the saved access token after FPL rejects it, so the next read signs in anew."""
+        lock_path = self._lock_path()
+        state_path = lock_path.with_name(lock_path.name + ".state")
+        with _token_mutex, _token_file_lock(lock_path):
+            _access_token_cache.pop(self._cache_key(), None)
+            entry = _read_token_state(state_path).get(self._state_key(), {})
+            kept = {k: v for k, v in entry.items() if k == "pending_refresh_token"}
+            _write_token_state(state_path, self._state_key(), kept)
+
     def access_token(
         self, initial_token: str | None = None, *, require_rotation: bool = False
     ) -> str:
-        cache_key = (
-            self.authority,
-            self.client_id,
-            getattr(self.store, "cache_key", id(self.store)),
-        )
+        cache_key = self._cache_key()
         with _token_mutex:
             cached = _access_token_cache.get(cache_key)
             if (
@@ -440,6 +453,8 @@ class SignedInTeam:
                 tuple(OwnedPlayer(int(p["element"]), int(p["selling_price"])) for p in picks),
                 int(transfers["bank"]),
                 int(transfers["limit"]),
+                transfers_made=transfers.get("made"),
+                hit_points_per_transfer=transfers.get("cost"),
             ),
             next((int(p["element"]) for p in picks if p.get("is_captain")), None),
             next((int(p["element"]) for p in picks if p.get("is_vice_captain")), None),
@@ -467,12 +482,13 @@ class FplAccountReader:
     def my_team(self, team_id_override: int | None = None) -> SignedInTeam:
         client = self.http or httpx.Client(timeout=20)
         try:
-            token = AuthSession(
+            session = AuthSession(
                 self.store,
                 authority=self.authority,
                 client_id=self.client_id,
                 http=client,
-            ).access_token()
+            )
+            token = session.access_token()
             headers = {
                 "X-API-Authorization": f"Bearer {token}",
                 "User-Agent": "Mozilla/5.0 (compatible; fpl-agent)",
@@ -488,6 +504,11 @@ class FplAccountReader:
             return SignedInTeam(entry_id, team.json())
         except ApplyError:
             raise
+        except httpx.HTTPStatusError as error:
+            if error.response.status_code in (401, 403):
+                session.forget()
+                raise InvalidGrant("FPL rejected the sign-in; " + LOGIN_HINT) from error
+            raise ApplyError("FPL team read failed (HTTPStatusError)") from error
         except (httpx.HTTPError, ValueError, TypeError, KeyError) as error:
             raise ApplyError(f"FPL team read failed ({type(error).__name__})") from error
         finally:
@@ -574,16 +595,29 @@ def cross_check_used_chips(
         return None
 
 
+ReadBack = Literal["matched", "mismatch", "unavailable", "none"]
+
+
 @dataclass(frozen=True)
 class ApplyOutcome:
     success: bool
     message: str
     transfer_write_verified: bool = False
     record_event: bool = True
+    # Whether any write request was sent to FPL; when False the team is untouched by this call.
+    sent: bool = False
+    # The read-back after the call: what FPL showed compared with the approved Plan.
+    readback: ReadBack = "none"
+    differences: tuple[str, ...] = ()
 
 
 class PlanApplier:
-    """Applies the approved lineup through the sole private FPL write boundary."""
+    """Applies the approved Plan through the sole private FPL write boundary.
+
+    It reads the team first and writes only what remains: a team that already matches the Plan
+    gets no write, and transfers already made by hand are not repeated. Every write is followed
+    by a `my-team` read-back that names any remaining difference.
+    """
 
     def __init__(
         self,
@@ -602,38 +636,81 @@ class PlanApplier:
         self.dry_run = dry_run
         self.tracer = tracer or trace.get_tracer("fpl_agent.applier")
 
+    def read_team(self) -> SignedInTeam:
+        """Read the owner's FPL team; raises ApplyError when it cannot be read."""
+        return self.reader.my_team(self.team_id_override)
+
     def apply(self, plan: Any, *, team: Any, chip: str | None = None) -> ApplyOutcome:
         with self.tracer.start_as_current_span("apply.step") as span:
-            try:
-                if self.dry_run:
-                    span.set_attribute("apply.success", False)
-                    span.set_attribute("apply.dry_run", True)
-                    return ApplyOutcome(
-                        False,
-                        "Dry run: no FPL changes were sent.",
-                        record_event=False,
-                    )
-                before = self.reader.my_team(self.team_id_override)
-                current_team, _, _ = before.as_review_team()
-                if not _teams_match(team, current_team):
-                    span.set_attribute("apply.success", False)
-                    return ApplyOutcome(False, "The current FPL team changed since approval.")
-                if plan.transfers and self.transfers_write_verified:
-                    if self.transfer_writer is None:
-                        span.set_attribute("apply.success", False)
-                        return ApplyOutcome(False, "Transfer writer is not configured.")
-                    self.transfer_writer.write(before.entry_id, plan, team)
-                expected = picks_payload(plan, chip=chip)
-                self.reader.save_picks(before.entry_id, expected)
-                after = self.reader.my_team(before.entry_id)
-                if not _readback_matches(before, after, expected["picks"], plan, chip=chip):
-                    span.set_attribute("apply.success", False)
-                    return ApplyOutcome(False, "FPL read-back differs from the approved Plan.")
-                span.set_attribute("apply.success", True)
-                return ApplyOutcome(True, "FPL read-back matches the approved Plan.")
-            except ApplyError as error:
-                span.set_attribute("apply.success", False)
-                return ApplyOutcome(False, str(error))
+            outcome = self._apply(plan, team=team, chip=chip)
+            span.set_attribute("apply.success", outcome.success)
+            span.set_attribute("apply.sent", outcome.sent)
+            span.set_attribute("apply.readback", outcome.readback)
+            if self.dry_run:
+                span.set_attribute("apply.dry_run", True)
+            return outcome
+
+    def _apply(self, plan: Any, *, team: Any, chip: str | None) -> ApplyOutcome:
+        if self.dry_run:
+            return ApplyOutcome(False, "Dry run: no FPL changes were sent.", record_event=False)
+        try:
+            before = self.read_team()
+        except ApplyError as error:
+            return ApplyOutcome(False, f"{error}. Nothing was sent.", readback="unavailable")
+        if not team_differences(plan, before, chip=chip):
+            return ApplyOutcome(True, "FPL already matches the approved Plan.", readback="matched")
+        remaining = remaining_transfers(plan, team, before)
+        if remaining is None:
+            return ApplyOutcome(
+                False,
+                "The FPL squad changed outside the approved Plan. Nothing was sent.",
+                readback="mismatch",
+                differences=tuple(team_differences(plan, before, chip=chip)),
+            )
+        if remaining and not (self.transfers_write_verified and self.transfer_writer):
+            return ApplyOutcome(
+                False,
+                "Make the transfers by hand on FPL first: the transfer request is not verified "
+                "yet. Nothing was sent.",
+                readback="mismatch",
+                differences=tuple(team_differences(plan, before, chip=chip)),
+            )
+        played = chip is not None and _chip_played(before, chip, plan.gameweek)
+        try:
+            if remaining and self.transfer_writer is not None:
+                self.transfer_writer.write(before.entry_id, _with_transfers(plan, remaining), team)
+            self.reader.save_picks(
+                before.entry_id, picks_payload(plan, chip=None if played else chip)
+            )
+        except ApplyError as error:
+            return self._read_back(plan, before.entry_id, chip, sent_error=str(error))
+        return self._read_back(plan, before.entry_id, chip)
+
+    def _read_back(
+        self, plan: Any, entry_id: int, chip: str | None, *, sent_error: str | None = None
+    ) -> ApplyOutcome:
+        prefix = f"{sent_error}. " if sent_error else ""
+        try:
+            after = self.reader.my_team(entry_id)
+        except ApplyError as error:
+            return ApplyOutcome(
+                False,
+                f"{prefix}FPL could not be read back ({error}); the result is unverified.",
+                sent=True,
+                readback="unavailable",
+            )
+        differences = team_differences(plan, after, chip=chip)
+        if differences:
+            return ApplyOutcome(
+                False,
+                f"{prefix}FPL read-back differs from the approved Plan.",
+                sent=True,
+                readback="mismatch",
+                differences=tuple(differences),
+            )
+        return ApplyOutcome(
+            True, "FPL read-back matches the approved Plan.", sent=True, readback="matched"
+        )
 
 
 def picks_payload(plan: Any, *, chip: str | None = None) -> dict[str, Any]:
@@ -649,52 +726,90 @@ def picks_payload(plan: Any, *, chip: str | None = None) -> dict[str, Any]:
     return {"chip": chip, "picks": picks}
 
 
-def _picks_match(expected: list[dict[str, Any]], actual: list[dict[str, Any]]) -> bool:
-    keys = ("element", "position", "is_captain", "is_vice_captain")
+def remaining_transfers(plan: Any, team: Any, current: SignedInTeam) -> tuple[Any, ...] | None:
+    """The Plan's transfers FPL does not show yet, or None when the squad left the Plan's path.
+
+    The squad may be the approved starting squad with any subset of the Plan's transfers made.
+    """
+    start = {p.player_id for p in team.players}
+    now = {int(p["element"]) for p in current.document.get("picks", [])}
+    done = [t for t in plan.transfers if t.out_id not in now and t.in_id in now]
+    left = [t for t in plan.transfers if t.out_id in now and t.in_id not in now]
+    if len(done) + len(left) != len(plan.transfers):
+        return None
+    expected = (start - {t.out_id for t in done}) | {t.in_id for t in done}
+    return tuple(left) if now == expected else None
+
+
+def team_differences(plan: Any, current: SignedInTeam, *, chip: str | None) -> list[str]:
+    """Everything FPL still shows differently from the approved Plan, in checklist order."""
+    from fpl_agent.chips import label
+
+    names: dict[int, str] = dict(plan.names)
+    for t in plan.transfers:
+        names.setdefault(t.out_id, t.out_name)
+        names.setdefault(t.in_id, t.in_name)
+
+    def name(player_id: int) -> str:
+        return names.get(player_id, f"player {player_id}")
+
+    picks = current.document.get("picks", [])
     try:
-        return [tuple(p[key] for key in keys) for p in expected] == [
-            tuple(p[key] for key in keys) for p in actual
-        ]
-    except (KeyError, TypeError):
-        return False
+        order = [int(p["element"]) for p in sorted(picks, key=lambda p: int(p["position"]))]
+        captain = next((int(p["element"]) for p in picks if p.get("is_captain")), None)
+        vice = next((int(p["element"]) for p in picks if p.get("is_vice_captain")), None)
+    except (KeyError, TypeError, ValueError):
+        return ["FPL returned a team the app cannot read."]
+    squad = set(order)
+    expected_squad = {*plan.starting_xi, *plan.bench}
+    differences: list[str] = []
+    planned = {t.in_id for t in plan.transfers}
+    for t in plan.transfers:
+        if t.in_id not in squad:
+            differences.append(f"Transfer out {name(t.out_id)} and in {name(t.in_id)}.")
+    for player_id in sorted(expected_squad - squad - planned):
+        differences.append(f"{name(player_id)} should be in the squad.")
+    for player_id in sorted(squad - expected_squad - {t.out_id for t in plan.transfers}):
+        differences.append(f"{name(player_id)} is not in the approved Plan.")
+    if squad == expected_squad:
+        size = len(plan.starting_xi)
+        starting = set(order[:size])
+        for player_id in plan.starting_xi:
+            if player_id not in starting:
+                differences.append(f"Start {name(player_id)}.")
+        if list(plan.bench) != order[size:] and set(plan.bench) == set(order[size:]):
+            bench = ", ".join(name(p) for p in plan.bench)
+            differences.append(f"Set the bench order to {bench}.")
+        bank = current.document.get("transfers", {}).get("bank")
+        if bank is not None and int(bank) != plan.bank_after:
+            differences.append(
+                f"Bank should be {plan.bank_after / 10:.1f}m (FPL has {int(bank) / 10:.1f}m)."
+            )
+    if captain != plan.captain:
+        held = f" (FPL has {name(captain)})" if captain is not None else ""
+        differences.append(f"Captain should be {name(plan.captain)}{held}.")
+    if vice != plan.vice_captain:
+        held = f" (FPL has {name(vice)})" if vice is not None else ""
+        differences.append(f"Vice-captain should be {name(plan.vice_captain)}{held}.")
+    if chip is not None and not _chip_played(current, chip, plan.gameweek):
+        differences.append(f"Play {label(chip)}.")
+    return differences
 
 
-def _teams_match(expected: Any, actual: Any) -> bool:
-    return (
-        {(p.player_id, p.selling_price) for p in expected.players}
-        == {(p.player_id, p.selling_price) for p in actual.players}
-        and expected.bank == actual.bank
-        and expected.free_transfers == actual.free_transfers
-    )
+def _chip_played(current: SignedInTeam, chip: str, gameweek: int) -> bool:
+    for item in current.document.get("chips", []):
+        if item.get("name") != chip or item.get("status_for_entry") != "played":
+            continue
+        events = item.get("played_by_entry") or [item.get("event")]
+        if gameweek in events:
+            return True
+    return False
 
 
-def _readback_matches(
-    before: SignedInTeam,
-    after: SignedInTeam,
-    expected_picks: list[dict[str, Any]],
-    plan: Any,
-    *,
-    chip: str | None,
-) -> bool:
-    if not _picks_match(expected_picks, after.document.get("picks", [])):
-        return False
-    if int(after.document.get("transfers", {}).get("bank", -1)) != plan.bank_after:
-        return False
-    old_ids = {int(p["element"]) for p in before.document.get("picks", [])}
-    new_ids = {int(p["element"]) for p in after.document.get("picks", [])}
-    if plan.transfers:
-        if old_ids - new_ids != {transfer.out_id for transfer in plan.transfers}:
-            return False
-        if new_ids - old_ids != {transfer.in_id for transfer in plan.transfers}:
-            return False
-    if chip is not None and not any(
-        item.get("name") == chip
-        and item.get("status_for_entry") == "played"
-        and item.get("event") == plan.gameweek
-        for item in after.document.get("chips", [])
-    ):
-        return False
-    return True
+def _with_transfers(plan: Any, transfers: tuple[Any, ...]) -> Any:
+    from dataclasses import replace
+
+    return replace(plan, transfers=transfers)
 
 
 class TransferWriter(Protocol):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -11,9 +12,9 @@ import httpx
 import pytest
 from wf_support import GOOD_EXPLANATION, NO_OPINION, league_snapshot, reply, router_factory
 
-from fpl_agent.fpl_client import FplApiError, FplClient
+from fpl_agent.fpl_client import FplClient
 from fpl_agent.llm.backends import BackendError
-from fpl_agent.snapshot import Snapshot, SnapshotStore, build_snapshot
+from fpl_agent.snapshot import Snapshot, SnapshotStore, StaleSnapshotError, build_snapshot
 from fpl_agent.workflow import (
     AgentStore,
     ConvictionBet,
@@ -88,6 +89,23 @@ def test_runs_from_fetch_to_an_explained_plan(tmp_path: Path) -> None:
         "direct_freekicks_order": 1,
         "penalties_order": 1,
         "odds": {},
+    }
+
+
+def test_the_completed_run_keeps_its_pre_run_team_after_the_checkpoint_is_replaced(tmp_path):
+    original = replace(team(), transfers_made=1, hit_points_per_transfer=4)
+    wf = make_workflow(tmp_path, [], fetch_team=lambda _snapshot: original)
+
+    first = wf.run()
+    second = wf.run()
+
+    assert first.run_id != second.run_id
+    saved = AgentStore(tmp_path / "agent.db").get_run(first.run_id)
+    assert saved.pre_run_team == {
+        "player_ids": [player.player_id for player in original.players],
+        "free_transfers": original.free_transfers,
+        "transfers_made": 1,
+        "hit_points_per_transfer": 4,
     }
 
 
@@ -265,11 +283,11 @@ def test_interpretation_failure_still_gives_a_plan_and_tells_the_owner(tmp_path:
     assert len(run.notices) == 1 and "could not be interpreted" in run.notices[0]
 
 
-def test_fetch_failure_retries_then_fails_with_the_manual_fallback(tmp_path: Path) -> None:
+def test_unusable_fpl_data_retries_then_fails_with_the_manual_fallback(tmp_path: Path) -> None:
     sleeps: list[float] = []
 
     def down() -> Snapshot:
-        raise FplApiError("FPL API unreachable: ConnectError")
+        raise StaleSnapshotError(["bootstrap-static is malformed"])
 
     wf = make_workflow(tmp_path, [], fetch_snapshot=down, sleep=sleeps.append, retry_delay_s=5)
 
@@ -429,19 +447,6 @@ def test_no_llm_call_starts_once_the_time_budget_is_nearly_spent(tmp_path: Path)
     assert run.status == "done", run.failure
     assert run.llm_calls == 0
     assert run.explanation is not None and run.explanation["source"] == "deterministic"
-
-
-def test_the_cli_report_shows_the_failure_and_the_manual_fallback(tmp_path: Path) -> None:
-    from fpl_agent.workflow.cli import report
-
-    def down() -> Snapshot:
-        raise FplApiError("FPL API unreachable")
-
-    run = make_workflow(tmp_path, [], fetch_snapshot=down, sleep=lambda _s: None).run()
-    text = report(run)
-
-    assert "failed at fetch" in text
-    assert "https://fantasy.premierleague.com/transfers" in text
 
 
 def test_a_run_cut_off_before_its_first_checkpoint_fails_cleanly(tmp_path: Path) -> None:

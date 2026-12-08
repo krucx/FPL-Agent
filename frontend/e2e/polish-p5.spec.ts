@@ -4,7 +4,7 @@ import { expectNoSeriousA11yIssues } from "./accessibility";
 
 test("Plan summary is keyboard operable, accessible, responsive and captured in both themes", async ({ page }) => {
   mkdirSync("../docs/screenshots/ui/polish-p5", { recursive: true });
-  await page.goto("/");
+  await page.goto("/?stage=plan");
   const plan = page.getByRole("region", { name: "Proposed Plan" });
   await expect(plan.getByRole("group", { name: "Plan summary" })).toBeVisible();
   await expect(plan.getByRole("group", { name: /Transfer: out P87, in P99/ })).toBeVisible();

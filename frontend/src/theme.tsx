@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
+import { fetchFresh, setQueryData, useQuery } from "./data/query";
 
 export type Theme = "light" | "dark" | "system";
 type AgentSettings = Record<string, unknown> & { theme: Theme };
@@ -16,11 +17,14 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const changed = useRef(false);
   const saveQueue = useRef<Promise<void>>(Promise.resolve());
   const sequence = useRef(0);
+  const saved = useQuery<AgentSettings>("/settings");
+  const savedTheme = saved.data?.theme;
   useEffect(() => {
-    api<AgentSettings>("/settings").then((value) => {
-      if (!changed.current) setThemeState(value.theme);
-    }).catch((reason: Error) => setError(`Could not load saved theme: ${reason.message}`));
-  }, []);
+    if (savedTheme && !changed.current) setThemeState(savedTheme);
+  }, [savedTheme]);
+  useEffect(() => {
+    if (saved.error && !saved.data) setError(`Could not load saved theme: ${saved.error.message}`);
+  }, [saved.error, saved.data]);
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
     globalThis.localStorage?.setItem("fpl-theme", theme);
@@ -32,8 +36,9 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     setError("");
     saveQueue.current = saveQueue.current.then(async () => {
       try {
-        const current = await api<AgentSettings>("/settings");
-        await api<AgentSettings>("/settings", { method: "PUT", body: { ...current, theme: value } });
+        // Other settings may have changed elsewhere: save the theme onto the server's copy.
+        const current = await fetchFresh<AgentSettings>("/settings");
+        setQueryData("/settings", await api<AgentSettings>("/settings", { method: "PUT", body: { ...current, theme: value } }));
       } catch (reason) {
         if (sequence.current === id) setError(`Theme remains saved on this device but could not be saved to Settings: ${(reason as Error).message}`);
       }

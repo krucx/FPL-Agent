@@ -2,11 +2,11 @@ import { mkdirSync } from "node:fs";
 import { expect, test } from "@playwright/test";
 import { expectNoSeriousA11yIssues } from "./accessibility";
 
-test("captures History, Retrospective and Settings at required sizes and themes", async ({ page }) => {
+test("captures past Runs, Retrospective and Settings at required sizes and themes", async ({ page }) => {
   mkdirSync("../docs/screenshots/ui/round3-100", { recursive: true });
   const pages = [
-    { path: "/history", name: "history" },
-    { path: "/retrospective", name: "retrospective" },
+    { path: "/?gw=12&stage=runs", name: "history" },
+    { path: "/?gw=12&stage=retrospective", name: "retrospective" },
     { path: "/settings/strategy", name: "settings" },
   ];
   for (const { path, name } of pages) {

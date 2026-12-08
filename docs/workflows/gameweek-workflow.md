@@ -1,6 +1,6 @@
 # Gameweek Workflow
 
-This walkthrough describes the approved Gameweek Workflow design ahead of implementation. The [consolidation requirements](../requirement-spec/gameweek-workflow-v0.1.md) link to the delivery issues. The [walkthrough index](README.md) links to the existing flow.
+This walkthrough describes the approved Gameweek Workflow design. Data, Strategy, Swipes and Plan are implemented (see [Recommendation](recommendation.md)), as are Approval, [Apply](apply.md), the [Retrospective](retrospective-lessons.md) with its pending-Retrospective step before Strategy, the no-transfer comparison, and the in-app notifications. The [consolidation requirements](../requirement-spec/gameweek-workflow-v0.1.md) link to the delivery issues. The [walkthrough index](README.md) links to the existing flow.
 
 ## 1. Information sources
 
@@ -35,13 +35,19 @@ flowchart TD
 
 The progress view names the current stage and completed tasks. It interpolates between meaningful checkpoint updates when an estimate is available, shows no ETA, stays below 100% until success, and switches to indeterminate activity when duration cannot be estimated. If retrying repeats work, progress may decrease and the retry is labelled.
 
+Owner actions that take more than a moment use the same progress card. **Confirm approval**, **Apply to FPL**, **Check FPL** and **Check subscriptions** report each real step from the backend (`GET /api/actions/{kind}`, where `kind` is `approve`, `apply` or `llm-check`). The button is disabled while it works, so it cannot be pressed twice; a second request is refused. The card ends in success or an error that says what to do next. The latest action of each kind is kept in memory, so leaving the page and coming back shows the same progress until it ends. Buttons that start Run work (**Start now**, **Continue**, **Retry**, Strategy and Swipes continues, **Run Retrospective**) show that they are working, and the Run's own progress card above shows its steps.
+
 One active workflow has one durable global checkpoint. Compose starting resumes it; Compose stopping suspends work and schedule checks without discarding the checkpoint. Compose is the only app runtime; there is no LaunchAgent or host notification helper, and notifications are in-app only. Starting a new Run replaces the previous checkpoint, while Run history remains. If an Apply was interrupted, the app reads the FPL team before offering a retry; a mismatch requires review of the exact differences and fresh confirmation.
+
+**Notifications.** The header's **Notifications** area lists the 20 newest: a Run that succeeded, a Run that failed and a Retrospective that is ready (`GET /api/workflow/notifications`). Each names its Gameweek (a Run that failed before reading FPL has none) and opens the Plan, Data or Retrospective stage. Following one only navigates: the current Run and its progress are untouched, and a Run that is no longer the latest opens read-only. A Run has at most one success and one failure notification, saved with the outcome, so a retry, resume or restart does not repeat it. A Retrospective notification is read from the saved report, so there is one per Gameweek however it was generated. The count shows what this browser has not opened yet. Schedule reminders are not listed; they stay in the backend logs.
+
+**Paused Runs.** A Run can wait for FPL sign-in at Data, a prior Retrospective, Strategy, Swipes, or an Apply read-back. If every configured LLM needs setup or renewed sign-in while interpreting the reviewed Strategy, the Run waits at Strategy. Run `make llm-login`, then select **Continue with this Strategy**. The progress card and notification show why the Run paused and link to the stage that can continue it. If the LLM is unavailable when explaining a Plan, the Run uses a plain summary. A restart restores a paused Run and resumes interrupted work from the saved checkpoint.
 
 ## 4. Plan, Approval, and Apply
 
 The Plan displays the optimized team, transfers, chip decision, hit cost, and explanation next to the current team. The owner can edit it before Approval. Approval confirms the Plan and Chip choice; it does not write to FPL. Declining a Chip returns to Plan and recalculates without it.
 
-Apply displays the exact FPL changes and requires its own explicit confirmation. Auto-apply is unavailable. The manual fallback is a persistent checklist. FPL is read back after writes and compared to the approved Plan.
+Apply displays the exact FPL changes and requires its own explicit confirmation. Auto-apply is removed. The manual fallback is a persistent checklist with the FPL link. FPL is read back after writes, or after the owner's manual changes, and Apply completes only when it matches the approved Plan. The attempt is recorded before any write; see [Apply](apply.md) for recovery.
 
 ## 5. Retrospective and learning
 

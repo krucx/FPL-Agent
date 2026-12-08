@@ -1,17 +1,16 @@
 import { useCallback, useEffect, useState } from "react";
 import { ApiError, api } from "../api";
+import { afterMutation, setQueryData, useQuery } from "../data/query";
 import { ChipPanel } from "../chips/ChipPanel";
 import { ApproveScreen } from "./ApproveScreen";
 import { FixturesSection } from "./FixturesSection";
 import { TeamComparison } from "./TeamComparison";
 import { PlanDiff } from "./PlanDiff";
 import type { EditBody } from "./PlanEditActions";
-import type { Plan, Review } from "./types";
+import type { ApplyState, Plan, Review } from "./types";
 import type { Player as SearchPlayer } from "../players/search";
-import type { PlayersIndex, Run } from "../preferences/types";
-import type { Options } from "../preferences/types";
+import type { Options, PlayersIndex, Run } from "../preferences/types";
 import { RunPanel } from "../preferences/RunPanel";
-import { ImageWarmupStatus } from "../ui/ImageWarmupStatus";
 import { CollapsibleSection } from "../ui/CollapsibleSection";
 import "./review.css";
 
@@ -27,85 +26,66 @@ function pastDeadline(e: unknown): PastDeadline | null {
   return detail && (detail.code === "snapshot_expired" || detail.code === "gameweek_not_open") ? (detail as PastDeadline) : null;
 }
 
-let cachedReview: Review | null = null;
-let cachedPlayers: SearchPlayer[] = [];
-let cachedPlayersSnapshotTime: string | null = null;
-let cachedOptions: Options = { gameweek: null, positions: [] };
-export function clearReviewMemoryCache() { cachedReview = null; cachedPlayers = []; cachedPlayersSnapshotTime = null; cachedOptions = { gameweek: null, positions: [] }; }
+export type PlanView = "plan" | "approval";
 
-export function ReviewPage() {
-  const [review, setReview] = useState<Review | null>(cachedReview);
-  const [players, setPlayers] = useState<SearchPlayer[]>(cachedPlayers);
-  const [playersSnapshotTime, setPlayersSnapshotTime] = useState<string | null>(cachedPlayersSnapshotTime);
-  const [plan, setPlan] = useState<Plan | null>(cachedReview?.plan ?? null);
+type Revalidation = { stale: boolean; reasons: string[] };
+
+// The Plan and Approval stages. The Workflow owns which one shows; on its own it keeps track itself.
+// Everything here is read through the shared data layer, so a return from Apply renders at once.
+export function ReviewPage({ view, onView, onApproved, onEdited }: { view?: PlanView; onView?: (view: PlanView) => void; onApproved?: (apply: ApplyState) => void; onEdited?: () => void } = {}) {
+  const reviewQuery = useQuery<Review>("/review");
+  const playersQuery = useQuery<PlayersIndex>("/players");
+  const optionsQuery = useQuery<Options>("/preferences/options");
+  const runQuery = useQuery<Run>("/runs/latest");
   const [error, setError] = useState<string | null>(null);
-  const [waiting, setWaiting] = useState<PastDeadline | null>(null);
+  // A check of the open Plan found its Gameweek locked: plan the next one instead.
+  const [locked, setLocked] = useState<PastDeadline | null>(null);
   const [staleReasons, setStaleReasons] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [undoAvailable, setUndoAvailable] = useState(false);
-  const [approving, setApproving] = useState(false);
-  const [options, setOptions] = useState<Options>(cachedOptions);
-  const [latestRun, setLatestRun] = useState<Run | null>(null);
-  const [latestRunState, setLatestRunState] = useState<"checking" | "missing" | "available" | "unavailable">("checking");
+  const [ownView, setOwnView] = useState<PlanView>("plan");
+  const [approvedHere, setApprovedHere] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const showing = view ?? ownView;
+  const show = onView ?? setOwnView;
+  const waiting = locked ?? pastDeadline(reviewQuery.error);
+  const review = waiting ? undefined : reviewQuery.data;
+  const plan = review?.plan ?? null;
+  const players: SearchPlayer[] = playersQuery.data?.players ?? [];
+  const playersSnapshotTime = playersQuery.data?.snapshot_time ?? null;
+  const options: Options = optionsQuery.data ?? { gameweek: null, positions: [] };
+  const latestRun = runQuery.data ?? null;
+  const latestRunState = runQuery.data ? "available"
+    : runQuery.error instanceof ApiError && runQuery.error.status === 404 ? "missing"
+    : runQuery.error ? "unavailable" : "checking";
+  const loadError = !review && !waiting && reviewQuery.error ? reviewQuery.error.message : null;
 
-  const load = useCallback(() => {
-    if (cachedReview) {
-      setReview(cachedReview);
-      setPlan(cachedReview.plan);
-      setError(null);
-      api<{ stale: boolean; reasons: string[] }>("/review/revalidate", { method: "POST" })
-        .then((result) => setStaleReasons(result.stale ? result.reasons : []))
-        .catch((e: Error) => {
-          // The open Plan's Gameweek is locked now: drop it and refresh for the next one.
-          const past = pastDeadline(e);
-          if (!past) return;
-          cachedReview = null;
-          setReview(null);
-          setPlan(null);
-          setWaiting(past);
-        });
-    } else {
-      setError(null);
-      api<Review>("/review")
-        .then((r) => {
-          setWaiting(null);
-          cachedReview = r;
-          setReview(r);
-          setPlan(r.plan);
-          api<{ stale: boolean; reasons: string[] }>("/review/revalidate", { method: "POST" })
-            .then((result) => setStaleReasons(result.stale ? result.reasons : []))
-            .catch(() => undefined);
-        })
-        .catch((e: Error) => {
-          const past = pastDeadline(e);
-          if (past) setWaiting(past);
-          else setError(e.message);
-        });
-    }
-    api<PlayersIndex>("/players").then((index) => { cachedPlayers = index.players; cachedPlayersSnapshotTime = index.snapshot_time; setPlayers(index.players); setPlayersSnapshotTime(index.snapshot_time); }).catch(() => setPlayers(cachedPlayers));
-    api<Options>("/preferences/options").then((value) => { cachedOptions = value; setOptions(value); }).catch(() => undefined);
-    setLatestRunState("checking");
-    api<Run>("/runs/latest")
-      .then((run) => {
-        setLatestRun(run);
-        setLatestRunState("available");
-      })
-      .catch((e: Error) => {
-        setLatestRun(null);
-        setLatestRunState(e instanceof ApiError && e.status === 404 ? "missing" : "unavailable");
-      });
-  }, []);
-  useEffect(load, [load]);
+  const refreshReview = reviewQuery.refresh;
+  const reload = useCallback(() => { setLocked(null); void refreshReview().catch(() => undefined); }, [refreshReview]);
+  // Once per visit, ask whether FPL data changed under the open Plan. It reads no FPL itself.
+  const hasReview = reviewQuery.data !== undefined;
+  useEffect(() => {
+    if (!hasReview) return;
+    api<Revalidation>("/review/revalidate", { method: "POST" })
+      .then((result) => setStaleReasons(result.stale ? result.reasons : []))
+      .catch((e: Error) => { const past = pastDeadline(e); if (past) setLocked(past); });
+  }, [hasReview]);
   useEffect(() => {
     if (waiting?.code !== "gameweek_not_open") return;
-    const timer = window.setTimeout(load, PAST_DEADLINE_RETRY_MS);
+    const timer = window.setTimeout(reload, PAST_DEADLINE_RETRY_MS);
     return () => window.clearTimeout(timer);
-  }, [waiting, load]);
+  }, [waiting, reload]);
   useEffect(() => {
     if (!undoAvailable) return;
     const timer = window.setTimeout(() => setUndoAvailable(false), 5000);
     return () => window.clearTimeout(timer);
   }, [plan, undoAvailable]);
+
+  // The open Plan becomes `updated`: the review keeps it, and a new revision withdraws Approval.
+  function showPlan(updated: Plan) {
+    setQueryData<Review>("/review", (current) => current && { ...current, plan: updated });
+    void afterMutation("planEdit");
+  }
 
   async function edit(body: EditBody) {
     if (!plan) return;
@@ -113,8 +93,13 @@ export function ReviewPage() {
     setError(null);
     try {
       const updated = await api<Plan>(`/plans/${plan.id}/edit`, { method: "POST", body });
-      setPlan(updated);
-      if (cachedReview) cachedReview = { ...cachedReview, plan: updated };
+      if (updated.id !== plan.id && latestRun?.approved) {
+        // A different revision withdraws the Approval; the Run summary says so once re-read.
+        setQueryData<Run>("/runs/latest", { ...latestRun, approved: false, apply_outcome: null });
+        setNotice("The Plan changed, so its Approval was withdrawn. Approve it again before Apply.");
+      }
+      showPlan(updated);
+      onEdited?.();
       setUndoAvailable(!("reset" in body) && !("undo" in body));
     } catch (e) {
       setError((e as Error).message);
@@ -123,22 +108,22 @@ export function ReviewPage() {
     }
   }
 
-  if (waiting && !review) {
+  if (waiting) {
     return (
       <div className="review">
-        <header className="gw-header"><div><p className="eyebrow">NEXT GAMEWEEK</p><h1>{waiting.gameweek ? `Gameweek ${waiting.gameweek}` : "Next Gameweek"}</h1>
+        <header className="gw-header"><div><p className="eyebrow">NEXT GAMEWEEK</p><h2>{waiting.gameweek ? `Gameweek ${waiting.gameweek}` : "Next Gameweek"}</h2>
           <p className="gw-lock-note" role="status">{waiting.message}</p></div></header>
         {waiting.code === "snapshot_expired" && (
-          <RunPanel pollMs={2000} playerLabel={(id) => players.find((p) => p.id === id)?.web_name ?? `player ${id}`} positions={options.positions} onRunStart={() => { cachedReview = null; }} onComplete={load} showExplanation={false} runButtonVariant="secondary" autoStart />
+          <RunPanel pollMs={2000} playerLabel={(id) => players.find((p) => p.id === id)?.web_name ?? `player ${id}`} positions={options.positions} onComplete={reload} showExplanation={false} runButtonVariant="secondary" autoStartGameweek={waiting.gameweek} />
         )}
       </div>
     );
   }
-  if (error && !review) {
+  if (loadError) {
     return (
       <p role="alert">
-        Could not load the review: {error}{" "}
-        <button type="button" className="button-quiet" onClick={load}>
+        Could not load the review: {loadError}{" "}
+        <button type="button" className="button-quiet" onClick={reload}>
           Retry
         </button>
       </p>
@@ -173,58 +158,79 @@ export function ReviewPage() {
       ? "Run status is unavailable. Refresh before approving this Plan."
       : "Run the recommendation before approving this Plan.";
 
-  if (approving) {
+  if (approvedHere) return <div className="panel"><h2>Approved</h2><p>Nothing has been changed on FPL. Apply asks for its own confirmation.</p><a className="button-primary inline-block" href="/?stage=apply">Go to Apply</a></div>;
+  if (showing === "approval") {
+    if (approvalDisabled) {
+      return <div className="panel"><h2>Approval</h2><p>{approvalReason}</p><button type="button" className="button-secondary" onClick={() => show("plan")}>Back to Plan</button></div>;
+    }
     return (
       <ApproveScreen
         plan={plan}
+        runId={latestRun?.run_id ?? null}
         chip={review.chips.advice.find((advice) => advice.name === plan.chip) ?? null}
         dryRun={review.dry_run}
         transfersWriteVerified={review.transfers_write_verified}
-        onApproved={() => { cachedReview = null; }}
+        onApproved={(result) => { if (onApproved) onApproved(result); else setApprovedHere(true); }}
+        onRefreshed={reload}
         onUpdatedPlan={(updated) => {
-          setPlan(updated);
-          setApproving(false);
+          showPlan(updated);
+          show("plan");
         }}
-        onBack={() => setApproving(false)}
+        onChipDeclined={(updated) => {
+          showPlan(updated);
+          onEdited?.();
+          setNotice("Chip declined. The Plan was recalculated without it: review it, then approve.");
+          show("plan");
+        }}
+        onBack={() => show("plan")}
       />
     );
   }
   return (
     <div className="review">
-      <header className="gw-header"><div><p className="eyebrow">{lockedGameweek ? "NEXT GAMEWEEK" : "THIS GAMEWEEK"}</p><h1>Gameweek {review.gameweek}</h1>
+      <header className="gw-header"><div><p className="eyebrow">{lockedGameweek ? "NEXT GAMEWEEK" : "THIS GAMEWEEK"}</p><h2>Plan</h2>
         {review.deadline && <p className="muted">Deadline {new Date(review.deadline).toLocaleString()}</p>}
         {lockedGameweek && <>
           <p className="gw-lock-note">Gameweek {lockedGameweek} is in play and locked. This Plan is for Gameweek {review.gameweek}.</p>
           <p className="muted">Projections use the statistics FPL has published so far; Gameweek {lockedGameweek} is not finished, so its results are not final.</p>
         </>}</div>
         <span className="run-status">{runStatus}</span></header>
-      <nav className="gw-steps" aria-label="Gameweek steps">
-        <a href="/swipe">1 <span>Shortlist</span></a>
-        <button type="button" className="button-quiet" aria-current="step">2 <span>Plan</span></button>
-        <button type="button" className="button-quiet" onClick={() => setApproving(true)} disabled={approvalDisabled} aria-describedby={approvalDisabled ? "approval-run-reason" : undefined}>3 <span>Approve</span></button>
-      </nav>
-      <ImageWarmupStatus />
-      <RunPanel pollMs={2000} playerLabel={(id) => players.find((p) => p.id === id)?.web_name ?? `player ${id}`} positions={options.positions} onRunStart={() => { cachedReview = null; setLatestRunState("checking"); }} onComplete={load} showExplanation={false} runButtonVariant="secondary" planGameweek={review.gameweek} />
       {playersSnapshotTime && <p className="muted">Prices as of {new Date(playersSnapshotTime).toLocaleString()}</p>}
       {error && <p role="alert">{error}</p>}
+      {notice && <p role="status" className="warnings">{notice}</p>}
+      {latestRun?.approved && latestRun.gameweek === review.gameweek && <p role="note" className="muted">This Plan is approved. Editing it withdraws the Approval; approve it and Apply again. A team already applied on FPL is not changed until you Apply again.</p>}
       {staleReasons.length > 0 && <p className="warnings" role="status">The Snapshot changed while this Plan was open. Review it before approval. {staleReasons.join(" ")}</p>}
       <TeamComparison current={review.current_team} proposed={plan} players={players} busy={busy} onEdit={edit} />
       <FixturesSection grid={review.fixture_grid} players={players} />
       <PlanDiff plan={plan} players={players} busy={busy} chips={review.chips} onEdit={edit} />
+      {runProducedPlan && latestRun.explanation && explainsPlan(latestRun.plan, plan) && <CollapsibleSection id="plan-explanation" title={latestRun.explanation.source === "llm" ? "Why this Plan" : "Plan summary"} regionLabel="Plan explanation">
+        <p>{latestRun.explanation.summary}</p>
+        {latestRun.explanation.risks.length > 0 && <><h3 className="font-semibold">Risks</h3><ul>{latestRun.explanation.risks.map((risk) => <li key={risk}>{risk}</li>)}</ul></>}
+      </CollapsibleSection>}
       {undoAvailable && <div className="edit-toast" role="status"><span>Plan updated</span><button type="button" className="button-quiet" disabled={busy} onClick={() => edit({ undo: true })}>Undo</button></div>}
       {review.chips.warnings.length > 0 && <div role="alert" className="warnings"><ul>{review.chips.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul></div>}
       <CollapsibleSection id="chip-advice" title="Chip status" defaultOpen={false}>
         <ChipPanel chips={review.chips} showWarnings={false} />
       </CollapsibleSection>
-      {!latestRun?.approved && <a className="button-secondary back-shortlist" href="/swipe">Back to Shortlist</a>}
+      {!latestRun?.approved && <a className="button-secondary back-shortlist" href="/?stage=swipes">Back to Shortlist</a>}
       {approvalDisabled && <p id="approval-run-reason" className="muted">{approvalReason}</p>}
       <p>
-        <button type="button" className="button-primary" onClick={() => setApproving(true)} disabled={approvalDisabled} aria-describedby={approvalDisabled ? "approval-run-reason" : undefined}>
+        <button type="button" className="button-primary" onClick={() => show("approval")} disabled={approvalDisabled} aria-describedby={approvalDisabled ? "approval-run-reason" : undefined}>
           Approve
         </button>
       </p>
     </div>
   );
+}
+
+// The Run's explanation is about the Plan the Run produced. Show it only for that Plan: the
+// review recomputes its own, which can differ (a Chip, a later edit).
+function explainsPlan(runPlan: Record<string, unknown> | null, plan: Plan): boolean {
+  const produced = runPlan as { transfers?: { out_id: number; in_id: number }[]; captain?: number; chip?: string | null } | null;
+  if (!produced?.transfers || plan.edited_by_owner) return false;
+  const key = (pairs: [number, number][]) => pairs.map(([out, into]) => `${out}>${into}`).sort().join(",");
+  return key(produced.transfers.map((t) => [t.out_id, t.in_id])) === key(plan.transfers.map((t) => [t.out.id, t.in.id]))
+    && produced.captain === plan.captain.id && (produced.chip ?? null) === plan.chip;
 }
 
 function formatRunTime(value: string): string {

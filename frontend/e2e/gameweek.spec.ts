@@ -2,6 +2,9 @@ import { expect, test } from "@playwright/test";
 import { mkdirSync, readFileSync } from "node:fs";
 import { expectNoSeriousA11yIssues } from "./accessibility";
 
+// Screens refresh quietly in the background (#179); a read still routed when a test ends is dropped.
+test.afterEach(async ({ page }) => { await page.unrouteAll({ behavior: "ignoreErrors" }); });
+
 test("This Gameweek has keyboard steps, accessible contrast, and no phone page overflow", async ({ page }) => {
   await page.route("**/assets/clubs/test-*.svg", (route) => {
     const filename = new URL(route.request().url()).pathname.split("/").pop()?.replace("test-", "") ?? "";
@@ -26,15 +29,15 @@ test("This Gameweek has keyboard steps, accessible contrast, and no phone page o
     notices: [], lessons_applied: [], failure: null, llm_calls: 1, finished_at: "2026-12-04T12:01:00Z", elapsed_s: 60,
     approved: false, swipes: [], shortlist: [],
   } }));
-  await page.goto("/");
+  await page.goto("/?stage=plan");
   await expect(page.getByRole("heading", { name: "Gameweek 14" })).toBeVisible();
   await expect(page.getByText("Keep the squad as it is and roll the free transfer.")).toHaveCount(0);
   await expect(page.getByRole("group", { name: "Plan summary" }).getByRole("group", { name: /Transfer: out P87, in P99/ })).toBeVisible();
-  const shortlistLink = page.getByRole("link", { name: "1 Shortlist" });
+  const shortlistLink = page.getByRole("navigation", { name: "Gameweek stages" }).getByRole("link", { name: /^Swipes/ });
   await shortlistLink.focus();
   await page.keyboard.press("Enter");
-  await expect(page).toHaveURL(/\/swipe$/);
-  await page.goto("/");
+  await expect(page).toHaveURL(/stage=swipes$/);
+  await page.goto("/?stage=plan");
   await expectNoSeriousA11yIssues(page);
 
   for (const theme of ["light", "dark"] as const) {
@@ -93,7 +96,7 @@ test("Back to Shortlist saves an edited reaction and returns to the Plan", async
     await route.fulfill({ json: { ...run, swipes: (saved as { reactions: unknown[] }).reactions } });
   });
   const latestRunResponse = page.waitForResponse((response) => response.url().endsWith("/api/runs/latest"));
-  await page.goto("/");
+  await page.goto("/?stage=plan");
   expect((await latestRunResponse).status()).toBe(200);
   await expect(page.getByRole("heading", { name: "Gameweek 14" })).toBeVisible();
   await page.getByRole("link", { name: "Back to Shortlist" }).click();

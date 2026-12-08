@@ -9,15 +9,15 @@ from __future__ import annotations
 import json
 import os
 import tempfile
-import time
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from threading import Event
 from typing import Any, cast
 
-from fpl_agent.chips import may_auto_apply
 from fpl_agent.rules import gameweek_window
 from fpl_agent.snapshot import GameweekNotOpenError, Snapshot
+from fpl_agent.workflow.store import RunInProgress
 
 REVIEW_URL = "http://127.0.0.1:8000/review"
 MANUAL_FALLBACK = {
@@ -86,11 +86,9 @@ class Scheduler:
         | None = None,
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
         continue_overdue_swipes: Callable[[datetime], object],
-        sleep: Callable[[float], None] = time.sleep,
+        sleep: Callable[[float], None] | None = None,
         fetch_attempts: int = 3,
         retry_delay_s: float = 10.0,
-        auto_apply_enabled: Callable[[], bool] = lambda: False,
-        auto_apply: Callable[[int, Mapping[str, Any]], Any] | None = None,
     ) -> None:
         self._path = Path(data_dir) / "schedule.json"
         config_path = Path(data_dir) / "scheduler.json"
@@ -125,15 +123,18 @@ class Scheduler:
         self._review_url = review_url
         self._recheck = recheck or plan_stale_reasons
         self._now = now
+        self._started_at = now()
+        self.checked_gameweek: int | None = None
+        self.stopped = Event()
         self._continue_swipes = continue_overdue_swipes
-        self._sleep = sleep
+        self._sleep = sleep or self.stopped.wait
         self._fetch_attempts = fetch_attempts
         self._retry_delay = retry_delay_s
-        self._auto_apply_enabled = auto_apply_enabled
-        self._auto_apply = auto_apply
 
     def tick(self) -> None:
-        """Process due milestones; calling after sleep catches up any still-actionable work."""
+        """Process due milestones while the backend is running."""
+        if self.stopped.is_set():
+            return
         now = self._now()
         try:
             self._continue_swipes(now)
@@ -150,6 +151,8 @@ class Scheduler:
         for attempt in range(self._fetch_attempts):
             if attempt:
                 self._sleep(self._retry_delay)
+            if self.stopped.is_set():
+                return
             try:
                 snap = self._fetch_snapshot()
                 break
@@ -159,6 +162,8 @@ class Scheduler:
                 return
             except Exception as e:
                 last_error = e
+        if self.stopped.is_set():
+            return
         if snap is None:
             if not state.get("fetch_failure"):
                 self._send(
@@ -185,6 +190,7 @@ class Scheduler:
             self._save(state)
             return
         state.pop("deadline_failure", None)
+        now = self._now()
         self._report_previous_deadlines(state, snap, now)
         key = str(snap.gameweek)
         gw = state.setdefault(key, {})
@@ -192,20 +198,17 @@ class Scheduler:
         state["last_seen_gameweek"] = max(
             state.get("last_seen_gameweek", snap.gameweek), snap.gameweek
         )
-        if now < deadline and now >= deadline - self._main_lead and not gw.get("main_started"):
-            try:
-                gw["main_run_id"] = self._start_run()
-                gw["main_started"] = True
-                gw.pop("main_start_failure_notified", None)
-            except Exception as e:
-                if not gw.get("main_start_failure_notified"):
-                    self._send(
-                        "failure",
-                        "The scheduled Plan could not start",
-                        f"The Run could not start ({type(e).__name__}).",
-                        urgent=True,
-                    )
-                    gw["main_start_failure_notified"] = True
+        due = deadline - self._main_lead
+        if due <= now < deadline and not gw.get("main_started"):
+            if self._started_at > due:
+                gw.setdefault("missed_start_at", due.isoformat())
+            if missed_at := gw.get("missed_start_at"):
+                run_id = self._run_started_since(snap.gameweek, missed_at)
+                if run_id is not None:
+                    gw["main_run_id"] = run_id
+                    gw["main_started"] = True
+            else:
+                self._start_main(gw)
         if gw.get("main_started") and not gw.get("plan_notified"):
             gw.setdefault("elements", _element_signatures(snap))
         self._notify_completed_plan(snap.gameweek, gw)
@@ -227,6 +230,8 @@ class Scheduler:
                     gw["recheck_started"] = True
                     gw["recheck_reasons"] = reasons
                     gw.pop("recheck_start_failure_notified", None)
+                except RunInProgress:
+                    pass
                 except Exception as e:
                     if not gw.get("recheck_start_failure_notified"):
                         self._send(
@@ -253,53 +258,10 @@ class Scheduler:
                     urgent=True,
                 )
             gw["reminded"] = True
-        if (
-            now < deadline
-            and now >= deadline - timedelta(minutes=5)
-            and gw.get("plan_notified")
-            and not gw.get("auto_apply_attempted")
-            and not self._approved(snap.gameweek, gw.get("plan"))
-            and self._auto_apply_enabled()
-        ):
-            gw["auto_apply_attempted"] = True
-            plan = gw.get("plan") or {}
-            if self._auto_apply is None or not may_auto_apply(
-                chip=plan.get("chip"), hit_cost=int(plan.get("hit_cost", 0))
-            ):
-                self._send(
-                    "failure",
-                    f"Gameweek {snap.gameweek} Plan was not auto-applied",
-                    "Auto-apply requires a fresh Plan with no Hit and no Chip. Review it or use "
-                    "the manual checklist.",
-                    urgent=True,
-                )
-            else:
-                try:
-                    result = self._auto_apply(snap.gameweek, plan)
-                    success = bool(getattr(result, "success", result))
-                    message = str(getattr(result, "message", ""))
-                except Exception as error:
-                    success = False
-                    message = f"Automatic apply failed ({type(error).__name__})."
-                if success:
-                    gw["auto_applied"] = True
-                    self._send(
-                        "apply-success",
-                        f"Gameweek {snap.gameweek} Plan applied",
-                        message or "FPL read-back matches the Plan.",
-                    )
-                else:
-                    self._send(
-                        "failure",
-                        f"Gameweek {snap.gameweek} Plan needs manual changes",
-                        (message + " " if message else "")
-                        + "Open the review page and follow the manual checklist.",
-                        urgent=True,
-                    )
         if now >= deadline and not gw.get("deadline_reported"):
             gw["deadline_reported"] = True
             self._save(state)
-            if not self._approved(snap.gameweek, gw.get("plan")) and not gw.get("auto_applied"):
+            if not self._approved(snap.gameweek, gw.get("plan")):
                 title = (
                     f"Gameweek {snap.gameweek} Plan missed its Deadline"
                     if not gw.get("plan_notified")
@@ -312,6 +274,51 @@ class Scheduler:
                     urgent=True,
                 )
         self._save(state)
+        self.checked_gameweek = snap.gameweek
+
+    def missed_gameweek(self) -> int | None:
+        """Offer an owner-started Run only while the missed Gameweek can still be planned."""
+        gameweek = self.checked_gameweek
+        if gameweek is None:
+            return None
+        gw = self._load().get(str(gameweek), {})
+        missed_at = gw.get("missed_start_at")
+        if (
+            missed_at
+            and not gw.get("main_started")
+            and self._now() < datetime.fromisoformat(gw["deadline"])
+            and self._run_started_since(gameweek, missed_at) is None
+        ):
+            return gameweek
+        return None
+
+    def _run_started_since(self, gameweek: int, due_at: str) -> str | None:
+        run = self._latest_run()
+        if (
+            run is not None
+            and run.get("gameweek") == gameweek
+            and run.get("started_at")
+            and datetime.fromisoformat(run["started_at"]) >= datetime.fromisoformat(due_at)
+        ):
+            return cast(str, run["run_id"])
+        return None
+
+    def _start_main(self, gw: dict[str, Any]) -> None:
+        try:
+            gw["main_run_id"] = self._start_run()
+            gw["main_started"] = True
+            gw.pop("main_start_failure_notified", None)
+        except RunInProgress:
+            pass  # A running or paused Run owns the checkpoint. Try again next tick.
+        except Exception as e:
+            if not gw.get("main_start_failure_notified"):
+                self._send(
+                    "failure",
+                    "The scheduled Plan could not start",
+                    f"The Run could not start ({type(e).__name__}).",
+                    urgent=True,
+                )
+                gw["main_start_failure_notified"] = True
 
     def _notify_finished_in_play(self, snap: Snapshot, gw: dict[str, Any], now: datetime) -> None:
         """Once the Gameweek in play has final data, say a Plan made during it can be refreshed."""

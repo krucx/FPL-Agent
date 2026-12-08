@@ -10,6 +10,7 @@ from retro_support import ENTRY, GW, final_gameweek, save_run
 from fpl_agent.api import create_app
 from fpl_agent.applier import FplAccountReader, MissingCredentials, PlanApplier
 from fpl_agent.retro import RetrospectiveService
+from fpl_agent.workflow.service import team_file
 from plan_helpers import TAKEN, snapshot, team
 from review.test_approval_apply import FakeAccount, players, write_data
 
@@ -52,6 +53,7 @@ def planning_client(tmp_path, make_client, routes, *, roster=None, **app_options
         tmp_path,
         frontend_dist=None,
         account_reader=FplAccountReader(EmptyTokenStore()),
+        run_team=team_file(tmp_path / "team.json"),
         fetch_snapshot=fetch_snapshot,
         router_factory=lambda: None,
         now=lambda: TAKEN,

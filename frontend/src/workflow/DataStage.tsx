@@ -24,6 +24,7 @@ export function DataStage({ gameweek, run, positions, onStarted, onChanged }: {
   const label = (id: number) => players?.players.find((player) => player.id === id)?.web_name ?? `player ${id}`;
   const active = run?.status === "running" || run?.status === "paused";
   const dataFailed = run?.status === "failed" && (run.stages?.data === "failed" || run.failure?.stage === "fetch");
+  const signInNeeded = run?.status === "paused" && run.stages?.data === "waiting";
   const missedSchedule = gameweek !== null && schedule?.missed_gameweek === gameweek && !active && !dataFailed;
 
   async function act(path: string, after: () => void) {
@@ -41,6 +42,7 @@ export function DataStage({ gameweek, run, positions, onStarted, onChanged }: {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <h2 id="data-heading" className="m-0">Data</h2>
         {!active && !dataFailed && <button type="button" className="button-primary" disabled={busy} onClick={() => void act("/runs", onStarted)}>Start now</button>}
+        {signInNeeded && <button type="button" className="button-primary" disabled={busy} onClick={() => void act(`/runs/${run.run_id}/continue`, onChanged)}>Continue</button>}
       </div>
       <p className="muted">A Run starts here, whether you start it now or the schedule does. It fetches current FPL data and your squad, then waits for your Strategy.</p>
       {error && <p role="alert" className="error">{error}</p>}

@@ -1,7 +1,8 @@
 """Why the current Run is paused and what the owner does about it.
 
 The progress card and the in-app notification both show these words. A Run pauses only for an
-owner wait (a prior Retrospective, Strategy, Swipes) or an Apply with no FPL read-back yet.
+owner wait (FPL sign-in, a prior Retrospective, Strategy, Swipes) or an Apply with no FPL
+read-back yet.
 Commands are written in backticks.
 """
 
@@ -28,7 +29,14 @@ def _pause(reason: str, steps: list[str], label: str, stage: str) -> Pause:
     return {"reason": reason, "steps": steps, "action": {"label": label, "stage": stage}}
 
 
+LOGIN_STEP = "Run `make fpl-login` in your FPL-Agent folder."
 OWNER_WAITS: dict[str, Pause] = {
+    "data": _pause(
+        "FPL sign-in needed.",
+        [LOGIN_STEP, "Then press Continue in Data."],
+        "Go to Data",
+        "data",
+    ),
     "prior_retrospective": _pause(
         "It is waiting for your review of the previous Gameweek.",
         [
@@ -54,7 +62,6 @@ OWNER_WAITS: dict[str, Pause] = {
         "swipes",
     ),
 }
-LOGIN_STEP = "Run `make fpl-login` in your FPL-Agent folder."
 
 
 def apply_pause(checkpoint: Mapping[str, Any]) -> Pause:

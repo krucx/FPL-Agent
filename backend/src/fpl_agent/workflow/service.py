@@ -1,7 +1,7 @@
 """The workflow as the app and the CLI use it: real defaults, one Run at a time.
 
 Defaults: the Snapshot comes from the FPL API; the owner's team (selling prices, bank, free
-transfers) comes from signed-in `my-team`, with `team.json` as the missing-login fallback; LLM
+transfers) comes from signed-in `my-team`, without which a Run pauses at Data; LLM
 calls go to Claude Code, then Codex (ADR 0002), unless `llm.json` in the data dir says otherwise.
 """
 
@@ -12,6 +12,7 @@ import re
 import threading
 from collections.abc import Callable
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import IO, Any
 
@@ -20,7 +21,6 @@ from opentelemetry.trace import Tracer
 
 from fpl_agent.applier import (
     FplAccountReader,
-    MissingCredentials,
     configured_team_id_override,
     default_token_store,
 )
@@ -100,18 +100,17 @@ def team_file(path: Path) -> TeamSource:
     return fetch
 
 
-def signed_team_source(path: Path) -> TeamSource:
-    """Prefer signed-in my-team data, with `team.json` as the missing-login fallback."""
-    reader = FplAccountReader(default_token_store())
-    fallback = team_file(path)
+def signed_team_source(reader: FplAccountReader) -> TeamSource:
+    """The owner's current team from signed-in `my-team`. No saved team stands in for it."""
 
-    def fetch(snap: Snapshot) -> Team:
-        try:
-            return reader.my_team(configured_team_id_override()).as_review_team()[0]
-        except MissingCredentials:
-            return fallback(snap)
+    def fetch(_snap: Snapshot) -> Team:
+        return reader.my_team(configured_team_id_override()).as_review_team()[0]
 
     return fetch
+
+
+def _no_sign_in() -> None:
+    """A Run given its own team source needs no FPL sign-in."""
 
 
 class WorkflowService:
@@ -121,6 +120,7 @@ class WorkflowService:
         *,
         fetch_snapshot: SnapshotSource | None = None,
         fetch_team: TeamSource | None = None,
+        account_reader: FplAccountReader | None = None,
         fetch_used_chips: Callable[[], list[UsedChip] | None] | None = None,
         fetch_priors: PriorsFetcher | None = None,
         odds_source: OddsSource | None = None,
@@ -144,11 +144,17 @@ class WorkflowService:
         )
         if fetch_priors is None and fetch_snapshot is None:  # live data: fetch last season's too
             fetch_priors = live_priors(self.data_dir / "prior-cache")
+        check_sign_in: Callable[[], object] = _no_sign_in
+        if fetch_team is None:  # the signed-in team, which a Run cannot start without
+            reader = account_reader or FplAccountReader(default_token_store())
+            fetch_team = signed_team_source(reader)
+            check_sign_in = partial(reader.my_team, configured_team_id_override())
         self.workflow = RecommendationWorkflow(
             store=self.store,
             snapshots=self.snapshots,
             fetch_snapshot=self._fetch_snapshot,
-            fetch_team=fetch_team or signed_team_source(self.data_dir / "team.json"),
+            fetch_team=fetch_team,
+            check_sign_in=check_sign_in,
             fetch_used_chips=fetch_used_chips,
             fetch_priors=fetch_priors,
             odds_source=odds_source or OddsApiSource(),
@@ -395,10 +401,22 @@ class WorkflowService:
             return run.to_dict()
 
     def continue_swipe(self, run_id: str, *, acknowledged: bool = False) -> dict[str, Any]:
-        """Continue with the reactions saved so far."""
+        """Continue a paused Run: confirm FPL sign-in, or use the reactions saved so far."""
+        if self.workflow.waiting_for_sign_in(run_id):
+            return self._continue_sign_in(run_id)
         run = self.store.get_run(run_id)
         saved = [Reaction(**r) for r in (run.swipes if run else [])]
         return self.submit_swipes(run_id, saved, acknowledged=acknowledged)
+
+    def _continue_sign_in(self, run_id: str) -> dict[str, Any]:
+        lease = self.store.acquire_execution()
+        try:
+            self.workflow.confirm_sign_in(run_id)
+            self._dispatch(lease, lambda: self.workflow.resume(run_id))
+        except BaseException:
+            lease.close()
+            raise
+        return self.store.get_run(run_id).to_dict()  # type: ignore[union-attr]
 
     def continue_overdue_swipes(self, now: datetime | None = None) -> list[str]:
         """Resume Swipe Runs past their Snapshot-based cutoff; safe to call repeatedly."""

@@ -106,6 +106,9 @@ function CurrentStage({ stage, gameweek, run, retrospectives, positions, finishe
   if ((stage === "strategy" || stage === "swipes") && run?.stages?.prior_retrospective === "waiting") {
     return <Locked message={`Review Gameweek ${run.prior_retrospective_gameweek}'s Retrospective first, or acknowledge continuing without it.`} action="Go to Prior Retrospective" onAction={() => go("prior_retrospective")} />;
   }
+  if (stage === "swipes" && run?.stages?.data === "waiting") {
+    return <Locked message="Sign in to FPL and press Continue in Data first. It prepares the Shortlist." action="Go to Data" onAction={() => go("data")} />;
+  }
   if (stage === "strategy") return <StrategyStage run={run} onChanged={() => { clearReviewMemoryCache(); refresh(); }} />;
   if (stage === "swipes") {
     if (!run) return <Locked message="Start a Run in Data first. It prepares the Shortlist." action="Go to Data" onAction={() => go("data")} />;

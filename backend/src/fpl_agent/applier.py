@@ -69,6 +69,10 @@ class MissingCredentials(ApplyError):
     """There is no credential file, so a caller may use its documented local fallback."""
 
 
+# The owner must sign in again; trying again with the same sign-in cannot work.
+SIGN_IN_ERRORS = (MissingCredentials, InvalidGrant)
+
+
 class TokenStore(Protocol):
     def get(self) -> str: ...
 
@@ -203,14 +207,23 @@ class AuthSession:
     http: httpx.Client | None = None
     lock_path: Path | None = None
 
+    def _cache_key(self) -> tuple[str, str, object]:
+        return (self.authority, self.client_id, getattr(self.store, "cache_key", id(self.store)))
+
+    def forget(self) -> None:
+        """Drop the saved access token after FPL rejects it, so the next read signs in anew."""
+        lock_path = self._lock_path()
+        state_path = lock_path.with_name(lock_path.name + ".state")
+        with _token_mutex, _token_file_lock(lock_path):
+            _access_token_cache.pop(self._cache_key(), None)
+            entry = _read_token_state(state_path).get(self._state_key(), {})
+            kept = {k: v for k, v in entry.items() if k == "pending_refresh_token"}
+            _write_token_state(state_path, self._state_key(), kept)
+
     def access_token(
         self, initial_token: str | None = None, *, require_rotation: bool = False
     ) -> str:
-        cache_key = (
-            self.authority,
-            self.client_id,
-            getattr(self.store, "cache_key", id(self.store)),
-        )
+        cache_key = self._cache_key()
         with _token_mutex:
             cached = _access_token_cache.get(cache_key)
             if (
@@ -469,12 +482,13 @@ class FplAccountReader:
     def my_team(self, team_id_override: int | None = None) -> SignedInTeam:
         client = self.http or httpx.Client(timeout=20)
         try:
-            token = AuthSession(
+            session = AuthSession(
                 self.store,
                 authority=self.authority,
                 client_id=self.client_id,
                 http=client,
-            ).access_token()
+            )
+            token = session.access_token()
             headers = {
                 "X-API-Authorization": f"Bearer {token}",
                 "User-Agent": "Mozilla/5.0 (compatible; fpl-agent)",
@@ -490,6 +504,11 @@ class FplAccountReader:
             return SignedInTeam(entry_id, team.json())
         except ApplyError:
             raise
+        except httpx.HTTPStatusError as error:
+            if error.response.status_code in (401, 403):
+                session.forget()
+                raise InvalidGrant("FPL rejected the sign-in; " + LOGIN_HINT) from error
+            raise ApplyError("FPL team read failed (HTTPStatusError)") from error
         except (httpx.HTTPError, ValueError, TypeError, KeyError) as error:
             raise ApplyError(f"FPL team read failed ({type(error).__name__})") from error
         finally:

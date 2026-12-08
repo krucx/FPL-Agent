@@ -6,11 +6,14 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from wf_support import GOOD_EXPLANATION, NO_OPINION, league_snapshot, reply, router_factory
 
+from fpl_agent.llm.backends import BackendError
 from fpl_agent.workflow.api import WorkflowService, workflow_router
+from fpl_agent.workflow.service import team_file
 from plan_helpers import team
 
 NOW = datetime(2026, 12, 4, 12, tzinfo=UTC)
@@ -348,6 +351,7 @@ def test_the_review_shows_the_plan_recomputed_after_a_strategy_change(tmp_path: 
             tmp_path,
             frontend_dist=None,
             fetch_snapshot=lambda: snap,
+            run_team=team_file(tmp_path / "team.json"),
             router_factory=router_factory(script),
             now=lambda: NOW,
         ),
@@ -496,3 +500,52 @@ def test_a_paused_run_with_no_recorded_cause_lists_the_checks_in_order(tmp_path:
     assert "`make up`" in progress["pause"]["steps"][0]
     assert "`make fpl-login`" in progress["pause"]["steps"][1]
     assert progress["pause"]["action"]["stage"] == "data"
+
+
+def test_with_no_llm_provider_a_run_still_gets_through_strategy_to_swipes(tmp_path: Path) -> None:
+    unavailable = [BackendError("no provider")] * 12
+    client = stage_client(tmp_path, unavailable)
+    client.put("/api/preferences", json={"strategy": "play it safe"})
+    run = start(client)
+
+    run = client.post(f"/api/runs/{run['run_id']}/strategy", json={}).json()
+
+    assert (run["status"], run["stage"]) == ("paused", "swipes")
+    assert run["stages"]["strategy"] == "done" and run["shortlist"]
+    assert any("could not be used" in notice for notice in run["notices"])
+
+
+def test_a_run_cut_off_during_strategy_work_resumes_when_the_app_starts(tmp_path: Path) -> None:
+    class Stopped(BaseException):
+        pass
+
+    def stop() -> Any:
+        raise Stopped
+
+    client = stage_client(tmp_path, router_factory=stop)
+    client.put("/api/preferences", json={"strategy": "play it safe"})
+    run_id = start(client)["run_id"]
+    with pytest.raises(Stopped):
+        client.post(f"/api/runs/{run_id}/strategy", json={})
+
+    restarted = stage_client(tmp_path)
+    restarted.app.state.workflow.resume_unfinished()  # type: ignore[attr-defined]
+
+    run = restarted.get(f"/api/runs/{run_id}").json()
+    assert (run["status"], run["stage"]) == ("paused", "swipes")
+    assert run["shortlist"]
+
+
+def test_a_run_that_cannot_continue_fails_instead_of_staying_running(tmp_path: Path) -> None:
+    client = stage_client(tmp_path)
+    run_id = start(client)["run_id"]
+    for snapshot_file in (tmp_path / "snapshots").rglob("*"):
+        if snapshot_file.is_file():
+            snapshot_file.unlink()
+
+    restarted = stage_client(tmp_path)
+    restarted.post(f"/api/runs/{run_id}/strategy", json={})
+
+    run = restarted.get(f"/api/runs/{run_id}").json()
+    assert run["status"] == "failed", run
+    assert "could not continue" in run["failure"]["message"]

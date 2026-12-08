@@ -30,7 +30,8 @@ Layout: `backend/` (Python), `frontend/` (React, Vite, TypeScript), `evals/`, `i
 ## Review page (localhost)
 
 Follow the [Docker Compose setup](infra/README.md), then run `make up` and open
-http://127.0.0.1:8080. Sign in with `make fpl-login` or put your team in `FPL_DATA_DIR/team.json`
+http://127.0.0.1:8080. Sign in with `make fpl-login`: a Run pauses at Data until the sign-in
+works. Without a sign-in, the review page alone can read your team from `FPL_DATA_DIR/team.json`
 (`bank`, `free_transfers`, optional `captain` and `vice_captain`, and 15 `players` with `id` and
 `selling_price`). For frontend development, `cd frontend && npm run dev` proxies `/api` to
 the running Compose backend. Run `make down` when you want work and schedule checks to stop.

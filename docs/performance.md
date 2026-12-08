@@ -169,7 +169,33 @@ starts doing real work, such as recomputing the Review. The test records each me
 annotation so follow-up issues can tighten the ceiling from CI numbers.
 The production bundle ceiling is 158,000 gzip bytes across all JS and CSS. It was 156,000, rounded
 up from 154,709 bytes; #175 added the shared progress component, its server-action hook and busy
-buttons (about 1.9 KB gzip, 157,121 bytes in all), so it was rounded up again from there. This is a build-size measure. Uvicorn in the baseline served uncompressed bodies.
+buttons (about 1.9 KB gzip, 157,121 bytes in all), so it was rounded up again from there. #179
+added the shared client data layer and its Updating marker (158,962 bytes in all), so the ceiling is
+160,000. This is a build-size measure. Uvicorn in the baseline served uncompressed bodies.
+`e2e/cached-revisits.spec.ts` guards the revisit goal: with every API read delayed by 1.5 s, a
+Settings revisit and the return from Apply to Approval must still report a page-timing revisit
+under 100 ms, rendered from the client cache with the Updating marker shown.
+
+### Client data layer (#179)
+
+Every screen reads the backend's GET endpoints through `frontend/src/data/query.ts`, keyed by the
+API path. A screen seen before renders its saved copy at once and is read again quietly; the
+newer answer swaps in place, and form fields with unsaved edits keep them. A floating "Updating…"
+status shows while a refresh of data already on screen takes longer than 150 ms; background polls
+do not show it. Its invalidation rules, each covered by tests:
+
+- every mount and every invalidation reads the server again; polled reads refresh on their
+  interval;
+- a mutation's answer replaces the saved copy, and any read started before it is dropped;
+- each mutation invalidates only the reads it changes (`afterMutation`): for example, a Swipe
+  refreshes the Run but not the Plan, and a Preferences save refreshes nothing else;
+- a 4xx answer replaces the saved copy; a network or 5xx failure keeps it;
+- Approve, Apply and Continue read the server again before acting (`stillCurrent`) and send
+  nothing when the Plan, Run, Swipes or Apply state moved since it was shown.
+
+The progress polling of a running action (`/api/actions/{kind}` and Retrospective jobs) stays with
+the action, because it follows that request rather than screen data.
+
 The real-data table remains the baseline for tightening budgets as the follow-up issues land.
 
 The **FPL Agent Performance** dashboard in the normal Grafana stack shows API and frontend p95.

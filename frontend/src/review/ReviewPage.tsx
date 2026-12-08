@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { ApiError, api } from "../api";
+import { afterMutation, setQueryData, useQuery } from "../data/query";
 import { ChipPanel } from "../chips/ChipPanel";
 import { ApproveScreen } from "./ApproveScreen";
 import { FixturesSection } from "./FixturesSection";
@@ -8,8 +9,7 @@ import { PlanDiff } from "./PlanDiff";
 import type { EditBody } from "./PlanEditActions";
 import type { ApplyState, Plan, Review } from "./types";
 import type { Player as SearchPlayer } from "../players/search";
-import type { PlayersIndex, Run } from "../preferences/types";
-import type { Options } from "../preferences/types";
+import type { Options, PlayersIndex, Run } from "../preferences/types";
 import { RunPanel } from "../preferences/RunPanel";
 import { CollapsibleSection } from "../ui/CollapsibleSection";
 import "./review.css";
@@ -26,22 +26,20 @@ function pastDeadline(e: unknown): PastDeadline | null {
   return detail && (detail.code === "snapshot_expired" || detail.code === "gameweek_not_open") ? (detail as PastDeadline) : null;
 }
 
-let cachedReview: Review | null = null;
-let cachedPlayers: SearchPlayer[] = [];
-let cachedPlayersSnapshotTime: string | null = null;
-let cachedOptions: Options = { gameweek: null, positions: [] };
-export function clearReviewMemoryCache() { cachedReview = null; cachedPlayers = []; cachedPlayersSnapshotTime = null; cachedOptions = { gameweek: null, positions: [] }; }
-
 export type PlanView = "plan" | "approval";
 
+type Revalidation = { stale: boolean; reasons: string[] };
+
 // The Plan and Approval stages. The Workflow owns which one shows; on its own it keeps track itself.
+// Everything here is read through the shared data layer, so a return from Apply renders at once.
 export function ReviewPage({ view, onView, onApproved, onEdited }: { view?: PlanView; onView?: (view: PlanView) => void; onApproved?: (apply: ApplyState) => void; onEdited?: () => void } = {}) {
-  const [review, setReview] = useState<Review | null>(cachedReview);
-  const [players, setPlayers] = useState<SearchPlayer[]>(cachedPlayers);
-  const [playersSnapshotTime, setPlayersSnapshotTime] = useState<string | null>(cachedPlayersSnapshotTime);
-  const [plan, setPlan] = useState<Plan | null>(cachedReview?.plan ?? null);
+  const reviewQuery = useQuery<Review>("/review");
+  const playersQuery = useQuery<PlayersIndex>("/players");
+  const optionsQuery = useQuery<Options>("/preferences/options");
+  const runQuery = useQuery<Run>("/runs/latest");
   const [error, setError] = useState<string | null>(null);
-  const [waiting, setWaiting] = useState<PastDeadline | null>(null);
+  // A check of the open Plan found its Gameweek locked: plan the next one instead.
+  const [locked, setLocked] = useState<PastDeadline | null>(null);
   const [staleReasons, setStaleReasons] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [undoAvailable, setUndoAvailable] = useState(false);
@@ -50,74 +48,44 @@ export function ReviewPage({ view, onView, onApproved, onEdited }: { view?: Plan
   const [notice, setNotice] = useState<string | null>(null);
   const showing = view ?? ownView;
   const show = onView ?? setOwnView;
-  const [options, setOptions] = useState<Options>(cachedOptions);
-  const [latestRun, setLatestRun] = useState<Run | null>(null);
-  const [latestRunState, setLatestRunState] = useState<"checking" | "missing" | "available" | "unavailable">("checking");
+  const waiting = locked ?? pastDeadline(reviewQuery.error);
+  const review = waiting ? undefined : reviewQuery.data;
+  const plan = review?.plan ?? null;
+  const players: SearchPlayer[] = playersQuery.data?.players ?? [];
+  const playersSnapshotTime = playersQuery.data?.snapshot_time ?? null;
+  const options: Options = optionsQuery.data ?? { gameweek: null, positions: [] };
+  const latestRun = runQuery.data ?? null;
+  const latestRunState = runQuery.data ? "available"
+    : runQuery.error instanceof ApiError && runQuery.error.status === 404 ? "missing"
+    : runQuery.error ? "unavailable" : "checking";
+  const loadError = !review && !waiting && reviewQuery.error ? reviewQuery.error.message : null;
 
-  const load = useCallback(() => {
-    if (cachedReview) {
-      setReview(cachedReview);
-      setPlan(cachedReview.plan);
-      setError(null);
-      api<{ stale: boolean; reasons: string[] }>("/review/revalidate", { method: "POST" })
-        .then((result) => setStaleReasons(result.stale ? result.reasons : []))
-        .catch((e: Error) => {
-          // The open Plan's Gameweek is locked now: drop it and refresh for the next one.
-          const past = pastDeadline(e);
-          if (!past) return;
-          cachedReview = null;
-          setReview(null);
-          setPlan(null);
-          setWaiting(past);
-        });
-    } else {
-      setError(null);
-      api<Review>("/review")
-        .then((r) => {
-          setWaiting(null);
-          cachedReview = r;
-          setReview(r);
-          setPlan(r.plan);
-          api<{ stale: boolean; reasons: string[] }>("/review/revalidate", { method: "POST" })
-            .then((result) => setStaleReasons(result.stale ? result.reasons : []))
-            .catch(() => undefined);
-        })
-        .catch((e: Error) => {
-          const past = pastDeadline(e);
-          if (past) setWaiting(past);
-          else setError(e.message);
-        });
-    }
-    api<PlayersIndex>("/players").then((index) => { cachedPlayers = index.players; cachedPlayersSnapshotTime = index.snapshot_time; setPlayers(index.players); setPlayersSnapshotTime(index.snapshot_time); }).catch(() => setPlayers(cachedPlayers));
-    api<Options>("/preferences/options").then((value) => { cachedOptions = value; setOptions(value); }).catch(() => undefined);
-    setLatestRunState("checking");
-    api<Run>("/runs/latest")
-      .then((run) => {
-        setLatestRun(run);
-        setLatestRunState("available");
-      })
-      .catch((e: Error) => {
-        setLatestRun(null);
-        setLatestRunState(e instanceof ApiError && e.status === 404 ? "missing" : "unavailable");
-      });
-  }, []);
-  useEffect(load, [load]);
-  // A check adopted newer FPL data: read the review again, keeping the screen as it is.
-  const refresh = useCallback(() => {
-    api<Review>("/review")
-      .then((r) => { cachedReview = r; setReview(r); setPlan((shown) => (shown?.id === r.plan.id ? r.plan : shown)); })
-      .catch(() => { cachedReview = null; });
-  }, []);
+  const refreshReview = reviewQuery.refresh;
+  const reload = useCallback(() => { setLocked(null); void refreshReview().catch(() => undefined); }, [refreshReview]);
+  // Once per visit, ask whether FPL data changed under the open Plan. It reads no FPL itself.
+  const hasReview = reviewQuery.data !== undefined;
+  useEffect(() => {
+    if (!hasReview) return;
+    api<Revalidation>("/review/revalidate", { method: "POST" })
+      .then((result) => setStaleReasons(result.stale ? result.reasons : []))
+      .catch((e: Error) => { const past = pastDeadline(e); if (past) setLocked(past); });
+  }, [hasReview]);
   useEffect(() => {
     if (waiting?.code !== "gameweek_not_open") return;
-    const timer = window.setTimeout(load, PAST_DEADLINE_RETRY_MS);
+    const timer = window.setTimeout(reload, PAST_DEADLINE_RETRY_MS);
     return () => window.clearTimeout(timer);
-  }, [waiting, load]);
+  }, [waiting, reload]);
   useEffect(() => {
     if (!undoAvailable) return;
     const timer = window.setTimeout(() => setUndoAvailable(false), 5000);
     return () => window.clearTimeout(timer);
   }, [plan, undoAvailable]);
+
+  // The open Plan becomes `updated`: the review keeps it, and a new revision withdraws Approval.
+  function showPlan(updated: Plan) {
+    setQueryData<Review>("/review", (current) => current && { ...current, plan: updated });
+    void afterMutation("planEdit");
+  }
 
   async function edit(body: EditBody) {
     if (!plan) return;
@@ -127,12 +95,11 @@ export function ReviewPage({ view, onView, onApproved, onEdited }: { view?: Plan
       const updated = await api<Plan>(`/plans/${plan.id}/edit`, { method: "POST", body });
       if (updated.id !== plan.id && latestRun?.approved) {
         // A different revision withdraws the Approval; the Run summary says so once re-read.
-        setLatestRun({ ...latestRun, approved: false, apply_outcome: null });
+        setQueryData<Run>("/runs/latest", { ...latestRun, approved: false, apply_outcome: null });
         setNotice("The Plan changed, so its Approval was withdrawn. Approve it again before Apply.");
       }
-      setPlan(updated);
+      showPlan(updated);
       onEdited?.();
-      if (cachedReview) cachedReview = { ...cachedReview, plan: updated };
       setUndoAvailable(!("reset" in body) && !("undo" in body));
     } catch (e) {
       setError((e as Error).message);
@@ -141,22 +108,22 @@ export function ReviewPage({ view, onView, onApproved, onEdited }: { view?: Plan
     }
   }
 
-  if (waiting && !review) {
+  if (waiting) {
     return (
       <div className="review">
         <header className="gw-header"><div><p className="eyebrow">NEXT GAMEWEEK</p><h2>{waiting.gameweek ? `Gameweek ${waiting.gameweek}` : "Next Gameweek"}</h2>
           <p className="gw-lock-note" role="status">{waiting.message}</p></div></header>
         {waiting.code === "snapshot_expired" && (
-          <RunPanel pollMs={2000} playerLabel={(id) => players.find((p) => p.id === id)?.web_name ?? `player ${id}`} positions={options.positions} onRunStart={() => { cachedReview = null; }} onComplete={load} showExplanation={false} runButtonVariant="secondary" autoStartGameweek={waiting.gameweek} />
+          <RunPanel pollMs={2000} playerLabel={(id) => players.find((p) => p.id === id)?.web_name ?? `player ${id}`} positions={options.positions} onComplete={reload} showExplanation={false} runButtonVariant="secondary" autoStartGameweek={waiting.gameweek} />
         )}
       </div>
     );
   }
-  if (error && !review) {
+  if (loadError) {
     return (
       <p role="alert">
-        Could not load the review: {error}{" "}
-        <button type="button" className="button-quiet" onClick={load}>
+        Could not load the review: {loadError}{" "}
+        <button type="button" className="button-quiet" onClick={reload}>
           Retry
         </button>
       </p>
@@ -199,19 +166,18 @@ export function ReviewPage({ view, onView, onApproved, onEdited }: { view?: Plan
     return (
       <ApproveScreen
         plan={plan}
+        runId={latestRun?.run_id ?? null}
         chip={review.chips.advice.find((advice) => advice.name === plan.chip) ?? null}
         dryRun={review.dry_run}
         transfersWriteVerified={review.transfers_write_verified}
         onApproved={(result) => { if (onApproved) onApproved(result); else setApprovedHere(true); }}
-        onRefreshed={refresh}
+        onRefreshed={reload}
         onUpdatedPlan={(updated) => {
-          setPlan(updated);
-          if (cachedReview) cachedReview = { ...cachedReview, plan: updated };
+          showPlan(updated);
           show("plan");
         }}
         onChipDeclined={(updated) => {
-          setPlan(updated);
-          if (cachedReview) cachedReview = { ...cachedReview, plan: updated };
+          showPlan(updated);
           onEdited?.();
           setNotice("Chip declined. The Plan was recalculated without it: review it, then approve.");
           show("plan");

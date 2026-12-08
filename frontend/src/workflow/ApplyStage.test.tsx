@@ -2,7 +2,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { ApplyState } from "../review/types";
-import { ApplyStage } from "./ApplyStage";
+import { APPLY_CHANGED, ApplyStage } from "./ApplyStage";
 
 const base: ApplyState = {
   plan_id: "plan1", gameweek: 14, phase: "approved", approved_at: "2026-12-04T12:05:00Z",
@@ -114,11 +114,13 @@ test("opening Apply reads only what is stored", async () => {
 
 test("a difference found by Apply stays on screen, and nothing more can be written", async () => {
   const user = userEvent.setup();
-  replies["POST /api/apply/confirm"] = () => ({ status: 409, json: { detail: { reasons: ["Saka price changed from 10.0m to 9.9m"] } } });
+  replies["POST /api/apply/confirm"] = () => {
+    // The Approval is withdrawn by now.
+    replies["GET /api/apply"] = () => ({ status: 404, json: {} });
+    return { status: 409, json: { detail: { reasons: ["Saka price changed from 10.0m to 9.9m"] } } };
+  };
   show();
   await user.click(await screen.findByRole("checkbox", { name: "I confirm writing these changes to my FPL team" }));
-  // The Approval is withdrawn by now.
-  replies["GET /api/apply"] = () => ({ status: 404, json: {} });
   await user.click(screen.getByRole("button", { name: "Apply to FPL" }));
   expect(await screen.findByRole("button", { name: "Go to Approval" })).toBeTruthy();
   const listed = screen.getAllByRole("listitem").map((item) => item.textContent);
@@ -126,4 +128,28 @@ test("a difference found by Apply stays on screen, and nothing more can be writt
   const consent = screen.getByRole("checkbox", { name: "I confirm writing these changes to my FPL team" }) as HTMLInputElement;
   expect([consent.disabled, consent.checked]).toEqual([true, false]);
   expect(screen.getByText("Nothing was sent to FPL. Approve the Plan again before Apply.")).toBeTruthy();
+});
+
+test("Apply reads the server again first and sends nothing when the approved Plan moved", async () => {
+  const user = userEvent.setup();
+  show();
+  await user.click(await screen.findByRole("checkbox", { name: "I confirm writing these changes to my FPL team" }));
+  // Another tab approved a different revision while this one was open.
+  state = { ...base, plan_id: "plan2" };
+  await user.click(screen.getByRole("button", { name: "Apply to FPL" }));
+  expect(await screen.findByText(APPLY_CHANGED)).toBeTruthy();
+  expect(writes()).toEqual([]);
+  expect((screen.getByRole("checkbox", { name: "I confirm writing these changes to my FPL team" }) as HTMLInputElement).checked).toBe(false);
+});
+
+test("a revisit shows the saved Apply at once and refreshes it quietly", async () => {
+  const first = show();
+  await screen.findByRole("region", { name: "Changes to make on FPL" });
+  first.unmount();
+  state = { ...base, checklist: { ...base.checklist, done: [1, 2] } };
+  show();
+  // No loading step: the saved copy is on screen in the same render.
+  const list = screen.getByRole("region", { name: "Manual checklist" });
+  expect((within(list).getByRole("checkbox", { name: "Make the transfer" }) as HTMLInputElement).checked).toBe(false);
+  await waitFor(() => expect((within(list).getByRole("checkbox", { name: "Make the transfer" }) as HTMLInputElement).checked).toBe(true));
 });

@@ -3,6 +3,9 @@ import { mkdirSync } from "node:fs";
 import { expectNoSeriousA11yIssues } from "./accessibility";
 import { review, p } from "../src/review/fixtures";
 
+// Screens refresh quietly in the background (#179); a read still routed when a test ends is dropped.
+test.afterEach(async ({ page }) => { await page.unrouteAll({ behavior: "ignoreErrors" }); });
+
 const currentXI = [
   p(100, "Raya", "GK"),
   p(101, "Saliba", "DEF"), p(102, "Gabriel", "DEF"), p(103, "White", "DEF"), p(104, "Timber", "DEF"), p(105, "Kiwior", "DEF"),
@@ -64,6 +67,11 @@ test("team comparison updates after a card drag and has accessible desktop and p
       bench: screenshotReview.plan.bench.map((player) => player.id === inn.id ? out : player),
     };
     await route.fulfill({ json: plan });
+  });
+  // The edit is faked, so the Run the server reports must not still carry an earlier spec's Approval.
+  await page.route("**/api/runs/latest", async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ response, json: { ...await response.json(), approved: false, apply_outcome: null } });
   });
   await page.setViewportSize({ width: 1280, height: 1500 });
   await page.goto("/?stage=plan");

@@ -1,6 +1,7 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../api";
+import { afterMutation, useQuery } from "../data/query";
 import { RunHistory } from "../history/RunHistory";
 import { RunDetails } from "../preferences/RunPanel";
 import type { DataSource, PlayersIndex, Position, Run } from "../preferences/types";
@@ -17,9 +18,8 @@ const STATUS: Record<DataSource["status"], string> = { ok: "Ready", warning: "Wa
 export function DataStage({ gameweek, run, positions, onStarted, onChanged }: {
   gameweek: number | null; run: Run | null; positions: Position[]; onStarted: () => void; onChanged: () => void;
 }) {
-  const [players, setPlayers] = useState<PlayersIndex | null>(null);
+  const players = useQuery<PlayersIndex>("/players").data ?? null;
   const schedule = useSchedule();
-  useEffect(() => { void api<PlayersIndex>("/players").then(setPlayers).catch(() => undefined); }, []);
   const [error, setError] = useState("");
   // The request that is starting work; the Run's own progress shows above once it runs.
   const [busy, setBusy] = useState<string | null>(null);
@@ -32,7 +32,7 @@ export function DataStage({ gameweek, run, positions, onStarted, onChanged }: {
 
   async function act(path: string, after: () => void) {
     setBusy(path); setError("");
-    try { await api(path, { method: "POST" }); after(); }
+    try { await api(path, { method: "POST" }); await afterMutation("continue"); after(); }
     catch (e) { setError((e as Error).message); }
     finally { setBusy(null); }
   }

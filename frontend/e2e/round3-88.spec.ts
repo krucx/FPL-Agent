@@ -2,6 +2,9 @@ import { expect, test } from "@playwright/test";
 import { mkdirSync } from "node:fs";
 import { expectNoSeriousA11yIssues } from "./accessibility";
 
+// Screens refresh quietly in the background (#179); a read still routed when a test ends is dropped.
+test.afterEach(async ({ page }) => { await page.unrouteAll({ behavior: "ignoreErrors" }); });
+
 test("Plan chip and no-chip decisions are readable, accessible and responsive", async ({ page }) => {
   mkdirSync("../docs/screenshots/ui/round3-88", { recursive: true });
   await page.route("**/api/review", async (route) => {

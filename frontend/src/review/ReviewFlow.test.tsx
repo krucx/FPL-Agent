@@ -1,7 +1,8 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { clearReviewMemoryCache, ReviewPage } from "./ReviewPage";
+import { ReviewPage } from "./ReviewPage";
+import { PLAN_MOVED } from "./ApproveScreen";
 import { review } from "./fixtures";
 
 type Handler = (body: unknown) => { status?: number; json: unknown };
@@ -9,7 +10,6 @@ let routes: Record<string, Handler>;
 let calls: { path: string; body: unknown }[];
 
 beforeEach(() => {
-  clearReviewMemoryCache();
   window.localStorage?.removeItem("fpl-section:edit-proposed-plan");
   calls = [];
   routes = {
@@ -43,7 +43,7 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-test("returns from navigation using the in-memory Plan and revalidates in the background", async () => {
+test("returns from navigation using the saved Plan and refreshes it in the background", async () => {
   const first = render(<ReviewPage />);
   await screen.findByRole("heading", { name: "Plan" });
   first.unmount();
@@ -51,7 +51,7 @@ test("returns from navigation using the in-memory Plan and revalidates in the ba
   expect(screen.getByRole("heading", { name: "Plan" })).toBeTruthy();
   expect(screen.queryByRole("status", { name: "Loading…" })).toBeNull();
   await screen.findByText(/Plan produced by Run/);
-  await waitFor(() => expect(calls.filter((call) => call.path === "GET /api/review")).toHaveLength(1));
+  await waitFor(() => expect(calls.filter((call) => call.path === "GET /api/review")).toHaveLength(2));
   await waitFor(() => expect(calls.filter((call) => call.path === "POST /api/review/revalidate")).toHaveLength(2));
   second.unmount();
 });
@@ -203,8 +203,9 @@ test("differences the Plan survives are listed, and the next press approves", as
   const found = await screen.findByRole("status", { name: "FPL changes since this Plan was prepared" });
   expect(within(found).getByText("Saka price changed from 10.0m to 9.9m")).toBeTruthy();
   expect(found.textContent).toContain("rechecked on that data. Check it, then confirm.");
-  // The review is read again (not FPL), so the Plan page shows the data the Approval read.
-  await waitFor(() => expect(calls.filter((call) => call.path === "GET /api/review")).toHaveLength(2));
+  // The review is read before the press and again after it (not FPL), so the Plan page shows
+  // the data the Approval read.
+  await waitFor(() => expect(calls.filter((call) => call.path === "GET /api/review")).toHaveLength(3));
   await user.click(screen.getByRole("button", { name: "Confirm approval" }));
   expect(await screen.findByRole("link", { name: "Go to Apply" })).toBeTruthy();
   expect(calls.some((c) => c.path.endsWith("/check"))).toBe(false);
@@ -318,4 +319,27 @@ test("Confirm approval shows each step while it works and ends with what to do n
   expect(await within(card).findByText("Nothing was approved: FPL API unreachable: ConnectError")).toBeTruthy();
   expect(within(card).getByText(/Press Confirm approval to try again/)).toBeTruthy();
   expect((screen.getByRole("button", { name: "Confirm approval" }) as HTMLButtonElement).disabled).toBe(false);
+});
+
+test("Approval reads the Plan again first and approves nothing when it moved", async () => {
+  const user = userEvent.setup();
+  render(<ReviewPage />);
+  await user.click(await screen.findByRole("button", { name: /^Approve$/ }));
+  // An edit in another tab made a new revision while Approval was open.
+  routes["GET /api/review"] = () => ({ json: { ...review, plan: { ...review.plan, id: "plan2" } } });
+  await user.click(await screen.findByRole("button", { name: "Confirm approval" }));
+  expect(await screen.findByText(PLAN_MOVED)).toBeTruthy();
+  expect(calls.some((call) => call.path === "POST /api/plans/plan1/approve")).toBe(false);
+});
+
+test("Approval stops when a newer Run replaced the one that produced the Plan", async () => {
+  const user = userEvent.setup();
+  render(<ReviewPage />);
+  await user.click(await screen.findByRole("button", { name: /^Approve$/ }));
+  const current = routes["GET /api/runs/latest"]!(undefined).json as object;
+  routes["GET /api/runs/latest"] = () => ({ json: { ...current, run_id: "newer", status: "running" } });
+  await user.click(await screen.findByRole("button", { name: "Confirm approval" }));
+  // The newer Run is shown, and Approval waits for it.
+  expect(await screen.findByText("Run the recommendation before approving this Plan.")).toBeTruthy();
+  expect(calls.some((call) => call.path === "POST /api/plans/plan1/approve")).toBe(false);
 });

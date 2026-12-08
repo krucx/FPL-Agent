@@ -3,9 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { App } from "../App";
-import { clearReviewMemoryCache } from "../review/ReviewPage";
 import { review } from "../review/fixtures";
-import { clearWorkflowMemory } from "./WorkflowPage";
 
 type Reply = { status?: number; json: unknown };
 let bodies: Record<string, unknown>;
@@ -28,8 +26,6 @@ const pastRun = run({
 });
 
 beforeEach(() => {
-  clearReviewMemoryCache();
-  clearWorkflowMemory();
   calls = [];
   bodies = {};
   routes = {

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { api } from "../api";
+import { useQuery } from "../data/query";
 import { PauseSteps, type Pause } from "./PauseSteps";
 import "./workflow-notifications.css";
 import "./workflow-progress.css";
@@ -48,28 +48,10 @@ function readSeen(): string[] {
 
 export function WorkflowNotifications({ onFollow }: { onFollow: () => void }) {
   const [open, setOpen] = useState(false);
-  const [notifications, setNotifications] = useState<Notification[] | null>(null);
-  const [offline, setOffline] = useState(false);
+  const query = useQuery<Notification[]>("/workflow/notifications", { poll: 3000 });
+  const notifications = query.data ?? null;
+  const offline = query.error !== undefined;
   const [seen, setSeen] = useState(readSeen);
-
-  useEffect(() => {
-    let stopped = false;
-    let timer: number;
-    async function poll() {
-      try {
-        const result = await api<Notification[]>("/workflow/notifications");
-        if (stopped) return;
-        setNotifications(result);
-        setOffline(false);
-      } catch {
-        if (!stopped) setOffline(true);
-      } finally {
-        if (!stopped) timer = window.setTimeout(poll, 3000);
-      }
-    }
-    void poll();
-    return () => { stopped = true; window.clearTimeout(timer); };
-  }, []);
 
   useEffect(() => {
     if (!open || !notifications) return;

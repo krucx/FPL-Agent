@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../api";
+import { afterMutation, setQueryData, useQuery } from "../data/query";
 import { LoadError } from "../ui/LoadError";
 import type { Preferences, Preset, Run, StrategyOverride } from "../preferences/types";
 import { BusyButton, Spinner } from "../ui/ActionProgress";
@@ -8,16 +9,14 @@ import { BusyButton, Spinner } from "../ui/ActionProgress";
 // The Strategy a Run plans with: the saved default from Settings, or a Gameweek-only override.
 // Continuing unchanged keeps the default. An override never changes Settings.
 export function StrategyStage({ run, onChanged }: { run: Run | null; onChanged: (run: Run) => void }) {
-  const [data, setData] = useState<{ preferences: Preferences; presets: Preset[] } | null>(null);
-  const [error, setError] = useState("");
+  const query = useQuery<{ preferences: Preferences; presets: Preset[] }>("/preferences");
+  const data = query.data ?? null;
+  const error = !data && query.error ? query.error.message : "";
   const [editing, setEditing] = useState<StrategyOverride | null>(null);
   const [busy, setBusy] = useState(false);
   const [saveError, setSaveError] = useState("");
-  const load = useCallback(() => {
-    setError("");
-    void api<{ preferences: Preferences; presets: Preset[] }>("/preferences").then(setData).catch((e: Error) => setError(e.message));
-  }, []);
-  useEffect(load, [load]);
+  const refresh = query.refresh;
+  const load = useCallback(() => { void refresh().catch(() => undefined); }, [refresh]);
   if (error) return <LoadError label="Strategy could not be loaded" message={error} onRetry={load} />;
   if (!data) return <p role="status">Loading Strategy…</p>;
 
@@ -36,7 +35,10 @@ export function StrategyStage({ run, onChanged }: { run: Run | null; onChanged: 
     if (!run) return;
     setBusy(true); setSaveError("");
     try {
-      onChanged(await api<Run>(`/runs/${run.run_id}/strategy`, { method: "POST", body }));
+      const updated = await api<Run>(`/runs/${run.run_id}/strategy`, { method: "POST", body });
+      setQueryData("/runs/latest", updated);
+      void afterMutation("strategy");
+      onChanged(updated);
       setEditing(null);
     } catch (e) { setSaveError((e as Error).message); }
     finally { setBusy(false); }

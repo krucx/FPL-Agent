@@ -6,6 +6,7 @@ import { WorkflowNotifications } from "./workflow/WorkflowNotifications";
 import { ComponentGallery } from "./ui/ComponentGallery";
 import { ThemeProvider, useThemeSetting, type Theme } from "./theme";
 import { usePageTiming } from "./pageTiming";
+import { UpdatingMarker } from "./ui/UpdatingMarker";
 
 export function App() {
   return <ThemeProvider><AppShell /></ThemeProvider>;
@@ -31,6 +32,7 @@ function AppShell() {
       <Route path="/components" element={<StaticPage page="components"><ComponentGallery /></StaticPage>} />
       <Route path="*" element={<StaticPage page="not-found"><p>Page not found.</p></StaticPage>} />
     </Routes></main>
+    <UpdatingMarker />
   </div>;
 }
 

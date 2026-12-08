@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { ApiError, api } from "../api";
+import { afterMutation, invalidate, setQueryData, useQuery } from "../data/query";
 import { CollapsibleSection } from "../ui/CollapsibleSection";
 import { ProgressIndicator, type ProgressInfo } from "../ui/ProgressIndicator";
 import { LoadError } from "../ui/LoadError";
@@ -22,37 +23,30 @@ function lessonTargetName(lesson: Lesson) {
 
 // The Workflow's Retrospective stage for one Gameweek, with the season trend and Lessons.
 export function RetrospectivePage({ gameweek, onChanged }: { gameweek: number | null; onChanged?: () => void }) {
-  const [reviews, setReviews] = useState<Review[]>([]);
-  const [lessons, setLessons] = useState<Lesson[]>([]);
-  const [lessonsOn, setLessonsOn] = useState(true);
-  const [status, setStatus] = useState<Status | null>(null);
-  const [error, setError] = useState("");
+  const saved = useQuery<{ retrospectives: Review[]; lessons: Lesson[]; lessons_enabled?: boolean; auto_error: string | null }>("/retrospectives");
+  // Saved reports stay readable when FPL cannot be asked about this Gameweek.
+  const statusQuery = useQuery<Status>(gameweek === null ? null : `/retrospectives/${gameweek}`);
+  const reviews = saved.data?.retrospectives ?? [];
+  const lessons = saved.data?.lessons ?? [];
+  const lessonsOn = saved.data?.lessons_enabled ?? true;
+  const status = statusQuery.data ?? null;
+  const loading = saved.data === undefined && saved.error === undefined;
+  const [actionError, setError] = useState("");
+  const error = actionError || statusQuery.error?.message || saved.data?.auto_error || (!saved.data && saved.error?.message) || "";
   const [notice, setNotice] = useState("");
-  const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [starting, setStarting] = useState(false);
   const [jobId, setJobId] = useState<string | null>(null);
   const [jobProgress, setJobProgress] = useState<ProgressInfo | null>(null);
+  useEffect(() => { if (status?.job_id) setJobId(status.job_id); }, [status?.job_id]);
 
+  const refreshSaved = saved.refresh;
+  const refreshStatus = statusQuery.refresh;
   const refresh = useCallback(async () => {
-    // Saved reports stay readable when FPL cannot be asked about this Gameweek.
-    let unknown = "";
-    try {
-      const [saved, next] = await Promise.all([
-        api<{ retrospectives: Review[]; lessons: Lesson[]; lessons_enabled?: boolean; auto_error: string | null }>("/retrospectives"),
-        gameweek === null ? null : api<Status>(`/retrospectives/${gameweek}`).catch((e: Error) => { unknown = e.message; return null; }),
-      ]);
-      setReviews(saved.retrospectives);
-      setLessons(saved.lessons);
-      setLessonsOn(saved.lessons_enabled ?? true);
-      setStatus(next);
-      setError(unknown || (saved.auto_error ?? ""));
-      if (next?.job_id) setJobId(next.job_id);
-    } catch (e) { setError((e as Error).message); }
-    finally { setLoading(false); }
-  }, [gameweek]);
-  const load = () => { setLoading(true); void refresh(); };
-  useEffect(() => { load(); }, [refresh]);
+    setError("");
+    await Promise.all([refreshSaved(), refreshStatus()].map((read) => read.catch(() => undefined)));
+  }, [refreshSaved, refreshStatus]);
+  const load = () => { void refresh(); };
 
   // Generation that started without this screen (after final results, or a restart).
   useEffect(() => {
@@ -70,7 +64,7 @@ export function RetrospectivePage({ gameweek, onChanged }: { gameweek: number | 
         const job = await api<{ status: string; progress: ProgressInfo; error?: string }>(`/retrospective-jobs/${jobId}`);
         if (cancelled) return;
         setJobProgress(job.progress);
-        if (job.status === "done") { await refresh(); setJobId(null); onChanged?.(); }
+        if (job.status === "done") { await afterMutation("retrospective"); setJobId(null); onChanged?.(); }
         else if (job.status === "failed") { setError(job.error ?? "Retrospective failed."); setJobId(null); }
         else timer = window.setTimeout(poll, 1000);
       } catch (e) { if (!cancelled) { setError((e as Error).message); setJobId(null); } }
@@ -99,7 +93,7 @@ export function RetrospectivePage({ gameweek, onChanged }: { gameweek: number | 
     setError("");
     try {
       await api(`/retrospectives/${gameweek}/done`, { method: "POST" });
-      await refresh();
+      await afterMutation("retrospective");
       onChanged?.();
     } catch (e) { setError((e as Error).message); }
     finally { setBusy(false); }
@@ -107,9 +101,13 @@ export function RetrospectivePage({ gameweek, onChanged }: { gameweek: number | 
   async function toggle(lesson: Lesson) {
     try {
       const updated = await api<Lesson>(`/lessons/${lesson.id}`, { method: "PUT", body: { enabled: !lesson.enabled } });
-      const next = lessons.map((x) => x.id === lesson.id ? updated : x);
-      setLessons(next);
-      setLessonsOn(next.every((x) => x.enabled)); // the backend keeps the Settings value this way
+      setQueryData<NonNullable<typeof saved.data>>("/retrospectives", (current) => {
+        if (!current) return current;
+        const next = current.lessons.map((x) => x.id === lesson.id ? updated : x);
+        // The backend keeps the Settings value this way.
+        return { ...current, lessons: next, lessons_enabled: next.every((x) => x.enabled) };
+      });
+      void invalidate(["/settings"]);
     } catch (e) { setError((e as Error).message); }
   }
   const report = reviews.find((x) => x.gameweek === gameweek);

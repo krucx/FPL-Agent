@@ -2,7 +2,7 @@ import { mkdirSync } from "node:fs";
 import { expect, test } from "@playwright/test";
 import { expectNoSeriousA11yIssues } from "./accessibility";
 
-test("an edited Plan returns immediately after visiting Settings", async ({ page }) => {
+test("an edited Plan returns immediately after visiting Settings and refreshes quietly", async ({ page }) => {
   const reviewRequests: string[] = [];
   page.on("request", (request) => { if (new URL(request.url()).pathname === "/api/review") reviewRequests.push(request.method()); });
   await page.goto("/?stage=plan");
@@ -21,7 +21,9 @@ test("an edited Plan returns immediately after visiting Settings", async ({ page
   await expect(page.getByRole("heading", { name: "Gameweek 14" })).toBeVisible();
   await expect(page.getByRole("status", { name: "Loading…" })).toHaveCount(0);
   await expect(page.getByRole("region", { name: "Proposed team" }).locator('[data-testid="player-10"]').getByTitle("Captain")).toBeVisible();
-  expect(reviewRequests).toHaveLength(reviewRequestsBeforeReturn);
+  // The saved copy rendered first; the server's copy is read again in the background (#179).
+  await expect.poll(() => reviewRequests.length).toBe(reviewRequestsBeforeReturn + 1);
+  await expect(page.getByRole("region", { name: "Proposed team" }).locator('[data-testid="player-10"]').getByTitle("Captain")).toBeVisible();
 });
 
 test("This Gameweek remains accessible and fits the supported widths", async ({ page }) => {

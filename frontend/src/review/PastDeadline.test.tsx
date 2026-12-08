@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { clearReviewMemoryCache, PAST_DEADLINE_RETRY_MS, ReviewPage } from "./ReviewPage";
+import { PAST_DEADLINE_RETRY_MS, ReviewPage } from "./ReviewPage";
 import { review } from "./fixtures";
 
 // Past a Deadline: the review plans the next Gameweek and never shows a failure.
@@ -17,7 +17,6 @@ const run = (gameweek: number, status = "done") => ({
 const live = { ...review, gameweek: 15, deadline: "2026-12-12T13:30:00Z", gameweek_in_play: 14, plan: { ...review.plan, gameweek: 15 } };
 
 beforeEach(() => {
-  clearReviewMemoryCache();
   calls = [];
   routes = {
     "GET /api/schedule": () => ({ json: { checked_gameweek: 15, missed_gameweek: null } }),

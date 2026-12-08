@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { ApiError, api } from "../api";
 import { money } from "../review/format";
 import type { ApplyState } from "../review/types";
 import { LoadError } from "../ui/LoadError";
-import { clearReviewMemoryCache } from "../review/ReviewPage";
+import { afterMutation, invalidate, setQueryData, stillCurrent, useQuery } from "../data/query";
 import { ActionProgress, BusyButton } from "../ui/ActionProgress";
 import { useServerAction } from "../ui/useServerAction";
 
@@ -21,65 +21,74 @@ const PHASE_LABELS: Record<ApplyState["phase"], string> = {
 
 // Apply: the exact FPL changes, a separate explicit confirmation to write them, and the manual
 // checklist. Either way, Apply completes only when FPL is read back and matches the approved Plan.
+export const APPLY_CHANGED = "Apply changed since this page was shown, so nothing was sent to FPL. The latest state is shown: check it before you apply.";
+
 export function ApplyStage({ onChanged, onApprove }: { onChanged: () => void; onApprove: () => void }) {
-  const [state, setState] = useState<ApplyState | null>(null);
-  const [missing, setMissing] = useState(false);
-  const [loadError, setLoadError] = useState("");
+  const query = useQuery<ApplyState>("/apply");
+  const state = query.data ?? null;
+  const missing = query.error instanceof ApiError && query.error.status === 404;
+  const loadError = !state && !missing && query.error ? query.error.message : "";
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
   const [pressed, setPressed] = useState<"confirm" | "check" | null>(null);
+  const refresh = query.refresh;
+  const load = useCallback(() => { void refresh().catch(() => undefined); }, [refresh]);
   // Writing and reading back take a while: the backend reports each step.
   const writing = useServerAction("apply", {
     title: "Applying to FPL",
     firstStep: "Checking the approved Plan is still current…",
-    onFollowedEnd: () => { load(); onChanged(); },
+    onFollowedEnd: () => { void afterMutation("apply"); onChanged(); },
   });
-
-  const load = useCallback(() => {
-    setLoadError("");
-    api<ApplyState>("/apply")
-      .then((value) => { setState(value); setMissing(false); })
-      .catch((e: unknown) => {
-        if (e instanceof ApiError && e.status === 404) setMissing(true);
-        else setLoadError((e as Error).message);
-      });
-  }, []);
-  useEffect(load, [load]);
 
   async function act(path: string, body: unknown, method: "POST" | "PUT" = "POST") {
     setBusy(true); setError("");
     try {
-      setState(await api<ApplyState>(path, { method, body }));
+      setQueryData("/apply", await api<ApplyState>(path, { method, body }));
       setConfirmed(false);
-      onChanged();
     } catch (e) {
       setError(failure(e));
       load();
+    } finally {
+      setBusy(false);
+      void afterMutation("apply");
       onChanged();
-    } finally { setBusy(false); }
+    }
   }
 
   // Apply and Check FPL: long FPL reads and writes, shown step by step.
   async function work(kind: "confirm" | "check", body: unknown) {
     setPressed(kind); setError("");
+    if (kind === "confirm" && state) {
+      // A write acts on the state the owner saw: read it again first, and stop if it moved.
+      const shown = state;
+      const same = await stillCurrent<ApplyState>("/apply", (fresh) => fresh.plan_id === shown.plan_id && fresh.phase === shown.phase
+        && fresh.valid === shown.valid && fresh.outcome?.check_id === shown.outcome?.check_id).catch((e: unknown) => { setError(failure(e)); return null; });
+      if (!same) {
+        setConfirmed(false);
+        if (same === false) setError(APPLY_CHANGED);
+        onChanged();
+        return;
+      }
+    }
     try {
-      setState(await writing.run(() => api<ApplyState>(`/apply/${kind}`, { method: "POST", body }), {
+      setQueryData("/apply", await writing.run(() => api<ApplyState>(`/apply/${kind}`, { method: "POST", body }), {
         ...(kind === "check"
           ? { title: "Checking FPL", firstStep: "Reading your team back from FPL…", success: "FPL was read back. The result is shown above." }
           : { success: "Apply finished. The FPL read-back result is shown above." }),
         failure,
       }));
       setConfirmed(false);
+      void afterMutation("apply");
     } catch (e) {
       const reasons = e instanceof ApiError && e.status === 409 ? (e.detail as { reasons?: string[] } | null)?.reasons : undefined;
       if (reasons) {
         // FPL changed: nothing was written and the Approval is withdrawn. Keep the differences
         // on screen, and let Approval open on the data just read.
-        clearReviewMemoryCache();
         setConfirmed(false);
-        setState((shown) => shown && { ...shown, valid: false, reasons });
-      } else load();
+        setQueryData<ApplyState>("/apply", (shown) => shown && { ...shown, valid: false, reasons });
+        void invalidate(["/runs*", "/review"]);
+      } else void afterMutation("apply");
     } finally { onChanged(); }
   }
 
@@ -97,7 +106,7 @@ export function ApplyStage({ onChanged, onApprove }: { onChanged: () => void; on
   const done = new Set(state.checklist.done);
   const toggle = (n: number) => {
     const next = done.has(n) ? [...done].filter((x) => x !== n) : [...done, n];
-    setState({ ...state, checklist: { ...state.checklist, done: next } });
+    setQueryData("/apply", { ...state, checklist: { ...state.checklist, done: next } });
     void act("/apply/checklist", { plan_id: state.plan_id, done: next }, "PUT");
   };
 

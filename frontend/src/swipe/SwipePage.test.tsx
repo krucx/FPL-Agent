@@ -1,7 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { SwipePage } from "./SwipePage";
+import { RUN_MOVED, SwipePage } from "./SwipePage";
 
 const run = {
   run_id: "run-1",
@@ -15,16 +15,20 @@ const run = {
 };
 
 let bodies: unknown[];
+// The server's copy of the Run: Swipes and Continue change it, like the backend.
+let server: Record<string, unknown>;
 beforeEach(() => {
   bodies = [];
+  server = run;
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     if (url === "/api/players") return new Response(JSON.stringify({ players: Array.from({ length: 700 }, (_, i) => ({ id: i === 100 ? 101 : 1000 + i, web_name: "Target", full_name: "Target", club_name: "Arsenal", club_code: "ARS", position: "Midfielder", price: 7.2, availability: "Available", photo_url: `/assets/players/${i + 1}.png`, badge_url: "/assets/clubs/1.png" })) }));
-    if (url === "/api/runs/latest") return new Response(JSON.stringify(run));
+    if (url === "/api/runs/latest") return new Response(JSON.stringify(server));
     if (url === "/api/runs/run-1/swipes" && init?.method === "PUT") {
       bodies.push(JSON.parse(init.body as string));
-      return new Response(JSON.stringify({ ...run, swipes: bodies.at(-1) && (bodies.at(-1) as { reactions: unknown[] }).reactions }));
+      server = { ...server, swipes: (bodies.at(-1) as { reactions: unknown[] }).reactions };
+      return new Response(JSON.stringify(server));
     }
-    if (url === "/api/runs/run-1/continue") return new Response(JSON.stringify({ ...run, status: "done", plan: {} }));
+    if (url === "/api/runs/run-1/continue") { server = { ...server, status: "done", plan: {} }; return new Response(JSON.stringify(server)); }
     return new Response("{}", { status: 404 });
   }));
 });
@@ -125,4 +129,33 @@ test("a stale Plan from before a Strategy change is not offered instead of Conti
   render(<SwipePage />);
   expect(await screen.findByRole("button", { name: "Continue with Swipes so far" })).toBeTruthy();
   expect(screen.queryByRole("link", { name: "Return to Plan" })).toBeNull();
+});
+
+test("Continue reads the Run again first and continues nothing when its Swipes moved", async () => {
+  const user = userEvent.setup();
+  const continued = () => (fetch as unknown as { mock: { calls: [string][] } }).mock.calls.some(([url]) => url === "/api/runs/run-1/continue");
+  render(<SwipePage />);
+  await screen.findByText(/£7.2m/);
+  await user.click(screen.getByRole("button", { name: /Accept/ }));
+  await screen.findByText("Should he start?");
+  // Another tab swiped the bench card meanwhile.
+  server = { ...server, swipes: [{ player_id: 101, kind: "accept" }, { player_id: 102, kind: "no_preference" }] };
+  await user.click(screen.getByRole("button", { name: "Continue with Swipes so far" }));
+  await user.click(screen.getByRole("checkbox"));
+  await user.click(screen.getByRole("button", { name: /^Continue/ }));
+  expect(await screen.findByText(RUN_MOVED)).toBeTruthy();
+  expect(continued()).toBe(false);
+  // The server's Swipes are shown: both cards are reviewed.
+  expect(await screen.findByText("Review complete")).toBeTruthy();
+});
+
+test("a revisit shows the saved Shortlist at once and keeps the card in view", async () => {
+  const user = userEvent.setup();
+  const first = render(<SwipePage />);
+  await screen.findByText(/£7.2m/);
+  await user.click(screen.getByRole("button", { name: /Accept/ }));
+  await screen.findByText("Should he start?");
+  first.unmount();
+  render(<SwipePage />);
+  expect(screen.getByText("Should he start?")).toBeTruthy();
 });

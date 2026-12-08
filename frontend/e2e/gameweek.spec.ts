@@ -2,6 +2,9 @@ import { expect, test } from "@playwright/test";
 import { mkdirSync, readFileSync } from "node:fs";
 import { expectNoSeriousA11yIssues } from "./accessibility";
 
+// Screens refresh quietly in the background (#179); a read still routed when a test ends is dropped.
+test.afterEach(async ({ page }) => { await page.unrouteAll({ behavior: "ignoreErrors" }); });
+
 test("This Gameweek has keyboard steps, accessible contrast, and no phone page overflow", async ({ page }) => {
   await page.route("**/assets/clubs/test-*.svg", (route) => {
     const filename = new URL(route.request().url()).pathname.split("/").pop()?.replace("test-", "") ?? "";

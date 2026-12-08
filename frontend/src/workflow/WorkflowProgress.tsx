@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api } from "../api";
+import { useQuery } from "../data/query";
 import { ActionProgress } from "../ui/ActionProgress";
 import { PauseSteps, type Pause } from "./PauseSteps";
 import "./workflow-progress.css";
@@ -49,30 +49,16 @@ function displayPercent(progress: Progress, sinceReading: number) {
 }
 
 export function WorkflowProgress({ gameweek, onRunChange }: { gameweek: number | null; onRunChange: () => void }) {
+  const query = useQuery<Progress[]>("/workflow/progress", { poll: POLL_MS });
+  const disconnected = query.error !== undefined;
   const [reading, setReading] = useState<{ runs: Progress[]; at: number }>();
-  const [disconnected, setDisconnected] = useState(false);
   const [now, setNow] = useState(0);
-
   useEffect(() => {
-    let disposed = false;
-    let timer: number;
-    async function poll() {
-      try {
-        const runs = await api<Progress[]>("/workflow/progress");
-        if (disposed) return;
-        const at = performance.now();
-        setReading({ runs, at });
-        setNow(at);
-        setDisconnected(false);
-      } catch {
-        if (!disposed) setDisconnected(true);
-      } finally {
-        if (!disposed) timer = window.setTimeout(poll, POLL_MS);
-      }
-    }
-    void poll();
-    return () => { disposed = true; window.clearTimeout(timer); };
-  }, []);
+    if (!query.data) return;
+    const at = performance.now();
+    setReading({ runs: query.data, at });
+    setNow(at);
+  }, [query.data]);
 
   const interpolating = reading?.runs.some((run) => run.status === "running" && run.estimate);
   useEffect(() => {

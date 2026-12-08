@@ -83,9 +83,13 @@ class ProcResult:
 
 Runner = Callable[[list[str], str, float], ProcResult]
 
-_LIMIT = re.compile(r"usage limit|rate.?limit|limit reached|quota|too many requests", re.I)
+_LIMIT = re.compile(
+    r"usage limit|rate.?limit|limit reached|hit your limit|quota|too many requests", re.I
+)
 _EXPIRED = re.compile(
-    r"expired|refresh_token_(?:reused|invalidated)|token (?:has been )?revoked", re.I
+    r"(?:token|session) (?:has )?expired|expired (?:oauth |access |refresh )?(?:token|session)|"
+    r"refresh_token_(?:reused|invalidated)|token (?:has been )?revoked",
+    re.I,
 )
 _LOGIN = re.compile(
     r"not logged in|not signed in|run .{0,12}login|authentication required|"
@@ -199,7 +203,8 @@ class CodexBackend:
         model: str | None,
     ) -> BackendResult:
         subscription_only = os.environ.get("FPL_CODEX_SUBSCRIPTION_ONLY") == "1"
-        if subscription_only and not (Path(os.environ["CODEX_HOME"]) / "auth.json").is_file():
+        codex_home = os.environ.get("CODEX_HOME")
+        if subscription_only and (not codex_home or not (Path(codex_home) / "auth.json").is_file()):
             raise NotLoggedInError("Codex ChatGPT sign-in file is missing")
         with tempfile.TemporaryDirectory(prefix="fpl-codex-") as d:
             out = Path(d) / "last.txt"

@@ -103,8 +103,8 @@ bets (Lock or Ban, optionally until a Gameweek), formation limits, Hit policy an
 in `data/agent.db`. **Start now** in Data fetches the Snapshot and your squad. After Strategy and
 Swipes, the Run turns the strategy text into validated solver rules, applies Lessons, optimises
 the Plan and checks the explanation against the Snapshot.
-If the LLM fails, the run still finishes: the last good rules plus presets, or a plain summary,
-with a notice. Any other failure shows the step and the manual fallback. LLM calls go to Claude
-Code, then Codex; put a router config in `data/llm.json` to change that. Runs are checkpointed in
-SQLite, so one cut off by a restart carries on when the app starts. The review page uses the
-latest Run's rules.
+When every configured provider needs setup or renewed sign-in to interpret Strategy, the Run
+pauses there. Run `make llm-login` in the project folder, then select **Continue with this
+Strategy**. If the LLM is unavailable for the Plan explanation, the Plan uses a plain summary.
+LLM calls go to Claude Code, then Codex. Change the order in **Settings → AI and Lessons**.
+Runs interrupted by a restart resume from their saved checkpoint.

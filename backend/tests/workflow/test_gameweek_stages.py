@@ -11,7 +11,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from wf_support import GOOD_EXPLANATION, NO_OPINION, league_snapshot, reply, router_factory
 
-from fpl_agent.llm.backends import BackendError
+from fpl_agent.llm.backends import BackendError, NotLoggedInError
 from fpl_agent.workflow.api import WorkflowService, workflow_router
 from fpl_agent.workflow.service import team_file
 from plan_helpers import team
@@ -114,6 +114,62 @@ def test_an_invalid_strategy_override_is_refused(tmp_path: Path) -> None:
 def at_swipes(client: TestClient) -> dict[str, Any]:
     run = start(client)
     return dict(client.post(f"/api/runs/{run['run_id']}/strategy", json={}).json())
+
+
+def test_missing_llm_sign_in_pauses_strategy_and_resumes_the_same_run(tmp_path: Path) -> None:
+    factory = router_factory(
+        [
+            NotLoggedInError("sign-in required"),
+            NotLoggedInError("sign-in required"),
+            reply(NO_OPINION),
+        ]
+    )
+    client = stage_client(tmp_path, router_factory=factory)
+    run_id = start(client)["run_id"]
+    strategy = {"override": {"strategy": "protect my bench", "horizon": 2, "presets": []}}
+    path = f"/api/runs/{run_id}/strategy"
+    [review_notice] = client.get("/api/workflow/notifications").json()
+
+    run = client.post(path, json=strategy).json()
+    assert (run["status"], run["stage"], run["stages"]["strategy"]) == (
+        "paused",
+        "strategy",
+        "waiting",
+    )
+    assert run["plan"] is None and run["shortlist"] == []
+    [progress] = client.get("/api/workflow/progress").json()
+    [notice] = client.get("/api/workflow/notifications").json()
+    assert progress["status"] == "waiting"
+    assert "`make llm-login`" in progress["pause"]["steps"][0]
+    assert notice["pause"] == progress["pause"]
+    assert notice["id"] != review_notice["id"]
+
+    restarted = stage_client(tmp_path, router_factory=factory)
+    restarted.app.state.workflow.resume_unfinished()  # type: ignore[attr-defined]
+    assert len(factory.backend.prompts) == 1
+    still_paused = restarted.post(path, json=strategy).json()
+    assert still_paused["stage"] == "strategy", (
+        still_paused["status"],
+        still_paused["notices"],
+        still_paused["failure"],
+        len(factory.backend.prompts),
+    )
+
+    resumed = restarted.post(path, json=strategy).json()
+    assert (resumed["run_id"], resumed["status"], resumed["stage"]) == (run_id, "paused", "swipes")
+    assert resumed["strategy_override"] == strategy["override"]
+    assert resumed["rules"]["horizon"] == 2
+    assert all("protect my bench" in prompt for prompt in factory.backend.prompts)
+
+
+def test_missing_llm_sign_in_uses_a_plain_summary_for_an_available_plan(tmp_path: Path) -> None:
+    client = stage_client(tmp_path, [NotLoggedInError("sign-in required")])
+    run = at_swipes(client)
+
+    done = client.post(f"/api/runs/{run['run_id']}/continue", json={"acknowledged": True}).json()
+
+    assert done["status"] == "done" and done["plan"]
+    assert done["explanation"]["source"] == "deterministic"
 
 
 def test_skipping_unreviewed_swipes_needs_acknowledgement(tmp_path: Path) -> None:

@@ -15,7 +15,7 @@ from fpl_agent.api import create_app
         (None, "cli_missing"),
         ("Not logged in. Please run /login", "not_logged_in"),
         ("Refresh token expired [private test value]", "token_expired"),
-        ("You've hit your usage limit", "usage_limit"),
+        ("You've hit your limit · resets at noon", "usage_limit"),
         ("", "available"),
     ],
 )

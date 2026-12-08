@@ -15,7 +15,7 @@ from typing import Any
 
 from fpl_agent.llm.grounding import check_grounding
 from fpl_agent.llm.prompts import load_prompt
-from fpl_agent.llm.router import LlmUnavailable, Router
+from fpl_agent.llm.router import LlmUnavailable, Router, SubscriptionSetupRequired
 from fpl_agent.snapshot import Snapshot
 from fpl_agent.workflow.preferences import Preferences, Rules, merge_rules
 
@@ -80,6 +80,7 @@ class Interpretation:
     rules: Rules
     output: Rules | None  # the new LLM output to keep as the last good one, if any
     notices: list[str] = field(default_factory=list)
+    setup_required: bool = False
 
 
 def interpret_preferences(
@@ -112,7 +113,9 @@ def interpret_preferences(
             output: Rules = res.data
             return Interpretation(merge_rules(prefs, output, snap.gameweek), output)
         except LlmUnavailable as e:
-            reason = str(e)
+            result = _fallback(prefs, snap, last_good, str(e))
+            result.setup_required = isinstance(e, SubscriptionSetupRequired)
+            return result
     return _fallback(prefs, snap, last_good, reason)
 
 

@@ -15,3 +15,7 @@ The owner can seed its `auth.json` from their host login. Refreshes are written 
 and require no host Keychain. The backend invokes both CLIs with tool access disabled for its
 text and JSON calls. Settings runs a live check on demand using the same adapters with a
 data-free prompt. Only fixed provider status codes leave the check. CI uses fake CLIs.
+
+If every configured provider reports missing setup or expired sign-in while interpreting a
+reviewed Strategy, the Run pauses at Strategy. Continuing retries interpretation from its
+saved checkpoint. The Plan explanation can still fall back to a deterministic summary.

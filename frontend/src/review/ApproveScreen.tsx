@@ -209,7 +209,7 @@ export function ApproveScreen({
       </BusyButton>
       {approval.view && (
         <div className="approve-progress">
-          <ActionProgress {...approval.view} headingLevel={3}>
+          <ActionProgress {...approval.view} headingLevel={3} completedNoun="step">
             {approval.view.status === "failed" && (
               <p>
                 {check.state === "stale"

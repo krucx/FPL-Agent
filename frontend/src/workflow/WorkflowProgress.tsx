@@ -109,7 +109,6 @@ export function WorkflowProgress({ gameweek, onRunChange }: { gameweek: number |
         detail={run.detail}
         percent={displayPercent(run, Math.max(0, (now - (reading?.at ?? now)) / 1000))}
         completed={run.completed_tasks}
-        completedNoun="task"
         // The status line above announces this work.
         live={false}
       >

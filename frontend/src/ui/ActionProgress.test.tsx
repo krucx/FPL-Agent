@@ -31,7 +31,7 @@ function Approve({ onFollowedEnd }: { onFollowedEnd?: () => void }) {
   }).catch(() => undefined);
   return <>
     <BusyButton className="button-primary" busy={action.busy} busyLabel="Approving…" onClick={() => void confirm()}>Confirm approval</BusyButton>
-    {action.view && <ActionProgress {...action.view} />}
+    {action.view && <ActionProgress {...action.view} completedNoun="step" />}
   </>;
 }
 

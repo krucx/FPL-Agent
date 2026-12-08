@@ -81,7 +81,7 @@ export function ApplyStage({ onChanged, onApprove }: { onChanged: () => void; on
   if (loadError) return <LoadError label="Apply could not be loaded" message={loadError} onRetry={load} />;
   if (missing) return <div className="panel"><h2>Apply</h2><p>Approve the Plan before Apply.</p><button type="button" className="button-secondary" onClick={onApprove}>Go to Approval</button></div>;
   // A write in progress holds the Apply state until FPL is read back: show its steps meanwhile.
-  if (!state) return writing.view ? <section aria-label="Apply" className="panel grid gap-4"><ActionProgress {...writing.view} headingLevel={3} /></section> : <p role="status">Loading Apply…</p>;
+  if (!state) return writing.view ? <section aria-label="Apply" className="panel grid gap-4"><ActionProgress {...writing.view} headingLevel={3} completedNoun="step" /></section> : <p role="status">Loading Apply…</p>;
 
   const { changes, outcome, phase } = state;
   const writable = !state.dry_run && state.valid && (phase === "approved" || (phase === "incomplete" && outcome?.status === "mismatch"));
@@ -132,7 +132,7 @@ export function ApplyStage({ onChanged, onApprove }: { onChanged: () => void; on
       </dl>
     </section>
 
-    {writing.view && <ActionProgress {...writing.view} headingLevel={3}>
+    {writing.view && <ActionProgress {...writing.view} headingLevel={3} completedNoun="step">
       {writing.view.status === "failed" && <p>Nothing more is sent to FPL. Check the Apply status above, then try again or use the checklist below.</p>}
     </ActionProgress>}
 

@@ -15,9 +15,9 @@ export interface ServerAction {
   message: string | null;
 }
 
-export type ActionView = Pick<ActionProgressProps, "title" | "status" | "detail" | "percent" | "completed">;
+type ActionView = Pick<ActionProgressProps, "title" | "status" | "detail" | "percent" | "completed">;
 
-export const ACTION_POLL_MS = 400;
+const ACTION_POLL_MS = 400;
 
 function view(action: ServerAction): ActionView {
   const done = action.status !== "running";
@@ -131,6 +131,5 @@ export function useServerAction(kind: ActionKind, { title, firstStep, onFollowed
     }
   }, [title, firstStep]);
 
-  const clear = useCallback(() => setShown(null), []);
-  return { busy: pending || following, view: shown, run, clear };
+  return { busy: pending || following, view: shown, run };
 }

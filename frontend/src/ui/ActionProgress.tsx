@@ -35,7 +35,7 @@ export function Spinner() {
 // The one way the app shows work that takes more than a moment: what is being done now,
 // a progress bar, the steps already completed, and how it ended.
 export function ActionProgress({
-  title, status, detail, percent, showBar, completed = [], completedNoun = "step", headingLevel, label, barLabel, meta, className, stage, live = true, children,
+  title, status, detail, percent, showBar, completed = [], completedNoun = "task", headingLevel, label, barLabel, meta, className, stage, live = true, children,
 }: ActionProgressProps) {
   const value = percent === undefined ? undefined : Math.round(Math.max(0, Math.min(100, percent)));
   const bar = showBar ?? (status === "running" || status === "succeeded");

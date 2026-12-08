@@ -151,8 +151,9 @@ quiet machine and rose to 6–10 ms with parallel E2E workers. Each route gets a
 median of nine warmed HTTP samples. That leaves room for runner load and still fails a read that
 starts doing real work, such as recomputing the Review. The test records each median as an
 annotation so follow-up issues can tighten the ceiling from CI numbers.
-The production bundle ceiling is 156,000 gzip bytes across all JS and CSS, rounded up from
-154,709 bytes. This is a build-size measure. Uvicorn in the baseline served uncompressed bodies.
+The production bundle ceiling is 158,000 gzip bytes across all JS and CSS. It was 156,000, rounded
+up from 154,709 bytes; #175 added the shared progress component, its server-action hook and busy
+buttons (about 1.9 KB gzip, 157,121 bytes in all), so it was rounded up again from there. This is a build-size measure. Uvicorn in the baseline served uncompressed bodies.
 The real-data table remains the baseline for tightening budgets as the follow-up issues land.
 
 The **FPL Agent Performance** dashboard in the normal Grafana stack shows API and frontend p95.

@@ -17,7 +17,7 @@ const readRoutes = [
   "/api/retrospectives",
   "/api/settings",
 ];
-const bundleBudgetBytes = 156_000;
+const bundleBudgetBytes = 158_000;
 
 test("key API reads stay within their fixture budgets", async ({ request }, testInfo) => {
   for (const route of readRoutes) {

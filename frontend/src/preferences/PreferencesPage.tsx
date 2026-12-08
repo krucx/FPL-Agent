@@ -4,6 +4,8 @@ import * as Dialog from "@radix-ui/react-dialog";
 import { api } from "../api";
 import { usePageTiming } from "../pageTiming";
 import { LoadError } from "../ui/LoadError";
+import { ActionProgress, BusyButton } from "../ui/ActionProgress";
+import { useServerAction } from "../ui/useServerAction";
 import { useThemeSetting, type Theme } from "../theme";
 import { Avatar, PlayerSearch } from "../players/PlayerSearch";
 import type { Player } from "../players/search";
@@ -174,26 +176,25 @@ type SubscriptionStatus = Record<"claude" | "codex", keyof typeof providerStatus
 
 function LlmStatus() {
   const [statuses, setStatuses] = useState<SubscriptionStatus | null>(null);
-  const [checking, setChecking] = useState(false);
-  const [failed, setFailed] = useState(false);
+  // Each subscription gets up to 45 seconds to answer; the backend reports each one as it does.
+  const checking = useServerAction("llm-check", {
+    title: "Checking subscriptions",
+    firstStep: "Asking Claude Code and Codex for a one-word reply…",
+  });
 
   async function check() {
-    setChecking(true);
-    setFailed(false);
     setStatuses(null);
     try {
-      setStatuses(await api<SubscriptionStatus>("/settings/llm-status", { method: "POST" }));
-    } catch {
-      setFailed(true);
-    } finally {
-      setChecking(false);
-    }
+      setStatuses(await checking.run(() => api<SubscriptionStatus>("/settings/llm-status", { method: "POST" }), {
+        success: "Checked.",
+        failure: () => "Could not check the subscriptions. Try again.",
+      }));
+    } catch { /* shown in the progress */ }
   }
 
   return <div className="agent-status">
     <strong>LLM subscriptions</strong>
     <div aria-live="polite">
-      {failed && <span>Could not check the subscriptions. Try again.</span>}
       {statuses && <>
         <div>Claude Code · {providerStatusLabel[statuses.claude]}</div>
         <div>Codex · {providerStatusLabel[statuses.codex]}</div>
@@ -201,9 +202,10 @@ function LlmStatus() {
           <p className="hint">Run <code>make llm-login</code> to set up or renew sign-in.</p>}
       </>}
     </div>
-    <button type="button" className="button-secondary" onClick={() => void check()} disabled={checking}>
-      {checking ? "Checking subscriptions…" : "Check subscriptions"}
-    </button>
+    {checking.view && checking.view.status !== "succeeded" && <ActionProgress {...checking.view} completedNoun="step" />}
+    <BusyButton className="button-secondary" busy={checking.busy} busyLabel="Checking subscriptions…" onClick={() => void check()}>
+      Check subscriptions
+    </BusyButton>
   </div>;
 }
 

@@ -5,6 +5,14 @@ import { money, signed } from "./format";
 import { ChipConfirm } from "../chips/ChipConfirm";
 import type { ChipAdvice } from "../chips/types";
 import { friendlyChipName } from "./PlanSummary";
+import { ActionProgress, BusyButton } from "../ui/ActionProgress";
+import { useServerAction } from "../ui/useServerAction";
+
+const APPROVED = "Plan approved. Nothing has been changed on FPL yet.";
+
+function isStale(e: unknown): e is ApiError {
+  return e instanceof ApiError && e.status === 409 && Boolean((e.detail as { reasons?: string[] } | null)?.reasons);
+}
 
 type Check =
   | { state: "checking" }
@@ -34,6 +42,27 @@ export function ApproveScreen({
   const [busy, setBusy] = useState(false);
   const [check, setCheck] = useState<Check>({ state: "checking" });
   const [error, setError] = useState<string | null>(null);
+  // Confirm Approval reads FPL again; the backend reports each step it is on.
+  const approval = useServerAction("approve", {
+    title: "Approving the Plan",
+    firstStep: "Reading FPL's latest prices and fixtures…",
+    // An Approval left running while the owner was away: finish it as if pressed here.
+    onFollowedEnd: (action) => {
+      if (action.status === "succeeded") void api<ApplyState>("/apply").then(onApproved).catch(() => undefined);
+      else recheck();
+    },
+  });
+
+  function recheck(fallback: string[] = []) {
+    api<{ valid: boolean; reasons: string[]; replacement?: Plan }>(`/plans/${plan.id}/check`, { method: "POST" })
+      // Approval itself just found the Plan stale: keep it stale even if this check disagrees.
+      .then((latest) => setCheck(latest.valid && !fallback.length ? { state: "valid" } : {
+        state: "stale",
+        reasons: latest.reasons.length ? latest.reasons : fallback,
+        replacement: latest.replacement,
+      }))
+      .catch(() => setCheck(fallback.length ? { state: "stale", reasons: fallback } : { state: "valid" }));
+  }
 
   useEffect(() => {
     let live = true;
@@ -55,33 +84,18 @@ export function ApproveScreen({
   }, [plan.id]);
 
   async function confirm() {
-    setBusy(true);
     setError(null);
     try {
-      const r = await api<ApplyState>(`/plans/${plan.id}/approve`, {
-        method: "POST",
-        body: { play_chip: playChip },
-      });
+      const r = await approval.run(
+        () => api<ApplyState>(`/plans/${plan.id}/approve`, { method: "POST", body: { play_chip: playChip } }),
+        {
+          success: APPROVED,
+          failure: (e) => isStale(e) ? "This Plan no longer fits FPL's latest data, so it was not approved." : `Nothing was approved: ${(e as Error).message}`,
+        },
+      );
       onApproved(r);
     } catch (e) {
-      if (e instanceof ApiError && e.status === 409 && (e.detail as { reasons?: string[] } | null)?.reasons) {
-        const reasons = (e.detail as { reasons?: string[] }).reasons ?? [];
-        try {
-          const latest = await api<{ valid: boolean; reasons: string[]; replacement?: Plan }>(
-            `/plans/${plan.id}/check`,
-            { method: "POST" },
-          );
-          setCheck({
-            state: "stale",
-            reasons: latest.reasons.length ? latest.reasons : reasons,
-            replacement: latest.replacement,
-          });
-        } catch {
-          setCheck({ state: "stale", reasons });
-        }
-      } else setError((e as Error).message);
-    } finally {
-      setBusy(false);
+      if (isStale(e)) recheck((e.detail as { reasons?: string[] }).reasons ?? []);
     }
   }
 
@@ -142,7 +156,7 @@ export function ApproveScreen({
           label={chipLabel}
           reason={chip?.name === plan.chip ? chip.reason : null}
           checked={playChip}
-          busy={busy}
+          busy={busy || approval.busy}
           onChange={setPlayChip}
           onDecline={() => void declineChip()}
         />
@@ -184,14 +198,31 @@ export function ApproveScreen({
       <button type="button" className="button-secondary" onClick={onBack}>
         Back
       </button>{" "}
-      <button
-        type="button"
+      <BusyButton
         className="button-primary"
+        busy={approval.busy}
+        busyLabel="Approving…"
         disabled={check.state !== "valid" || busy || (chipLabel !== null && !playChip)}
         onClick={() => void confirm()}
       >
         Confirm approval
-      </button>
+      </BusyButton>
+      {approval.view && (
+        <div className="approve-progress">
+          <ActionProgress {...approval.view} headingLevel={3} completedNoun="step">
+            {approval.view.status === "failed" && (
+              <p>
+                {check.state === "stale"
+                  ? "Review what changed above, then use the updated Plan or go back to the Plan."
+                  : "Press Confirm approval to try again. If FPL is unreachable, try again in a minute."}
+              </p>
+            )}
+            {approval.view.status === "succeeded" && (
+              <p><a className="button-secondary inline-block" href="/?stage=apply">Go to Apply</a></p>
+            )}
+          </ActionProgress>
+        </div>
+      )}
     </section>
   );
 }

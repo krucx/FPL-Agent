@@ -7,6 +7,7 @@ import { LoadError } from "../ui/LoadError";
 import { BaselineComparison, type BaselineDoc } from "./BaselineComparison";
 import { Decisions, type DecisionDoc } from "./Decisions";
 import "./retro.css";
+import { BusyButton } from "../ui/ActionProgress";
 
 type Review = { gameweek: number; actual_points: number; projected_points: number | null; projection_delta: number | null; bench_points: number; captain: { chosen: number | null; best: number | null; points_lost: number | null; chosen_name?: string | null; best_name?: string | null }; hit: { cost: number; gain: number | null }; chip: { name: string; points: number | null; team_points: number; vs_projection: number | null } | null; decisions?: DecisionDoc; baseline_comparison?: BaselineDoc; reviewed_at?: string | null; lessons?: Lesson[]; swipe_summary?: Record<string, number>; players?: { player_id: number; name: string; position: number | null; projected_points: number; actual_points: number; delta: number }[]; narrative: { went_well: string[]; went_wrong: string[]; improve: string[]; source: string } };
 type Lesson = { id: string; scope: string; target: number; factor: number; evidence_gws: number; expires_gw: number; enabled: boolean; note: string };
@@ -29,6 +30,7 @@ export function RetrospectivePage({ gameweek, onChanged }: { gameweek: number | 
   const [notice, setNotice] = useState("");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [starting, setStarting] = useState(false);
   const [jobId, setJobId] = useState<string | null>(null);
   const [jobProgress, setJobProgress] = useState<ProgressInfo | null>(null);
 
@@ -80,6 +82,7 @@ export function RetrospectivePage({ gameweek, onChanged }: { gameweek: number | 
   async function runRetrospective() {
     setError("");
     setNotice("");
+    setStarting(true);
     try {
       const job = await api<{ job_id: string }>(`/retrospectives/${gameweek}`, { method: "POST" });
       setJobProgress({ stage: "fetch results", context: "Getting the final scores and your decisions.", percent: 0, state: "running" });
@@ -89,7 +92,7 @@ export function RetrospectivePage({ gameweek, onChanged }: { gameweek: number | 
       const detail = e instanceof ApiError ? (e.detail as { code?: string; message?: string } | null) : null;
       if (detail?.code === "not_finished" && detail.message) setNotice(detail.message);
       else setError(detail?.message ?? (e as Error).message);
-    }
+    } finally { setStarting(false); }
   }
   async function done() {
     setBusy(true);
@@ -115,7 +118,7 @@ export function RetrospectivePage({ gameweek, onChanged }: { gameweek: number | 
   return <section className="retro-page" aria-labelledby="retrospective-title">
     <header className="retro-heading">
       <div><p className="eyebrow">LEARN FROM THE SEASON</p><h2 id="retrospective-title">Retrospective</h2><p>See how each Gameweek compared with the projection and Plan.</p></div>
-      {status?.state === "ready" && <button className="button-primary retro-run" disabled={Boolean(jobId)} onClick={() => void runRetrospective()}>{jobId ? "Retrospective running…" : `Run Retrospective for Gameweek ${gameweek}`}</button>}
+      {status?.state === "ready" && <BusyButton className="button-primary retro-run" busy={starting || Boolean(jobId)} busyLabel="Retrospective running…" onClick={() => void runRetrospective()}>{`Run Retrospective for Gameweek ${gameweek}`}</BusyButton>}
     </header>
     {error && <LoadError message={error} onRetry={load} label="Retrospective is unavailable" />}
     {notice && <p className="retro-notice" role="status">{notice}</p>}

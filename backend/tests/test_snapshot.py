@@ -192,3 +192,36 @@ def test_a_stored_snapshot_past_its_deadline_reports_the_gameweek_fpl_must_open(
     snap = make(make_client)
     problems = validate(snap, now=JUST_AFTER_DEADLINE, max_age=timedelta(days=1))
     assert problems == ["FPL has not opened Gameweek 15 yet"]
+
+
+def test_live_snapshot_reuses_one_cached_client_so_back_to_back_checks_do_not_refetch(
+    routes, transport, clock, requests_seen, monkeypatch
+):
+    """Opening Approval checks the Plan, then Confirm Approval checks it again (#175)."""
+    import gw_phases
+    from fpl_agent.fpl_client import FplClient
+    from fpl_agent.workflow import graph
+
+    when = gw_phases.DURING_LIVE
+    phase_client(routes, transport, clock, "live", when)
+    made: list[FplClient] = []
+
+    def client() -> FplClient:
+        made.append(
+            FplClient(
+                transport=transport,
+                monotonic=clock.monotonic,
+                sleep=clock.sleep,
+                wall_clock=lambda: when,
+            )
+        )
+        return made[-1]
+
+    monkeypatch.setattr(graph, "FplClient", client)
+    fetch = graph.live_snapshot(now=lambda: when)
+
+    fetch()
+    fetch()
+
+    assert len(made) == 1
+    assert len(requests_seen) == 2  # bootstrap-static and fixtures, read once

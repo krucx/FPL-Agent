@@ -152,3 +152,29 @@ test("checks subscriptions on demand and shows how to renew an expired sign-in",
   expect(screen.getByText("Codex · Available")).toBeTruthy();
   expect(screen.getByText("make llm-login")).toBeTruthy();
 });
+
+test("shows each subscription check as it answers and cannot be pressed twice", async () => {
+  const fetch = vi.mocked(globalThis.fetch);
+  const baseFetch = fetch.getMockImplementation()!;
+  let answer: (reply: Response) => void = () => undefined;
+  let progress: unknown = null;
+  fetch.mockImplementation(async (input, init) => {
+    const url = String(input);
+    if (url.endsWith("/api/settings/llm-status") && init?.method === "POST") return new Promise<Response>((resolve) => { answer = resolve; });
+    if (url.endsWith("/api/actions/llm-check")) return progress ? Response.json(progress) : Response.json({ detail: "none" }, { status: 404 });
+    if (url.endsWith("/api/settings")) return Response.json({ backend_order: ["claude", "codex"] });
+    return baseFetch(input, init);
+  });
+
+  renderSettings("/settings/ai");
+  fireEvent.click(await screen.findByRole("button", { name: "Check subscriptions" }));
+  const button = screen.getByRole("button", { name: "Checking subscriptions…" });
+  expect(button.hasAttribute("disabled")).toBe(true);
+  progress = { kind: "llm-check", title: "Checking subscriptions", status: "running", step: "Asking Claude Code and Codex for a one-word reply…", completed: ["Checked Codex"], percent: 50, message: null };
+  const card = await screen.findByRole("region", { name: "Checking subscriptions" });
+  await waitFor(() => expect(card.textContent).toContain("Latest completed · Checked Codex"));
+
+  answer(Response.json({ detail: "boom" }, { status: 500 }));
+  expect(await screen.findByText("Could not check the subscriptions. Try again.")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Check subscriptions" }).hasAttribute("disabled")).toBe(false);
+});

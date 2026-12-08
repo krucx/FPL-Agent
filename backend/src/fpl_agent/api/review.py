@@ -11,6 +11,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict
 
+from fpl_agent.actions import ActionBusy
 from fpl_agent.applier import ApplyError
 from fpl_agent.plan import LocksClashError
 from fpl_agent.review.apply import ApplyConflict, ApplyService, ApprovalInvalid
@@ -90,7 +91,7 @@ def _apply(request: Request) -> ApplyService:
     return svc
 
 
-def _conflict(e: ApplyConflict) -> HTTPException:
+def _conflict(e: ApplyConflict | ActionBusy) -> HTTPException:
     if isinstance(e, ApprovalInvalid):
         return HTTPException(409, {"reasons": e.reasons})
     return HTTPException(409, str(e))
@@ -183,6 +184,8 @@ def approve_plan(
     """Record Approval of this Plan revision and Chip choice. Nothing is written to FPL."""
     try:
         return _apply(request).approve(plan_id, play_chip=body.play_chip if body else False)
+    except ActionBusy as e:
+        raise _conflict(e) from e
     except UnknownPlanError as e:
         raise HTTPException(404, "unknown plan") from e
     except ChipError as e:
@@ -211,7 +214,7 @@ def apply_check(body: PlanRef, request: Request) -> dict[str, Any]:
     """Read the FPL team back and compare it with the approved Plan. Never writes."""
     try:
         return _apply(request).check(body.plan_id)
-    except ApplyConflict as e:
+    except (ApplyConflict, ActionBusy) as e:
         raise _conflict(e) from e
 
 
@@ -222,7 +225,7 @@ def apply_confirm(body: ApplyRequest, request: Request) -> dict[str, Any]:
         raise HTTPException(422, "Apply needs an explicit confirmation")
     try:
         return _apply(request).confirm(body.plan_id, check_id=body.check_id)
-    except ApplyConflict as e:
+    except (ApplyConflict, ActionBusy) as e:
         raise _conflict(e) from e
 
 

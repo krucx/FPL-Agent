@@ -62,6 +62,22 @@ class StalePlanError(Exception):
         super().__init__("; ".join(reasons))
 
 
+READING_FPL = "Reading FPL's latest prices and fixtures…"
+CHECKING_TEAM = "Checking your team against FPL…"
+
+
+@dataclass(frozen=True)
+class CurrentFpl:
+    """FPL's current data, read once for one check of a Plan."""
+
+    snapshot: Snapshot
+    team: Team | None
+
+
+def _no_step(_text: str) -> None:
+    """Progress is not reported."""
+
+
 @dataclass(frozen=True)
 class _Record:
     plan: Plan
@@ -115,6 +131,8 @@ class ReviewService:
         now: Callable[[], datetime] = lambda: datetime.now(UTC),
         fetch_snapshot: Callable[[], Snapshot] | None = None,
         latest_run_id: Callable[[], str | None] = lambda: None,
+        # The owner's current squad alone (no Chip history): what an Approval check compares.
+        fetch_team: Callable[[], Team] | None = None,
     ) -> None:
         self._dir = Path(data_dir)
         self._rules = rules
@@ -127,6 +145,7 @@ class ReviewService:
         self._fallbacks = fallbacks if callable(fallbacks) else lambda: static
         self._now = now
         self._fetch_snapshot = fetch_snapshot
+        self._fetch_team = fetch_team or (lambda: self._team_data()[0])
         self._latest_run_id = latest_run_id
         self._records: dict[str, _Record] = {}
         self._approved: set[tuple[str, str | None]] = set()
@@ -880,30 +899,37 @@ class ReviewService:
             plan, projected_points=projected, net_gain=projected - plan.keep_points - plan.hit_cost
         )
 
+    def check_chip(self, plan_id: str, play_chip: bool) -> None:
+        """Refuse an Approval whose Chip confirmation does not match the Plan (no FPL read)."""
+        rec = self._record(plan_id)
+        if play_chip and rec.chip is None:
+            raise ChipError("no chip is recommended for this Plan, so there is none to play")
+        if rec.chip is not None and not play_chip:
+            raise ChipError(
+                f"confirm playing {label(rec.chip)}, or decline it to recalculate the Plan "
+                "without it before Approval"
+            )
+
     def approve(
         self,
         plan_id: str,
         *,
         play_chip: bool = False,
         gate: Callable[[int], None] | None = None,
+        current: CurrentFpl | None = None,
     ) -> dict[str, Any]:
         """Validate and record Approval of this exact Plan revision. Nothing is sent to FPL.
 
         A Plan with a Chip needs the Chip's own confirmation (`play_chip`). Declining the Chip
         is a Plan edit (`choose_chip(None)`) that recalculates a consistent no-Chip Plan first.
-        `gate(gameweek)` runs after validation and before anything is recorded; it raises to
-        refuse the Approval.
+        `current` is FPL's data already read for this Approval (`read_current`); FPL is read
+        outside the review lock either way. `gate(gameweek)` runs after validation and before
+        anything is recorded; it raises to refuse the Approval.
         """
+        self.check_chip(plan_id, play_chip)
+        reasons = self.upstream_reasons(plan_id, include_team=True, current=current)
         with self._state_lock:
             rec = self._record(plan_id)
-            if play_chip and rec.chip is None:
-                raise ChipError("no chip is recommended for this Plan, so there is none to play")
-            if rec.chip is not None and not play_chip:
-                raise ChipError(
-                    f"confirm playing {label(rec.chip)}, or decline it to recalculate the Plan "
-                    "without it before Approval"
-                )
-            reasons = self.upstream_reasons(plan_id, include_team=True)
             if reasons:
                 raise StalePlanError(reasons)
             if gate is not None:
@@ -932,16 +958,22 @@ class ReviewService:
         """The Plan revision the review shows now."""
         return str(self.review()["plan"]["id"])
 
-    def upstream_reasons(self, plan_id: str, *, include_team: bool = False) -> list[str]:
-        """Why FPL's current data no longer supports this Plan; empty when it still does.
-
-        The squad check is left out after Approval: Apply itself changes the FPL squad.
-        """
+    def read_current(
+        self,
+        plan_id: str,
+        *,
+        include_team: bool = False,
+        step: Callable[[str], None] = _no_step,
+    ) -> CurrentFpl:
+        """Read FPL's current data once for a check of this Plan. Takes no lock."""
         rec = self._record(plan_id)
         try:
+            step(READING_FPL)
             latest = self._latest()
-            team = self._team_data()[0] if include_team else None
-            reasons = self._check_reasons(rec, latest, team)
+            team = None
+            if include_team:
+                step(CHECKING_TEAM)
+                team = self._fetch_team()
         except GameweekNotOpenError as e:
             raise StalePlanError(
                 [
@@ -950,7 +982,19 @@ class ReviewService:
                     "Deadline."
                 ]
             ) from e
-        blocked = _approval(latest)["reason"]
+        return CurrentFpl(latest, team)
+
+    def upstream_reasons(
+        self, plan_id: str, *, include_team: bool = False, current: CurrentFpl | None = None
+    ) -> list[str]:
+        """Why FPL's current data no longer supports this Plan; empty when it still does.
+
+        The squad check is left out after Approval: Apply itself changes the FPL squad.
+        """
+        rec = self._record(plan_id)
+        current = current or self.read_current(plan_id, include_team=include_team)
+        reasons = self._check_reasons(rec, current.snapshot, current.team)
+        blocked = _approval(current.snapshot)["reason"]
         if blocked:
             reasons.append(blocked)
         return reasons

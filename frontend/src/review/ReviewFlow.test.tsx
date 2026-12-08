@@ -190,7 +190,7 @@ test("a stale plan blocks approval and says why", async () => {
   expect(screen.getByText("This Plan no longer fits FPL's latest data.")).toBeTruthy();
   const confirm = screen.getByRole("button", { name: "Confirm approval" }) as HTMLButtonElement;
   expect(confirm.disabled).toBe(true);
-  expect(calls.some((c) => c.path.endsWith("/approve"))).toBe(false);
+  expect(calls.some((c) => c.path.startsWith("POST") && c.path.endsWith("/approve"))).toBe(false);
   await user.click(screen.getByRole("button", { name: "Review updated Plan" }));
   expect(await screen.findByRole("heading", { name: "Proposed Plan for GW14" })).toBeTruthy();
 });
@@ -277,4 +277,36 @@ test("reset restores the agent proposal through the manual edit API", async () =
   await user.click(within(proposed).getByTestId("player-2"));
   await user.click(await screen.findByRole("button", { name: "Reset to the agent's Plan" }));
   await waitFor(() => expect(calls.filter((call) => call.path.endsWith("/edit")).at(-1)?.body).toEqual({ reset: true }));
+});
+
+test("Confirm approval shows each step while it works and ends with what to do next", async () => {
+  let reply: (value: Response) => void = () => undefined;
+  const steps = {
+    kind: "approve", title: "Approving the Plan", status: "running", step: "Checking your team against FPL…",
+    completed: ["Reading FPL's latest prices and fixtures…"], percent: 25, message: null,
+  };
+  let started = false;
+  routes["GET /api/actions/approve"] = () => started ? { json: steps } : { status: 404, json: { detail: "none" } };
+  const fetch = vi.mocked(globalThis.fetch);
+  const base = fetch.getMockImplementation()!;
+  fetch.mockImplementation(async (url, init) => {
+    if (String(url) === "/api/plans/plan1/approve") { started = true; return new Promise<Response>((resolve) => { reply = resolve; }); }
+    return base(url, init);
+  });
+  const user = userEvent.setup();
+  render(<ReviewPage />);
+  await user.click(await screen.findByRole("button", { name: /^Approve$/ }));
+  await screen.findByText("Plan is still valid.");
+
+  await user.click(screen.getByRole("button", { name: "Confirm approval" }));
+  const working = screen.getByRole("button", { name: "Approving…" }) as HTMLButtonElement;
+  expect(working.disabled).toBe(true);
+  const card = screen.getByRole("region", { name: "Approving the Plan" });
+  await waitFor(() => expect(within(card).getByText("Checking your team against FPL…")).toBeTruthy());
+  expect(within(card).getByRole("progressbar").hasAttribute("aria-valuenow")).toBe(false); // no guessed percentage
+
+  reply(new Response(JSON.stringify({ detail: "FPL API unreachable: ConnectError" }), { status: 503 }));
+  expect(await within(card).findByText("Nothing was approved: FPL API unreachable: ConnectError")).toBeTruthy();
+  expect(within(card).getByText(/Press Confirm approval to try again/)).toBeTruthy();
+  expect((screen.getByRole("button", { name: "Confirm approval" }) as HTMLButtonElement).disabled).toBe(false);
 });

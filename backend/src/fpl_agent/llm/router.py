@@ -4,15 +4,20 @@ Per node, a chain of providers from config: a failure or usage limit moves to th
 Run-wide call and retry caps keep a run inside subscription limits; hitting any of them (or
 running out of providers, or a grounding rejection twice) raises `LlmUnavailable`, the signal
 to continue deterministically with no narrative. Records hold no prompts or secrets.
+
+A router given `answers` asks each question once: an accepted reply is kept under its node,
+prompt version and a hash of what the model was sent, and returned without a call while those
+are unchanged. Failed and rejected replies are not kept.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import time
 from collections.abc import Callable
 from contextlib import nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import jsonschema
@@ -106,6 +111,11 @@ class RouterResult:
     data: Any
     provider: str
     model: str | None
+    inputs_hash: str = ""
+
+
+# Plain JSON, so the owner of the answers can save them with its own state.
+Answers = dict[str, dict[str, Any]]
 
 
 class Router:
@@ -119,6 +129,9 @@ class Router:
     ) -> None:
         self.backends, self.config, self.tracer, self.clock = backends, config, tracer, clock
         self.records: list[CallRecord] = []
+        self.answers: Answers | None = None
+        # Why no new call may be made now (a time budget, say); stored answers still serve.
+        self.stored_only: str | None = None
         self._calls = 0
         self._retries = 0
         self._exhausted: set[str] = set()
@@ -157,11 +170,31 @@ class Router:
                 span.set_attribute("grounding.rejected", bool(problems))
                 return problems
 
+        inputs_hash = _inputs_hash(prompt, system, schema)
+        slot = f"{node}:{prompt_version}:{inputs_hash}"
+        stored = (self.answers or {}).get(slot)
+        if stored is not None:
+            reused = _reuse(stored, schema, validate)
+            if reused is not None:
+                return reused
+        if self.stored_only is not None:
+            raise LlmUnavailable(self.stored_only)
+
         while True:
             result, problems = self._attempt(
                 node, chain, text, prompt_version, prompt_name or node, system, schema, validate
             )
             if result is not None:
+                result = replace(result, inputs_hash=inputs_hash)
+                if self.answers is not None:
+                    self.answers[slot] = {
+                        "node": node,
+                        "prompt_version": prompt_version,
+                        "inputs_hash": inputs_hash,
+                        "text": result.text,
+                        "provider": result.provider,
+                        "model": result.model,
+                    }
                 return result
             if problems:
                 rejections += 1
@@ -276,6 +309,28 @@ class Router:
 
     def _record(self, rec: CallRecord) -> None:
         self.records.append(rec)
+
+
+def _inputs_hash(prompt: str, system: str | None, schema: dict[str, Any] | None) -> str:
+    sent = json.dumps([prompt, system, schema], sort_keys=True)
+    return hashlib.sha256(sent.encode()).hexdigest()
+
+
+def _reuse(
+    stored: dict[str, Any],
+    schema: dict[str, Any] | None,
+    validate: Callable[[Any], list[str]],
+) -> RouterResult | None:
+    """A stored answer, if it still passes the checks a new reply would have to pass."""
+    try:
+        data = _parse(stored["text"], schema)
+    except ValueError:
+        return None
+    if validate(data):
+        return None
+    return RouterResult(
+        stored["text"], data, stored["provider"], stored["model"], stored["inputs_hash"]
+    )
 
 
 def _parse(text: str, schema: dict[str, Any] | None) -> Any:

@@ -51,7 +51,10 @@ beforeEach(() => {
     "GET /api/review": () => ({ json: review }),
     "POST /api/review/revalidate": () => ({ json: { stale: false, reasons: [] } }),
     "POST /api/plans/plan1/check": () => ({ json: { valid: true, reasons: [] } }),
-    "POST /api/plans/plan1/approve": () => ({ json: applyState() }),
+    "POST /api/plans/plan1/approve": () => {
+      routes["GET /api/runs/latest"] = () => ({ json: run({ approved: true, apply_outcome: { plan_id: "plan1", phase: "approved" } }) });
+      return { json: applyState() };
+    },
     "GET /api/apply": () => ({ json: applyState() }),
     "GET /api/retrospectives": () => ({ json: { retrospectives: [], lessons: [], auto_error: null } }),
   };
@@ -211,10 +214,6 @@ test("Approval moves on to Apply, which keeps the checklist when stages are revi
   await user.click(await screen.findByRole("button", { name: "Approve" }));
   const map = await stageMap();
   expect(within(map).getByRole("link", { name: /^Approval/ }).getAttribute("aria-current")).toBe("step");
-  routes["POST /api/plans/plan1/approve"] = () => {
-    routes["GET /api/runs/latest"] = () => ({ json: run({ approved: true, apply_outcome: { plan_id: "plan1", phase: "approved" } }) });
-    return { json: applyState() };
-  };
   await user.click(await screen.findByRole("button", { name: "Confirm approval" }));
   expect(await screen.findByRole("checkbox", { name: /Make the transfer/ })).toBeTruthy();
   expect(calls.filter((call) => call.startsWith("POST /api/apply"))).toEqual([]);
@@ -294,7 +293,6 @@ test("legacy links open the matching Workflow stage", async () => {
 const approve = async (user: ReturnType<typeof userEvent.setup>) => {
   open("/?stage=plan");
   await user.click(await screen.findByRole("button", { name: "Approve" }));
-  routes["GET /api/runs/latest"] = () => ({ json: run({ approved: true, apply_outcome: { plan_id: "plan1", phase: "approved" } }) });
   await user.click(await screen.findByRole("button", { name: "Confirm approval" }));
   await screen.findByRole("checkbox", { name: /Make the transfer/ });
 };

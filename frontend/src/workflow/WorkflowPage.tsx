@@ -42,8 +42,10 @@ export function WorkflowPage() {
   const run = runFor(latest, current);
   const runStage = currentStage(run);
   // Approval starts in the UI, before the Run has an Approval checkpoint.
-  const approvalFlow = !archived && requestedStage === "approval" && params.get("follow") === "1";
   const canOpenApproval = !archived && runStage === "plan" && run?.status === "done";
+  const followingApproval = params.get("follow") === "1";
+  const openingApproval = requestedStage === "approval" && canOpenApproval && viewedFrom === undefined;
+  const approvalFlow = !archived && requestedStage === "approval" && (followingApproval || openingApproval);
   const activeStage = approvalFlow && canOpenApproval ? "approval" : runStage;
 
   const href = (stage: StageId, existing?: URLSearchParams) => {
@@ -82,6 +84,7 @@ export function WorkflowPage() {
   // Drop a current Run's id so a later Run doesn't turn the link into an archive view.
   const shouldReplace = selected !== requestedStage && (archived || requestedStage !== null)
     || (!archived && requestedStage === runStage && viewedFrom === undefined)
+    || (openingApproval && !followingApproval)
     || (!archived && requestedRun !== null);
   const canonical = shouldReplace ? href(selected, params) : null;
   useEffect(() => {

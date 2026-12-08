@@ -55,8 +55,7 @@ test("Approval that finishes after reload moves the Workflow to Apply", async ({
     checklist: { steps: [], done: [] },
   } }));
 
-  await page.goto("/");
-  await stage(page, "Plan").getByRole("button", { name: "Approve", exact: true }).click();
+  await page.goto("/?stage=approval");
   await expect(stageMap(page).getByRole("link", { name: "Approval Current" })).toHaveAttribute("aria-current", "step");
   const confirming = page.waitForRequest("**/api/plans/*/approve");
   try {

@@ -1,31 +1,25 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { ApiError, api } from "../api";
-import { afterMutation, invalidate, setQueryData, useQuery } from "../data/query";
+import { afterMutation, setQueryData, useQuery } from "../data/query";
 import { CollapsibleSection } from "../ui/CollapsibleSection";
 import { ProgressIndicator, type ProgressInfo } from "../ui/ProgressIndicator";
 import { LoadError } from "../ui/LoadError";
 import { BaselineComparison, type BaselineDoc } from "./BaselineComparison";
 import { Decisions, type DecisionDoc } from "./Decisions";
+import type { Lesson, LessonListing } from "./lessons";
 import "./retro.css";
 import { BusyButton } from "../ui/ActionProgress";
 
 type SeasonActual = { gameweek: number; actual_points: number };
 type TrendRow = SeasonActual & { projected_points: number | null; projection_delta: number | null };
 type Review = TrendRow & { bench_points: number; captain: { chosen: number | null; best: number | null; points_lost: number | null; chosen_name?: string | null; best_name?: string | null }; hit: { cost: number; gain: number | null }; chip: { name: string; points: number | null; team_points: number; vs_projection: number | null } | null; decisions?: DecisionDoc; baseline_comparison?: BaselineDoc; reviewed_at?: string | null; lessons?: Lesson[]; swipe_summary?: Record<string, number>; narrative: { went_well: string[]; went_wrong: string[]; improve: string[]; source: string } };
-type Lesson = { id: string; scope: string; target: number; factor: number; evidence_gws: number; expires_gw: number; enabled: boolean; note: string };
 type State = "done" | "review" | "generating" | "ready" | "not_final" | "not_eligible";
 type Status = { state: State; job_id: string | null };
 const STATUS_POLL_MS = 2000;
-const positionNames: Record<number, string> = { 1: "GK", 2: "DEF", 3: "MID", 4: "FWD" };
-
-function lessonTargetName(lesson: Lesson) {
-  return lesson.scope === "position" ? positionNames[lesson.target] ?? `Position ${lesson.target}` : `${lesson.scope} ${lesson.target}`;
-}
-
 // The Workflow's Retrospective stage for one Gameweek, with the season trend and Lessons.
 export function RetrospectivePage({ gameweek, onChanged }: { gameweek: number | null; onChanged?: () => void }) {
-  const saved = useQuery<{ retrospectives: Review[]; lessons: Lesson[]; lessons_enabled?: boolean; auto_error: string | null }>("/retrospectives");
+  const saved = useQuery<LessonListing & { retrospectives: Review[]; auto_error: string | null }>("/retrospectives");
   // Saved reports stay readable when FPL cannot be asked about this Gameweek.
   const statusQuery = useQuery<Status>(gameweek === null ? null : `/retrospectives/${gameweek}`);
   const seasonActuals = useQuery<SeasonActual[]>("/retrospectives/season-actuals");
@@ -107,11 +101,8 @@ export function RetrospectivePage({ gameweek, onChanged }: { gameweek: number | 
       const updated = await api<Lesson>(`/lessons/${lesson.id}`, { method: "PUT", body: { enabled: !lesson.enabled } });
       setQueryData<NonNullable<typeof saved.data>>("/retrospectives", (current) => {
         if (!current) return current;
-        const next = current.lessons.map((x) => x.id === lesson.id ? updated : x);
-        // The backend keeps the Settings value this way.
-        return { ...current, lessons: next, lessons_enabled: next.every((x) => x.enabled) };
+        return { ...current, lessons: current.lessons.map((x) => x.id === lesson.id ? updated : x) };
       });
-      void invalidate(["/settings"]);
     } catch (e) { setError((e as Error).message); }
   }
   const report = reviews.find((x) => x.gameweek === gameweek);
@@ -169,9 +160,9 @@ export function RetrospectivePage({ gameweek, onChanged }: { gameweek: number | 
     </div>
     <CollapsibleSection id="retro-lessons" title="Lessons" summary={`${shownLessons.length} Lesson${shownLessons.length === 1 ? "" : "s"}`}>
       <p className="retro-lessons-setting">Lessons are {lessonsOn ? "on: they adjust later Plans without individual approval." : "off: they do not change later Plans."} <Link to="/settings/ai">Change in Settings</Link></p>
-      {shownLessons.length === 0 ? <p className="retro-empty panel">No Lessons have enough evidence yet.</p> : <div className="lesson-list">{shownLessons.map((x) => <article className="lesson-card panel" key={x.id}>
-        <div className="lesson-copy"><h3>{lessonTargetName(x)} <span>{(x.factor * 100).toFixed(0)}% adjustment</span></h3><p>{x.note}</p><ul><li>{x.evidence_gws} Gameweeks of evidence</li><li>Expires after Gameweek {x.expires_gw}</li></ul></div>
-        <label className="lesson-toggle"><span>{x.enabled ? "On" : "Off"}</span><input type="checkbox" role="switch" aria-label="Apply Lesson" checked={x.enabled} onChange={() => void toggle(x)} /><span className="switch-track" aria-hidden="true"><span /></span></label>
+      {shownLessons.length === 0 ? <p className="retro-empty panel">{report ? "No Lessons were updated in this Gameweek." : "No Lessons have enough evidence yet."}</p> : <div className="lesson-list">{shownLessons.map((x) => <article className="lesson-card panel" key={x.id}>
+        <div className="lesson-copy"><p>{x.note}</p><small>Expires after Gameweek {x.expires_gw}</small></div>
+        <label className="lesson-toggle"><span>{x.enabled ? "On" : "Off"}</span><input type="checkbox" role="switch" aria-label={`Apply Lesson for ${x.note.split(":")[0]}`} checked={x.enabled} onChange={() => void toggle(x)} /><span className="switch-track" aria-hidden="true"><span /></span></label>
       </article>)}</div>}
     </CollapsibleSection>
   </section>;

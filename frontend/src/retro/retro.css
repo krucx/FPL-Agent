@@ -51,10 +51,8 @@
 .retro-error { margin: 0; padding: .8rem 1rem; border: 1px solid var(--danger); border-radius: .65rem; color: var(--danger); background: var(--surface); }
 .lesson-card { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
 .lesson-copy { min-width: 0; }
-.lesson-copy h3 { margin: 0; font-size: 1rem; text-transform: capitalize; }
-.lesson-copy h3 span { display: inline-block; color: var(--muted); font-size: .83rem; font-weight: 500; margin-left: .3rem; }
-.lesson-copy p { margin: .35rem 0; color: var(--muted); }
-.lesson-copy ul { display: flex; flex-wrap: wrap; gap: .4rem 1.1rem; list-style: none; margin: .5rem 0 0; padding: 0; color: var(--muted); font-size: .82rem; }
+.lesson-copy p { margin: 0 0 .35rem; color: var(--foreground); }
+.lesson-copy small { color: var(--muted); }
 .lesson-toggle { flex: 0 0 auto; display: inline-flex; align-items: center; gap: .55rem; color: var(--muted); font-size: .85rem; font-weight: 650; cursor: pointer; }
 .lesson-toggle input { position: absolute; width: 1px; height: 1px; opacity: 0; }
 .switch-track { display: inline-flex; align-items: center; width: 2.8rem; height: 1.55rem; padding: .17rem; border: 1px solid var(--border); border-radius: 999px; background: var(--background); transition: background .15s ease; }
@@ -70,5 +68,4 @@
   .retro-metrics > div:last-child { grid-column: 1 / -1; }
   .lesson-card { align-items: start; flex-direction: column; }
   .lesson-toggle { align-self: end; }
-  .lesson-copy ul { display: grid; }
 }

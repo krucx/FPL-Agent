@@ -144,7 +144,8 @@ def serve(root: Path, dist: Path, port: int, nonce: str, *, final_prior: bool = 
             runs.save_run(run)
     if final_prior and not runs.load_lessons():
         target = recorded.bootstrap["element_types"][0]["id"]
-        runs.save_lesson(Lesson("profile-fixture", "position", target, 0, 3, recorded.gameweek))
+        club = recorded.bootstrap["elements"][0]["team"]
+        runs.save_lesson(Lesson("profile-fixture", club, target, 0, 3, recorded.gameweek))
 
     def fetch_snapshot():
         return store.load(snapshot_path)

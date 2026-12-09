@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 import tempfile
-from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -91,8 +90,7 @@ def _settings(request: Request) -> Settings:
         if (directory / "scheduler.json").exists()
         else {}
     )
-    lessons = workflow.store.load_lessons()
-    lessons_enabled = workflow.store.get_setting("lessons_enabled", all(x.enabled for x in lessons))
+    lessons_enabled = workflow.store.get_setting("lessons_enabled", True)
     try:
         snap = workflow.current_snapshot()
         last_fetch = max(response.fetched_at for response in snap.responses.values()).isoformat()
@@ -183,9 +181,6 @@ def put_settings(body: Settings, request: Request) -> dict[str, Any]:
     workflow.store.set_setting(
         "projection_strength_blend_weight", body.projection_strength_blend_weight
     )
-    for lesson in workflow.store.load_lessons():
-        if lesson.enabled != body.lessons_enabled:
-            workflow.store.save_lesson(replace(lesson, enabled=body.lessons_enabled))
     workflow.store.set_setting("theme", body.theme)
     if hasattr(request.app.state, "scheduler"):
         request.app.state.scheduler.reminder_minutes = body.reminder_minutes

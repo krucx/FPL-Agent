@@ -134,6 +134,24 @@ test("projection inputs have independent persisted switches and a configurable b
   await waitFor(() => expect(settings.projection_minutes_from_starts).toBe(false));
 });
 
+test("Settings lists the plain-language Lesson and its expiry", async () => {
+  const fetch = vi.mocked(globalThis.fetch);
+  const baseFetch = fetch.getMockImplementation()!;
+  const note = "Bournemouth MID +10%: above projection in 4 of the last 5 Gameweeks, xG + xA agrees";
+  fetch.mockImplementation(async (input, init) => {
+    const url = String(input);
+    if (url.endsWith("/api/settings")) return Response.json({ backend_order: ["claude", "codex"], lessons_enabled: true });
+    if (url.endsWith("/api/retrospectives")) return Response.json({ lessons: [
+      { id: "retro-club-position-1-3", team: 1, position: 3, note, expires_gw: 20, enabled: true },
+    ] });
+    return baseFetch(input, init);
+  });
+
+  renderSettings("/settings/ai");
+  expect(await screen.findByText(note)).toBeTruthy();
+  expect(screen.getByText(/Expires after Gameweek 20/)).toBeTruthy();
+});
+
 test("checks subscriptions on demand and shows how to renew an expired sign-in", async () => {
   const fetch = vi.mocked(globalThis.fetch);
   const baseFetch = fetch.getMockImplementation()!;

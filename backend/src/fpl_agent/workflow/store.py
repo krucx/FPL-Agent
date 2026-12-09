@@ -18,7 +18,7 @@ from typing import IO, Any, Literal, NotRequired, TypedDict
 
 from fpl_agent.telemetry import trace_url
 from fpl_agent.workflow.interpret import LastGood
-from fpl_agent.workflow.lessons import Lesson
+from fpl_agent.workflow.lessons import Lesson, LessonEvidence, derive_lessons
 from fpl_agent.workflow.pause import Pause
 from fpl_agent.workflow.preferences import Preferences
 
@@ -107,6 +107,7 @@ CREATE TABLE IF NOT EXISTS run_notifications (
 CREATE INDEX IF NOT EXISTS runs_by_start ON runs(started_at);
 CREATE TABLE IF NOT EXISTS lessons (id TEXT PRIMARY KEY, doc TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS run_player_datasets (run_id TEXT PRIMARY KEY, doc TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS lesson_evidence (gameweek INTEGER PRIMARY KEY, doc TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS swipes (
   run_id TEXT NOT NULL,
   gameweek INTEGER NOT NULL,
@@ -131,6 +132,7 @@ class AgentStore:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._db() as db:
             db.executescript(_SCHEMA)
+            db.execute("DELETE FROM lessons WHERE json_extract(doc, '$.scope') IS NOT NULL")
 
     @contextmanager
     def _db(self) -> Iterator[sqlite3.Connection]:
@@ -185,8 +187,72 @@ class AgentStore:
 
     def save_lesson(self, lesson: Lesson) -> None:
         with self._db() as db:
-            doc = json.dumps(asdict(lesson))
-            db.execute("INSERT OR REPLACE INTO lessons VALUES (?, ?)", (lesson.id, doc))
+            db.execute(
+                "INSERT OR REPLACE INTO lessons VALUES (?, ?)",
+                (lesson.id, json.dumps(asdict(lesson))),
+            )
+
+    def set_lesson_enabled(self, lesson_id: str, enabled: bool) -> Lesson | None:
+        with self._db() as db:
+            row = db.execute(
+                """UPDATE lessons SET doc = json_set(doc, '$.enabled', json(?))
+                WHERE id = ? RETURNING doc""",
+                (json.dumps(enabled), lesson_id),
+            ).fetchone()
+        return Lesson(**json.loads(row[0])) if row else None
+
+    def load_lesson_evidence(self) -> dict[int, list[LessonEvidence]]:
+        with self._db() as db:
+            rows = db.execute("SELECT gameweek, doc FROM lesson_evidence").fetchall()
+        return {gw: [LessonEvidence(**row) for row in json.loads(doc)] for gw, doc in rows}
+
+    def start_lesson_season(self, season: str) -> None:
+        with self._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            prior = db.execute("SELECT value FROM kv WHERE key = 'lesson_season'").fetchone()
+            if prior is not None and json.loads(prior[0]) == season:
+                return
+            if prior is not None:
+                db.execute("DELETE FROM lessons")
+                db.execute("DELETE FROM lesson_evidence")
+            db.execute(
+                "INSERT OR REPLACE INTO kv VALUES ('lesson_season', ?)", (json.dumps(season),)
+            )
+
+    def save_lesson_evidence(self, gameweek: int, evidence: list[LessonEvidence]) -> None:
+        with self._db() as db:
+            db.execute(
+                "INSERT OR IGNORE INTO lesson_evidence VALUES (?, ?)",
+                (gameweek, json.dumps([asdict(row) for row in evidence])),
+            )
+            rows = db.execute("SELECT gameweek, doc FROM lesson_evidence").fetchall()
+            history = {gw: [LessonEvidence(**row) for row in json.loads(doc)] for gw, doc in rows}
+            for lesson in derive_lessons(history):
+                db.execute(
+                    """INSERT INTO lessons VALUES (?, ?) ON CONFLICT(id) DO UPDATE
+                    SET doc = json_set(excluded.doc, '$.enabled',
+                        json(lessons.doc -> '$.enabled'))""",
+                    (lesson.id, json.dumps(asdict(lesson))),
+                )
+
+    def projections_for_lesson(self, gameweek: int) -> dict[int, float]:
+        """Read the newest saved Run with actual Projection values for this Gameweek."""
+        with self._db() as db:
+            rows = db.execute(
+                """SELECT json_extract(doc, '$.projections') FROM runs
+                WHERE json_extract(doc, '$.gameweek') = ?
+                AND json_type(doc, '$.projections') = 'object' ORDER BY started_at DESC""",
+                (gameweek,),
+            ).fetchall()
+        for (raw,) in rows:
+            points = {
+                int(pid): float(value)
+                for pid, projection in json.loads(raw).items()
+                if (value := projection.get("by_gameweek", {}).get(str(gameweek))) is not None
+            }
+            if points:
+                return points
+        return {}
 
     def save_swipes(
         self,

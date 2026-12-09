@@ -11,7 +11,6 @@ from pydantic import BaseModel
 from fpl_agent.applier import ApplyError
 from fpl_agent.fpl_client import FplApiError
 from fpl_agent.retro import GameweekNotFinishedError, NoChoicesError
-from fpl_agent.workflow.lessons import Lesson
 
 retro_router = APIRouter()
 
@@ -21,9 +20,9 @@ def retrospectives(request: Request) -> dict[str, Any]:
     store = request.app.state.workflow.store
     lessons = store.load_lessons()
     return {
-        "retrospectives": request.app.state.retrospectives.list(),
+        "retrospectives": request.app.state.retrospectives.reports_with_lessons(store),
         "lessons": [asdict(x) for x in lessons],
-        "lessons_enabled": store.get_setting("lessons_enabled", all(x.enabled for x in lessons)),
+        "lessons_enabled": store.get_setting("lessons_enabled", True),
         "auto_error": request.app.state.retrospectives.auto_error(),
     }
 
@@ -83,12 +82,8 @@ class LessonToggle(BaseModel):
 @retro_router.put("/lessons/{lesson_id}")
 def toggle_lesson(lesson_id: str, body: LessonToggle, request: Request) -> dict[str, Any]:
     store = request.app.state.workflow.store
-    lessons = store.load_lessons()
-    lesson = next((x for x in lessons if x.id == lesson_id), None)
-    if lesson is None:
+    updated = store.set_lesson_enabled(lesson_id, body.enabled)
+    if updated is None:
         raise HTTPException(404, "unknown Lesson")
-    updated = Lesson(**{**asdict(lesson), "enabled": body.enabled})
-    store.save_lesson(updated)
-    store.set_setting("lessons_enabled", all(x.enabled for x in store.load_lessons()))
     request.app.state.workflow.prepare_ahead()
     return asdict(updated)

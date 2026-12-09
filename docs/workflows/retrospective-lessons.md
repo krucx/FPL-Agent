@@ -18,18 +18,22 @@ It reads FPL's `/bootstrap-static/`, `/entry/{entry}/event/{gw}/picks/`, `/entry
 
 **Net points against the [No-transfer baseline](../GLOSSARY.md#no-transfer-baseline).** Each Run saves its pre-Run squad and transfer state (free transfers, transfers already made, hit per extra transfer, all from FPL). The Plan compared is the approved one, else the recommendation. The baseline keeps the pre-Run squad with the Plan's captain, vice-captain, starting XI and bench order; a player the Plan bought is replaced in that role by the player sold for them, and the report states each such fallback. Bench Boost and Triple Captain carry over; a Wildcard or Free Hit baseline has no Chip. Both are scored on final results with FPL's rules: transfer hits, automatic substitutions in bench order within FPL's formation limits, captaincy passing to the vice-captain, and Chip rules. The report shows both net totals and the signed [Net points delta](../GLOSSARY.md#net-points-delta). The Plan's points are the actual FPL result only when Apply was verified and FPL still matches the Plan; otherwise they are labelled a replay. Bench Boost bench points, Triple Captain's extra captain points, Wildcard hit savings and Free Hit points against the hold team are shown beside the delta, already part of it. When the saved inputs cannot give a legal baseline (an older Run without its pre-Run squad, missing final data, a Plan that does not start from the saved squad), the comparison shows as unavailable with the reason.
 
-**Lessons** are bounded, expiring adjustments derived from the comparisons. They need no approval: a new Lesson follows the Lessons value in Settings, and one that was switched off stays off. A Lesson informs later Projections; it does not directly prescribe a transfer.
+**Lessons** compare final points and the Projection for every player grouped by club and FPL position. The comparison uses the latest saved Run's values for that Gameweek where available. For other players and Gameweeks, the deterministic history replay builds Projections with the information available before each Deadline. On startup the backend fills missing final Gameweeks, including GW1 to GW14 in the rollout and Gameweeks that had no owner choices or Plan. It records the league evidence independently of which reports the owner can review.
+
+A club and position needs three Gameweeks within the last five where the points move in the same direction against the Projection and the underlying numbers agree. For midfielders and forwards, xG plus xA is compared with their pre-Deadline rates over the minutes played. For keepers and defenders, both goals conceded and expected goals conceded must move in the same direction against the group's pre-Deadline expected rate. The adjustment is the combined points difference relative to the Projection for the qualifying Gameweeks, capped at ±15%. It expires six Gameweeks after the latest supporting one, unless fresh evidence renews it.
+
+The Retrospective lists Lessons earned or renewed in the Gameweek with their evidence. Settings lists the saved Lessons and controls their use as a group. Each Lesson has its own switch in the Retrospective, and renewal keeps that choice. Lessons apply without individual approval. The upgrade removes legacy position-only Lessons.
 
 ## 3. Memory and reasoning
 
-**Deterministic code** decides eligibility and computes points, projection differences, choices, captain outcome, bench points, Chip outcome, the no-transfer baseline and attribution signals. **The LLM** adds grounded review notes during generation or recalculation. The report saves the prompt version and a hash of the input. Reading a saved report never calls the LLM. Reports and review status live in `retrospectives.json`. Lessons and their setting live in `agent.db`.
+**Deterministic code** decides eligibility and computes points, projection differences, choices, captain outcome, bench points, Chip outcome, the no-transfer baseline and attribution signals. **The LLM** adds grounded review notes during generation or recalculation. The report saves the prompt version and a hash of the input. Reading a saved report never calls the LLM. Reports and review status live in `retrospectives.json`. Lessons, their evidence and their setting live in `agent.db`.
 
 ```mermaid
 flowchart LR
   A[Final results and recorded choices] --> B[Deterministic comparison and choices]
   B --> C[Optional grounded narrative]
   C --> D[Save one report, to review]
-  D --> E[Save Lessons]
+  J[Final FPL results for all players] --> E[Save club and position Lessons]
   D --> F[Owner selects Done]
   E --> G[Next Recommendation lessons node]
 ```

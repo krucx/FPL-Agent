@@ -60,6 +60,11 @@ def make_plan(
     if keep is None:
         raise ValueError("the current team is not a valid squad under the Snapshot's rules")
     best = ctx.solve()
+    if best is None and ctx.buys_restricted:
+        # A Ban on an owned player (or similar) forces a sale no accepted player can cover:
+        # a replacement is bought because the rules leave no other way, and the Plan says so.
+        ctx.forced_replacement = True
+        best = ctx.solve()
     if best is None:
         raise LocksClashError(ctx.find_clash())
     return ctx.build_plan(best, keep)
@@ -77,6 +82,7 @@ class _Context:
     ) -> None:
         self.snap, self.team, self.rules, self.players, self.proj = snap, team, rules, players, proj
         self.chip = chip
+        self.forced_replacement = False
         self.sell = {o.player_id: o.selling_price for o in team.players}
         self.owned = set(self.sell)
         self.gws = sorted(next(iter(proj.values())).by_gameweek)
@@ -89,8 +95,18 @@ class _Context:
 
     # ---- model ----------------------------------------------------------------------------
 
+    @property
+    def buys_restricted(self) -> bool:
+        return (
+            self.rules.buy_only_accepted
+            and self.chip not in CHIPS_WITH_NO_HIT
+            and not self.forced_replacement
+        )
+
     def candidates(self, locks: frozenset[int]) -> list[int]:
         keep = set(self.owned) | set(locks) | set(self.rules.accepted)
+        if self.buys_restricted:
+            return sorted(keep)  # nobody else may be bought, so nobody else is considered
         for pos in self.positions:
             pool = sorted(
                 (i for i, p in self.players.items() if p["element_type"] == pos and i not in keep),
@@ -185,6 +201,15 @@ class _Context:
                 add({X(k, g): 1, S(k): -1}, -np.inf, 0)
                 add({C(k, g): 1, X(k, g): -1}, -np.inf, 0)
         in_ks = [idx[p] for p in ids if p not in self.owned]
+        if self.forced_replacement:
+            # only as many unaccepted buys as the rules force: one for each banned owned player
+            # sold, and one to fund each Lock on a player not yet owned
+            unaccepted = [
+                S(idx[p])
+                for p in ids
+                if p not in self.owned and p not in self.rules.accepted and p not in locks
+            ]
+            add({k: 1 for k in unaccepted}, 0, len(bans & self.owned) + len(locks - self.owned))
         add({**{S(k): 1 for k in in_ks}, T: -1}, 0, 0)
         add({T: 1, H: -1}, -np.inf, self.team.free_transfers)  # h >= t - free
         # budget: bought cost + selling price of those kept <= bank + selling price of the team
@@ -316,6 +341,13 @@ class _Context:
                 warnings.append(
                     f"Locked player {self.players[p]['web_name']} is on the bench, not in the XI"
                 )
+        if self.forced_replacement:
+            for p in ins:
+                if p not in self.rules.accepted | self.rules.locks:
+                    warnings.append(
+                        f"{self.players[p]['web_name']} was bought to replace a sold player "
+                        "because no accepted player could"
+                    )
         names = {
             p: self.players[p]["web_name"]
             for p in [*best.squad, *self.owned, *self.rules.locks, *self.rules.bans]

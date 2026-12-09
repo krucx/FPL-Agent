@@ -381,6 +381,7 @@ def test_an_unavailable_read_back_leaves_apply_unverified_and_blocks_every_write
     assert resolved["phase"] == "verified" and len(account.saved) == 1
 
 
+@pytest.mark.usefixtures("accepted_target")
 def test_unverified_transfers_stay_manual_and_send_nothing(tmp_path, account):
     star = player(99, 3, 4, ppg=9.0)
     write_data(tmp_path, players(star))
@@ -439,6 +440,7 @@ class TransferWriter:
             pick["element"] = swaps.get(pick["element"], pick["element"])
 
 
+@pytest.mark.usefixtures("accepted_target")
 def test_restart_after_transfers_but_before_the_lineup_writes_only_what_remains(tmp_path, account):
     star = player(99, 3, 4, ppg=9.0)
     write_data(tmp_path, players(star))

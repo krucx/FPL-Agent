@@ -15,7 +15,14 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from langgraph.checkpoint.sqlite import SqliteSaver
-from wf_support import GOOD_EXPLANATION, NO_OPINION, league_snapshot, reply, router_factory
+from wf_support import (
+    GOOD_EXPLANATION,
+    NO_OPINION,
+    league_snapshot,
+    league_with_targets,
+    reply,
+    router_factory,
+)
 
 from fpl_agent.retro import RetrospectiveService
 from fpl_agent.snapshot import SnapshotStore
@@ -310,7 +317,7 @@ def test_reopened_swipes_withdraw_an_approval_unless_apply_is_unverified(tmp_pat
 def test_swipe_router_reopens_without_a_fetch_or_llm_call(tmp_path: Path) -> None:
     from datetime import UTC, datetime
 
-    snap = league_snapshot()
+    snap = league_snapshot(league_with_targets())
 
     def now() -> datetime:
         return datetime(2026, 12, 4, 12, tzinfo=UTC)
@@ -333,7 +340,11 @@ def test_swipe_router_reopens_without_a_fetch_or_llm_call(tmp_path: Path) -> Non
     run_id = client.post("/api/runs").json()["run_id"]
     paused = client.get(f"/api/runs/{run_id}").json()
     assert paused["status"] == "paused"
-    client.post(f"/api/runs/{run_id}/swipes", json={"reactions": [], "acknowledged": True})
+    # Accepting 25 is what lets the Plan buy him, so rejecting him later changes the Plan.
+    client.post(
+        f"/api/runs/{run_id}/swipes",
+        json={"reactions": [{"player_id": 25, "kind": "accept"}], "acknowledged": True},
+    )
     calls_before = len(factory.backend.prompts)
 
     owned_lock = team().players[0].player_id
@@ -344,7 +355,7 @@ def test_swipe_router_reopens_without_a_fetch_or_llm_call(tmp_path: Path) -> Non
     assert owned_lock in locked["rules"]["locks"]
     assert svc.store.load_preferences().conviction_bets == ()
 
-    reaction = {"reactions": [{"player_id": 18, "kind": "reject"}]}
+    reaction = {"reactions": [{"player_id": 25, "kind": "reject"}]}
     changed = client.put(f"/api/runs/{run_id}/swipes", json=reaction).json()
     repeated = client.put(f"/api/runs/{run_id}/swipes", json=reaction).json()
 

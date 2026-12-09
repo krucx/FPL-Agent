@@ -149,6 +149,7 @@ def test_approve_shows_a_difference_instead_of_approving_over_it(client, fpl, tm
     assert review(client)["plan"]["changes"] == [] and fpl.reads == 2
 
 
+@pytest.mark.usefixtures("accepted_target")
 def test_approve_offers_the_rechecked_plan_from_the_same_read(client, fpl, tmp_path):
     pid = review(client)["plan"]["id"]
     fpl.players = roster(p99={"status": "i", "chance_of_playing_next_round": 0})
@@ -285,6 +286,7 @@ def test_a_squad_changed_outside_the_plan_blocks_apply(tmp_path, fpl):
     assert account.saved == []
 
 
+@pytest.mark.usefixtures("accepted_target")
 def test_the_plans_own_transfers_made_by_hand_do_not_block_apply(tmp_path, fpl):
     account = Account()
     client, pid = approved(tmp_path, fpl, account)

@@ -409,3 +409,79 @@ def test_explicit_max_hits_still_wins_over_the_evidence_margin():
     big = [player(900, 6, MID, ppg=9.0), player(901, 7, DEF, ppg=9.0)]
     rules = PlanRules(hit_evidence_margin=6.0, max_hits=0)
     assert evidence_plan(big, finished=1, rules=rules).hits == 0
+
+
+# ---- only accepted players can be bought (#196, spec R6, A3, A4) ----------------------------
+
+
+def accepted_only(**kw):
+    return PlanRules(buy_only_accepted=True, **kw)
+
+
+def test_with_nobody_accepted_there_are_no_transfers_and_the_free_transfer_rolls():
+    star = player(900, 6, MID, ppg=7.0)
+    p, _ = plan([star], rules=accepted_only())
+    assert p.transfers == () and p.hits == 0
+    assert p.banking == "roll" and p.free_transfers_used == 0 and p.free_transfers_next == 2
+
+
+def test_an_accepted_player_can_be_bought():
+    star = player(900, 6, MID, ppg=7.0)
+    p, _ = plan([star], rules=accepted_only(accepted=frozenset({900})))
+    assert [t.in_id for t in p.transfers] == [900]
+
+
+def test_a_super_liked_player_can_be_bought():
+    star = player(900, 6, MID, ppg=7.0)
+    p, _ = plan([star], rules=accepted_only(locks=frozenset({900})))
+    assert [t.in_id for t in p.transfers] == [900]
+
+
+def test_skipped_and_rejected_players_are_never_bought_outside_a_chip():
+    stars = [player(900, 6, MID, ppg=7.0), player(901, 7, DEF, ppg=7.0)]
+    p, _ = plan(stars, rules=accepted_only(bans=frozenset({901})))
+    assert p.transfers == ()  # 900 is skipped (not accepted), 901 is rejected
+
+
+def test_a_better_unaccepted_player_does_not_replace_the_accepted_one():
+    stars = [player(900, 6, MID, ppg=6.0), player(901, 6, MID, ppg=9.0)]
+    p, _ = plan(stars, rules=accepted_only(accepted=frozenset({900})))
+    assert [t.in_id for t in p.transfers] == [900]
+
+
+def test_the_hit_policy_still_applies_to_accepted_players():
+    stars = [player(900, 6, MID, ppg=5.5), player(901, 7, DEF, ppg=5.5)]
+    p, _ = plan(stars, rules=accepted_only(accepted=frozenset({900, 901})))
+    assert len(p.transfers) == 1 and p.hits == 0  # a second move is a Hit not worth it
+
+
+@pytest.mark.parametrize("chip", ["wildcard", "freehit"])
+def test_wildcard_and_free_hit_may_buy_from_the_whole_pool(chip):
+    stars = [player(900, 6, MID, ppg=8.0), player(901, 7, DEF, ppg=8.0)]
+    p, _ = plan(stars, rules=accepted_only(horizon=1), chip=chip)
+    assert {900, 901} <= {t.in_id for t in p.transfers}
+
+
+def test_a_chip_plan_still_prefers_an_accepted_card_when_the_choice_is_level():
+    twins = [player(900 + i, 5 + i, FWD, ppg=8.0) for i in range(4)]  # three forward slots
+    rules = accepted_only(horizon=1, accepted=frozenset({903}))
+    p, _ = plan(twins, rules=rules, chip="wildcard")
+    assert 903 in {t.in_id for t in p.transfers}
+
+
+def test_other_chips_keep_the_restriction():
+    star = player(900, 6, MID, ppg=8.0)
+    p, _ = plan([star], rules=accepted_only(horizon=1), chip="bboost")
+    assert p.transfers == ()
+
+
+def test_a_forced_sale_with_no_accepted_cover_buys_only_the_replacement_and_says_so():
+    stars = [player(900, 6, MID, ppg=7.0), player(901, 7, DEF, ppg=7.0)]
+    banned = next(i for i in OWNED_IDS if i >= 10 and snapshot_position(i) == DEF)
+    p, _ = plan(stars, rules=accepted_only(bans=frozenset({banned})))
+    assert len(p.transfers) == 1 and p.transfers[0].out_id == banned
+    assert any("no accepted player could" in w for w in p.warnings)
+
+
+def snapshot_position(pid):
+    return next(x["element_type"] for x in league() if x["id"] == pid)

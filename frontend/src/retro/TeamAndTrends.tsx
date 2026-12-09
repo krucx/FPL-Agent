@@ -1,6 +1,7 @@
 import { CollapsibleSection } from "../ui/CollapsibleSection";
+import type { CardsDoc } from "./CardsAndExperts";
 
-// "Your team" and "Club and position trends" (spec T1), and the notes that cite their rows (T3).
+// "Your team" and "Club and position trends" (spec T1), and the notes that cite rows of every part (T3).
 type Alternative = { id: number; name: string; price: number; actual: number };
 export type TeamPlayer = { id: number; cite: string; name: string; position: string; role: "starter" | "bench"; captain: boolean; vice_captain: boolean; projected: number | null; actual: number; minutes: number; alternative: Alternative | null };
 type Side = { id: number; name: string; projected: number | null; actual: number };
@@ -57,7 +58,7 @@ export function Trends({ trends }: { trends: TrendsDoc }) {
 
 const KINDS = [["went_well", "Went well"], ["went_wrong", "Went wrong"], ["improve", "To improve"]] as const;
 
-function source(cite: string, team?: TeamDoc, trends?: TrendsDoc): string {
+function source(cite: string, team?: TeamDoc, trends?: TrendsDoc, cards?: CardsDoc): string {
   const [kind, id] = cite.split(":");
   if (kind === "headline") return "Headline";
   if (kind === "captain") return "Captain";
@@ -65,17 +66,20 @@ function source(cite: string, team?: TeamDoc, trends?: TrendsDoc): string {
   if (kind === "alternative") return `Your team: best alternative for ${team?.players.find((p) => String(p.id) === id)?.name ?? id}`;
   if (kind === "transfer") { const t = team?.transfers.find((x) => x.cite === cite); return t ? `Your team: ${t.in.name} in, ${t.out.name} out` : "Your team: transfers"; }
   if (kind === "trend") { const g = trends?.groups.find((x) => x.cite === cite); return `Trends: ${g ? `${g.club} ${g.position}` : id}`; }
+  if (kind === "cards") return `Cards: ${cards?.groups.find((g) => g.cite === cite)?.label ?? id}`;
+  if (kind === "curation") return "Cards: curated against code's top 8";
+  if (kind === "experts") return "Experts: kept against dropped picks";
   return cite;
 }
 
 // Notes written before citations were strings; they have nothing to cite.
 const asNote = (note: Note | string): Note => (typeof note === "string" ? { text: note, cite: "" } : note);
 
-export function Notes({ notes, team, trends }: { notes: ReviewNotes; team?: TeamDoc; trends?: TrendsDoc }) {
+export function Notes({ notes, team, trends, cards }: { notes: ReviewNotes; team?: TeamDoc; trends?: TrendsDoc; cards?: CardsDoc }) {
   return <section className="retro-narrative"><h3>Review notes</h3>
     <p className="narrative-source">Written by {notes.source === "llm" ? "the model" : "code"} from the rows above.</p>
     {KINDS.flatMap(([kind, label]) => notes[kind].map(asNote).map((note, i) => <p key={`${kind}-${i}`}>
-      <strong>{label}</strong> {note.text}{note.cite && <span className="metric-detail"> · {source(note.cite, team, trends)}</span>}
+      <strong>{label}</strong> {note.text}{note.cite && <span className="metric-detail"> · {source(note.cite, team, trends, cards)}</span>}
     </p>))}
   </section>;
 }

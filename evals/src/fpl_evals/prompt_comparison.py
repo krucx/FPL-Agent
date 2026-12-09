@@ -6,7 +6,7 @@ from collections import defaultdict
 from statistics import mean
 from typing import Any
 
-PROMPTS = ("explain", "interpret", "shortlist-reasons", "retrospective")
+PROMPTS = ("explain", "interpret", "shortlist-curation", "retrospective")
 DIMENSIONS = ("faithfulness", "clarity", "tone", "strategy")
 
 

@@ -6,7 +6,7 @@ from collections import Counter
 from typing import Any
 
 DIMENSIONS = ("faithfulness", "clarity", "tone", "strategy")
-PROMPTS = ("explain", "interpret", "shortlist-reasons", "retrospective")
+PROMPTS = ("explain", "interpret", "shortlist-curation", "retrospective")
 
 
 def render_judge_report(results: list[dict[str, Any]]) -> str:

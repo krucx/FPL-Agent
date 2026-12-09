@@ -23,6 +23,12 @@ from fpl_agent.llm.grounding import check_grounding
 from fpl_agent.llm.prompts import load_prompt
 from fpl_agent.progress import RETROSPECTIVE_STAGES, progress_for
 from fpl_agent.retro_baseline import baseline_report
+from fpl_agent.retro_cards import (
+    card_outcomes,
+    curation_comparison,
+    expert_picks,
+    expert_records,
+)
 from fpl_agent.retro_choices import (
     actual_choices,
     approved_choices,
@@ -41,6 +47,7 @@ from fpl_agent.retro_review import (
     team_review,
 )
 from fpl_agent.rules import is_final
+from fpl_agent.shadow import ShadowLog
 from fpl_agent.shortlist.store import list_swipes
 from fpl_agent.snapshot import Snapshot, SnapshotStore
 from fpl_agent.workflow.lessons import (
@@ -58,7 +65,7 @@ RETRO_NODE = "retrospective"
 # Notes that cite a row of the review (spec T3). The evaluated default (v1) predates citations
 # and stays what the offline evals compare, so the Retrospective names v3 itself.
 NOTES_PROMPT_VERSION = "v3"
-REPORT_VERSION = 2  # 2: team, trends and cited notes (#199)
+REPORT_VERSION = 3  # 2: team, trends and cited notes (#199); 3: cards and experts (#200)
 RETRO_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -682,6 +689,7 @@ class RetrospectiveService:
             else None,
         )
         doc["team"], doc["trends"] = self._parts(gameweek, boot, picks, live, gw_transfers, run)
+        doc["cards"], doc["experts"] = self._cards_and_experts(gameweek, points, player_names)
         complete("compare")
         stage("explain")
         rows = review_rows(doc)
@@ -757,6 +765,58 @@ class RetrospectiveService:
             gameweek=gameweek, evidence=evidence, stats=final_stats, bootstrap=boot, owned=owned
         )
         return team, trends
+
+    def _cards_and_experts(
+        self, gameweek: int, points: dict[int, int], names: dict[int, str]
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """ "Cards and experts" (spec T1, T4): the Run that showed the cards is the one scored."""
+        from fpl_agent.workflow.store import AgentStore
+
+        runs = self._runs(gameweek)
+        run = next((r for r in runs if r.get("plan") and r.get("shortlist")), None) or next(
+            (r for r in runs if r.get("shortlist")), None
+        )
+        run_id = (run or {}).get("run_id")
+        cards = list((run or {}).get("shortlist") or [])
+        projections = {
+            int(pid): float(value["by_gameweek"][str(gameweek)])
+            for pid, value in ((run or {}).get("projections") or {}).items()
+            if str(gameweek) in value.get("by_gameweek", {})
+        }
+        swipes = [
+            _swipe_doc(swipe)
+            for swipe in self.swipe_source.list_swipes(gameweek)
+            if swipe.run_id == run_id
+        ]
+        outcome = card_outcomes(cards=cards, swipes=swipes, points=points, projections=projections)
+        shadow = [
+            row
+            for row in ShadowLog(self.data_dir).read()
+            if run_id is not None and row.get("run_id") == run_id
+        ]
+        outcome["comparison"] = curation_comparison(
+            shadow_rows=shadow,
+            bench_ids={int(str(c["player_id"])) for c in cards if c.get("category") == "bench"},
+            points=points,
+            names=names,
+        )
+        saved = None
+        if run_id is not None and (self.data_dir / "agent.db").exists():
+            saved = AgentStore(self.data_dir / "agent.db").load_player_dataset(run_id)
+        views = (saved or {}).get("experts")
+        picks = expert_picks(gameweek=gameweek, experts=views, points=points)
+        earlier = [
+            pick
+            for doc in self.list()
+            if doc["gameweek"] < gameweek
+            for pick in (doc.get("experts") or {}).get("picks", [])
+        ]
+        experts = {
+            "picks": picks,
+            "records": expert_records([*earlier, *picks]),
+            "notice": (views or {}).get("notice"),
+        }
+        return outcome, experts
 
     def _notes(
         self,

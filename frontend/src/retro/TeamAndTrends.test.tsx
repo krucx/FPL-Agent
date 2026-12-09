@@ -67,3 +67,12 @@ test("notes written before citations still show", () => {
   render(<Notes notes={notes} />);
   expect(screen.getByText("An old line.")).toBeTruthy();
 });
+
+test("notes name the card group, the curation comparison and the expert picks they cite", () => {
+  const notes: ReviewNotes = { source: "code", went_well: [{ text: "Accepted held.", cite: "cards:accept" }, { text: "Curation won.", cite: "curation" }], went_wrong: [{ text: "Dropped did well.", cite: "experts" }], improve: [] };
+  const cards = { groups: [{ cite: "cards:accept", decision: "accept", label: "Accepted", cards: [], actual: 0, projected: null, average: 0 }], comparison: { cite: "curation", available: false as const, reason: "" } };
+  render(<Notes notes={notes} cards={cards} />);
+  expect(screen.getByText("Accepted held.").closest("p")!.textContent).toContain("Cards: Accepted");
+  expect(screen.getByText("Curation won.").closest("p")!.textContent).toContain("curated against code's top 8");
+  expect(screen.getByText("Dropped did well.").closest("p")!.textContent).toContain("Experts: kept against dropped picks");
+});

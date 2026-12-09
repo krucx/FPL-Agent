@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import json
 import tempfile
+from collections.abc import Callable
 from dataclasses import asdict
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from fpl_agent.history_replay import snapshot_from_history
 from fpl_agent.llm.router import Router
 from fpl_agent.plan import OwnedPlayer, Team
+from fpl_agent.shortlist import Reaction
 from fpl_agent.snapshot import Snapshot
 from fpl_agent.workflow.graph import RecommendationWorkflow
 from fpl_agent.workflow.preferences import Preferences
@@ -75,9 +78,15 @@ class WorkflowReplayEngine:
                 fetch_attempts=1,
                 prompt_version=prompt_version,
                 tracer=self.tracer,
+                # The live Run curates its cards only when the owner reviews Swipes.
+                review_swipes=True,
+                now=_before_deadline(snapshot),
             )
             try:
                 result = workflow.run()
+                if result.status == "paused":
+                    result = workflow.submit_swipes(result.run_id, _accept_every_card(result))
+                curation = (store.load_player_dataset(result.run_id) or {}).get("curation")
             finally:
                 workflow.close()
         if result.status != "done" or result.plan is None:
@@ -105,13 +114,7 @@ class WorkflowReplayEngine:
             prompt_outputs={
                 "explain": (result.explanation or {}).get("summary", ""),
                 "interpret": json.dumps(result.rules or {}, sort_keys=True),
-                "shortlist-reasons": json.dumps(
-                    [
-                        {"player_id": card.get("player_id"), "reason": card.get("reason", "")}
-                        for card in result.shortlist
-                    ],
-                    sort_keys=True,
-                ),
+                **_curated_cards(curation),
                 **(
                     {"retrospective": str(history.raw["retrospective_output"])}
                     if history.raw.get("retrospective_output")
@@ -119,6 +122,49 @@ class WorkflowReplayEngine:
                 ),
             },
         )
+
+
+def _before_deadline(snapshot: Snapshot) -> Callable[[], datetime]:
+    """A clock that starts a day before the replayed Gameweek's Deadline and runs at real speed,
+    so a Run resumed after its Swipes is still before that Deadline, not months after it, and
+    the LLM time budget still counts real time."""
+    deadline = snapshot.rules.next_deadline
+    if deadline is None or deadline.tzinfo is None:
+        return lambda: datetime.now(UTC)
+    offset = deadline - timedelta(days=1) - datetime.now(UTC)
+    return lambda: datetime.now(UTC) + offset
+
+
+def _accept_every_card(run: Any) -> list[Reaction]:
+    """Accept every transfer card, so the Plan may buy any of them (only accepted players can
+    be bought), and leave bench cards without a preference."""
+    return [
+        Reaction(
+            int(str(card["player_id"])),
+            "accept" if card.get("category") == "transfer" else "no_preference",
+        )
+        for card in run.shortlist
+    ]
+
+
+def _curated_cards(curation: dict[str, Any] | None) -> dict[str, str]:
+    """What the shortlist-curation prompt chose, with the query results its reasons cite.
+
+    Cards code picked (the LLM failed or was not configured) are not the prompt's output.
+    """
+    cards = [c for c in (curation or {}).get("cards", []) if c.get("picked_by") != "code"]
+    if not cards:
+        return {}
+    keys = ("player_id", "name", "team", "position", "category", "reason")
+    return {
+        "shortlist-curation": json.dumps(
+            {
+                "cards": [{key: card.get(key) for key in keys} for card in cards],
+                "queries": (curation or {}).get("queries", []),
+            },
+            sort_keys=True,
+        )
+    }
 
 
 def _snapshot_from_history(

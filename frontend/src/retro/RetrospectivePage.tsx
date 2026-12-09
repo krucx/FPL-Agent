@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useState } from "react";
+import { Fragment, Suspense, lazy, useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { ApiError, api } from "../api";
 import { afterMutation, setQueryData, useQuery } from "../data/query";
@@ -7,14 +7,18 @@ import { ProgressIndicator, type ProgressInfo } from "../ui/ProgressIndicator";
 import { LoadError } from "../ui/LoadError";
 import { BaselineComparison, type BaselineDoc } from "./BaselineComparison";
 import { Decisions, type DecisionDoc } from "./Decisions";
+import type { CardsDoc, ExpertsDoc } from "./CardsAndExperts";
 import { Notes, Trends, YourTeam, type ReviewNotes, type TeamDoc, type TrendsDoc } from "./TeamAndTrends";
 import type { Lesson, LessonListing } from "./lessons";
+
+// Loaded with the first report that has it, so the first page load stays within budget (#182).
+const CardsAndExperts = lazy(() => import("./CardsAndExperts"));
 import "./retro.css";
 import { BusyButton } from "../ui/ActionProgress";
 
 type SeasonActual = { gameweek: number; actual_points: number };
 type TrendRow = SeasonActual & { projected_points: number | null; projection_delta: number | null };
-type Review = TrendRow & { bench_points: number; captain: { chosen: number | null; best: number | null; points_lost: number | null; chosen_name?: string | null; best_name?: string | null }; hit: { cost: number; gain: number | null }; chip: { name: string; points: number | null; team_points: number; vs_projection: number | null } | null; decisions?: DecisionDoc; baseline_comparison?: BaselineDoc; reviewed_at?: string | null; lessons?: Lesson[]; swipe_summary?: Record<string, number>; team?: TeamDoc; trends?: TrendsDoc; narrative: ReviewNotes };
+type Review = TrendRow & { bench_points: number; captain: { chosen: number | null; best: number | null; points_lost: number | null; chosen_name?: string | null; best_name?: string | null }; hit: { cost: number; gain: number | null }; chip: { name: string; points: number | null; team_points: number; vs_projection: number | null } | null; decisions?: DecisionDoc; baseline_comparison?: BaselineDoc; reviewed_at?: string | null; lessons?: Lesson[]; swipe_summary?: Record<string, number>; team?: TeamDoc; trends?: TrendsDoc; cards?: CardsDoc; experts?: ExpertsDoc; narrative: ReviewNotes };
 type State = "done" | "review" | "generating" | "ready" | "not_final" | "not_eligible";
 type Status = { state: State; job_id: string | null };
 const STATUS_POLL_MS = 2000;
@@ -157,7 +161,8 @@ export function RetrospectivePage({ gameweek, onChanged }: { gameweek: number | 
       </CollapsibleSection>
       {x.team && <YourTeam team={x.team} />}
       {x.trends && <Trends trends={x.trends} />}
-      <Notes notes={x.narrative} team={x.team} trends={x.trends} />
+      {x.cards && x.experts && <Suspense fallback={null}><CardsAndExperts cards={x.cards} experts={x.experts} /></Suspense>}
+      <Notes notes={x.narrative} team={x.team} trends={x.trends} cards={x.cards} />
       </Fragment>)}
     </div>
     <CollapsibleSection id="retro-lessons" title="Lessons" summary={`${shownLessons.length} Lesson${shownLessons.length === 1 ? "" : "s"}`}>

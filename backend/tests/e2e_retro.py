@@ -11,6 +11,7 @@ import httpx
 
 from fpl_agent.fpl_client import FplClient
 from fpl_agent.retro import RetrospectiveService
+from fpl_agent.shadow import ShadowLog
 from fpl_agent.workflow.store import AgentStore, Run
 from plan_helpers import OWNED_IDS, snapshot
 
@@ -24,6 +25,72 @@ PRE_RUN_BENCH = [20, 41, 51, 54]
 SOLD, BOUGHT = 54, 64
 PLAN_XI = [10, 11, 21, 31, 14, 24, 34, BOUGHT, 67, 77, 87]
 PLAN_BENCH = [20, 41, 51, 44]
+
+
+# Gameweek 13's Shortlist, Swipes, expert views and shadow log rows, for "Cards and experts".
+CARDS_GW = 13
+CARDS = [
+    {"player_id": BOUGHT, "name": f"P{BOUGHT}", "category": "transfer", "position": 3},
+    {"player_id": 65, "name": "P65", "category": "transfer", "position": 3},
+    {"player_id": 75, "name": "P75", "category": "transfer", "position": 3},
+    {"player_id": SOLD, "name": f"P{SOLD}", "category": "bench", "position": 3},
+]
+
+
+def _cards_and_experts(data_dir: Path, store: AgentStore) -> None:
+    run_id = f"final-{CARDS_GW}"
+    store.save_swipes(
+        run_id,
+        CARDS_GW,
+        CARDS,
+        [
+            {"player_id": BOUGHT, "kind": "accept"},
+            {"player_id": 65, "kind": "reject"},
+            {"player_id": 75, "kind": "skip"},
+        ],
+    )
+
+    def source(expert: str, publisher: str) -> dict[str, str]:
+        slug = publisher.lower().replace(" ", "-")
+        return {"expert": expert, "publisher": publisher, "link": f"https://{slug}.example/gw13"}
+
+    ann, bo = source("Ann Pundit", "Site A"), source("Bo Scout", "Site B")
+    pick = {"player_id": BOUGHT, "name": f"P{BOUGHT}", "reasons": [], "supported": ["form"]}
+    store.save_player_dataset(
+        run_id,
+        {
+            "experts": {
+                "researched": True,
+                "notice": None,
+                "views": [
+                    {**ann, "date": "2026-09-12", "picks": [pick]},
+                    {**bo, "date": "2026-09-11", "picks": [pick]},
+                ],
+                "dropped": [
+                    {
+                        **ann,
+                        "date": "2026-09-12",
+                        "player_id": 65,
+                        "name": "P65",
+                        "reasons": [],
+                        "why": 'Data contradicts "nailed on": starts in 1 of the last 5.',
+                    }
+                ],
+                "skipped": [],
+            }
+        },
+    )
+    ranks = {BOUGHT: (1, 1), 65: (2, None), SOLD: (3, None), 74: (None, 2), 75: (None, 3)}
+    ShadowLog(data_dir).append(
+        {
+            "run_id": run_id,
+            "gameweek": CARDS_GW,
+            "player_id": pid,
+            "curated_rank": curated,
+            "code_rank": code,
+        }
+        for pid, (curated, code) in ranks.items()
+    )
 
 
 def finished_gameweeks(data_dir: Path, players: list[dict[str, Any]]) -> RetrospectiveService:
@@ -51,8 +118,10 @@ def finished_gameweeks(data_dir: Path, players: list[dict[str, Any]]) -> Retrosp
                     "transfers_made": 0,
                     "hit_points_per_transfer": 4,
                 },
+                shortlist=CARDS if gw == CARDS_GW else [],
             )
         )
+    _cards_and_experts(data_dir, store)
 
     picks = {
         "active_chip": None,

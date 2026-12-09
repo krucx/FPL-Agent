@@ -5,7 +5,12 @@ from fpl_evals.runner import HistoryReplay
 
 def workflow_history(gameweek: int = 2) -> HistoryReplay:
     events = [
-        {"id": gw, "finished": True, "data_checked": True, "deadline_time": f"2026-08-{gw:02d}"}
+        {
+            "id": gw,
+            "finished": True,
+            "data_checked": True,
+            "deadline_time": f"2026-08-{gw:02d}T10:00:00Z",
+        }
         for gw in range(1, 5)
     ]
     elements, picks, points, minutes = [], [], {}, {}

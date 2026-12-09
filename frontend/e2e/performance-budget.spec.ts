@@ -30,9 +30,12 @@ const firstLoads = [
 // What the first page load fetches (the entry script and its styles): 158,962 bytes before
 // Settings and the component reference were split out (#182), 138,115 after. Every chunk
 // together is a little larger than one file was, because each file is compressed on its own.
-const firstLoadBundleBytes = 140_000;
+// Raised from 140,000 for the notes' citations of "Cards and experts" (#200), whose section
+// loads in its own chunk: 139,824 before, about 140,050 after.
+const firstLoadBundleBytes = 140_500;
 // Raised from 163,000 for the Retrospective's team and trends parts (#199): 164,103 after.
-const bundleBudgetBytes = 165_000;
+// Raised from 165,000 for its cards and experts part (#200): 165,812 after.
+const bundleBudgetBytes = 167_000;
 
 test("key API reads stay within their fixture budgets", async ({ request }, testInfo) => {
   for (const route of readRoutes) {

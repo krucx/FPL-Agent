@@ -187,3 +187,159 @@ def test_without_a_configured_llm_the_notes_are_still_never_empty(tmp_path, make
 
     assert report(api)["narrative"]["source"] == "code"
     assert len(notes_of(report(api)["narrative"])) == 3
+
+
+def test_the_report_scores_the_cards_and_the_experts(tmp_path, make_client, routes):
+    from fpl_agent.shadow import ShadowLog
+
+    service, api, _ = serve(tmp_path, make_client, routes)
+    cards = [
+        {"player_id": 16, "name": NAMES[16], "category": "transfer", "position": 3},
+        {"player_id": 17, "name": NAMES[17], "category": "transfer", "position": 3},
+        {"player_id": 12, "name": NAMES[12], "category": "bench", "position": 3},
+    ]
+    store = save_run(tmp_path, shortlist=cards)
+    store.save_swipes(
+        "run-13",
+        GW,
+        cards,
+        [{"player_id": 16, "kind": "accept"}, {"player_id": 17, "kind": "reject"}],
+    )
+    view = {"expert": "Ann Pundit", "publisher": "Site A", "link": "https://a.example/x"}
+    store.save_player_dataset(
+        "run-13",
+        {
+            "experts": {
+                "researched": True,
+                "views": [
+                    {
+                        **view,
+                        "date": "2026-11-12",
+                        "picks": [
+                            {
+                                "player_id": 16,
+                                "name": NAMES[16],
+                                "reasons": [],
+                                "supported": ["form"],
+                            }
+                        ],
+                    }
+                ],
+                "dropped": [
+                    {
+                        **view,
+                        "date": "2026-11-12",
+                        "player_id": 17,
+                        "name": NAMES[17],
+                        "reasons": [],
+                        "why": "Data contradicts it.",
+                    }
+                ],
+                "skipped": [],
+            }
+        },
+    )
+    ShadowLog(tmp_path).append(
+        [
+            {
+                "run_id": "run-13",
+                "gameweek": GW,
+                "player_id": 16,
+                "curated_rank": 1,
+                "code_rank": None,
+            },
+            {
+                "run_id": "run-13",
+                "gameweek": GW,
+                "player_id": 17,
+                "curated_rank": None,
+                "code_rank": 1,
+            },
+            {
+                "run_id": "other",
+                "gameweek": GW,
+                "player_id": 5,
+                "curated_rank": 1,
+                "code_rank": None,
+            },
+        ]
+    )
+    live = routes[f"/api/event/{GW}/live/"]["elements"]
+    live[15]["stats"]["total_points"] = 10  # player 16
+    live[16]["stats"]["total_points"] = 1  # player 17
+    # An earlier report holds the expert's GW12 pick, for the season record.
+    (tmp_path / "retrospectives.json").write_text(
+        json.dumps(
+            [
+                {
+                    "gameweek": GW - 1,
+                    "report_version": 3,
+                    "actual_points": 40,
+                    "experts": {
+                        "picks": [
+                            {
+                                "gameweek": GW - 1,
+                                "expert": "ann pundit",
+                                "publisher": "Site A",
+                                "player_id": 3,
+                                "name": "C",
+                                "kept": True,
+                                "actual": 4,
+                            }
+                        ]
+                    },
+                }
+            ]
+        )
+    )
+
+    service.run(GW)
+
+    doc = report(api)
+    groups = {g["decision"]: g for g in doc["cards"]["groups"]}
+    assert [c["id"] for c in groups["accept"]["cards"]] == [16]
+    assert groups["accept"]["actual"] == 10
+    assert [c["id"] for c in groups["reject"]["cards"]] == [17]
+    assert [c["id"] for c in groups["none"]["cards"]] == [12]
+    comparison = doc["cards"]["comparison"]
+    assert comparison["available"] is True
+    assert (comparison["curated"]["average"], comparison["code"]["average"]) == (10.0, 1.0)
+    experts = doc["experts"]
+    assert [(p["name"], p["kept"], p["actual"]) for p in experts["picks"]] == [
+        (NAMES[16], True, 10),
+        (NAMES[17], False, 1),
+    ]
+    (record,) = experts["records"]
+    assert record["gameweeks"] == [GW - 1, GW]
+    assert record["kept"]["picks"] == 2 and record["dropped"]["picks"] == 1
+
+
+def test_a_report_without_cards_and_experts_is_recalculated(tmp_path, make_client, routes):
+    service, api, _ = serve(tmp_path, make_client, routes)
+    save_run(tmp_path)
+    (tmp_path / "retrospectives.json").write_text(
+        json.dumps(
+            [
+                {
+                    "gameweek": GW,
+                    "report_version": 2,
+                    "actual_points": 1,
+                    "reviewed_at": "2026-11-20T00:00:00+00:00",
+                }
+            ]
+        )
+    )
+
+    service.run(GW)
+
+    doc = report(api)
+    assert doc["cards"] == {
+        "groups": [],
+        "comparison": {
+            "cite": "curation",
+            "available": False,
+            "reason": "This Run has no shadow log rows to compare.",
+        },
+    }
+    assert doc["experts"] == {"picks": [], "records": [], "notice": None}
+    assert doc["reviewed_at"] == "2026-11-20T00:00:00+00:00"

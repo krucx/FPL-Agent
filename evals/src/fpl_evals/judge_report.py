@@ -5,8 +5,10 @@ from __future__ import annotations
 from collections import Counter
 from typing import Any
 
+from fpl_evals.runner import JUDGE_PROMPTS
+
 DIMENSIONS = ("faithfulness", "clarity", "tone", "strategy")
-PROMPTS = ("explain", "interpret", "shortlist-reasons", "retrospective")
+PROMPTS = tuple(JUDGE_PROMPTS)
 
 
 def render_judge_report(results: list[dict[str, Any]]) -> str:

@@ -68,6 +68,24 @@ test("a finished Gameweek's Retrospective is generated, stays pending when opene
   await expect(toggle).toHaveAttribute("aria-expanded", "false");
   await toggle.click();
   await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  // Cards and experts: cards by Swipe, curation against code's top 8, expert picks (#200).
+  const cards = stage.getByRole("region", { name: "Cards and experts", exact: true });
+  await expect(cards.getByText("Accepted", { exact: true }).locator("..")).toContainText("P64 8");
+  await expect(cards.getByText("Rejected", { exact: true }).locator("..")).toContainText("P65 3");
+  await expect(cards.getByText(/1 player in both/)).toBeVisible();
+  const picks = cards.getByRole("table", { name: "Expert picks this Gameweek" });
+  await expect(picks.getByRole("row", { name: /P65/ })).toContainText("Dropped");
+  await expect(cards.getByRole("table", { name: "Expert season records" }).getByRole("row", { name: /Ann Pundit/ })).toContainText("1 pick · 8 a pick");
+  mkdirSync("../docs/screenshots/ui/fpl-200", { recursive: true });
+  for (const theme of ["light", "dark"] as const) {
+    for (const width of [1280, 390] as const) {
+      await page.setViewportSize({ width, height: 900 });
+      await page.getByRole("combobox", { name: "Theme", exact: true }).selectOption(theme);
+      await cards.scrollIntoViewIfNeeded();
+      await cards.screenshot({ path: `../docs/screenshots/ui/fpl-200/cards-and-experts-${theme}-${width}.png` });
+    }
+  }
+  await page.setViewportSize({ width: 1280, height: 900 });
   await expect(stage.getByRole("group", { name: "Captain choice", exact: true })).toContainText("Differs from the approved Plan");
   // 64 scored 8 where 54 would have scored 3, and the transfer was free.
   const baseline = stage.getByRole("group", { name: "Net points against the no-transfer baseline" });

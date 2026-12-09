@@ -1,5 +1,7 @@
 """The Retrospective's "Your team" and "Club and position trends" parts, and its notes.
 
+The "Cards and experts" part is in `retro_cards`; its rows are cited here too.
+
 Everything here is deterministic code (spec T1, T3). The notes the LLM writes may only cite a row
 from these parts; when it fails, the three largest rows become the notes.
 """
@@ -9,6 +11,7 @@ from __future__ import annotations
 from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
+from fpl_agent.retro_cards import card_rows
 from fpl_agent.shortlist.dataset import fit_to_play
 from fpl_agent.workflow.lessons import EVIDENCE_WINDOW, MIN_EVIDENCE_GWS, POSITIONS, LessonEvidence
 
@@ -274,6 +277,8 @@ def review_rows(doc: Mapping[str, Any]) -> list[dict[str, Any]]:
         else:
             continue
         add(g["cite"], "improve", g["difference"], text)
+    for row_id, kind, size, text in card_rows(doc):
+        add(row_id, kind, size, text)
     return rows
 
 

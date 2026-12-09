@@ -63,6 +63,23 @@ def offline_fpl():
     )
 
 
+def curation_answer(prompt, schema):
+    """One query for the Candidate pool, then every row it returned as a card."""
+    if "sql" in schema["properties"]:
+        sql = (
+            "SELECT player_id FROM players WHERE in_pool = 1 OR (owned = 1 AND in_starting_xi = 0"
+            " AND proj_gw_1 > 0) ORDER BY player_id LIMIT 10"
+        )
+        return {"sql": sql, "last_query": True}
+    rows = json.loads(prompt.split("Query results: ", 1)[1].split("\n", 1)[0])[0]["rows"]
+    return {
+        "cards": [
+            {"player_id": row[0], "reason": "In the pool.", "citations": [{"round": 1, "row": i}]}
+            for i, row in enumerate(rows, 1)
+        ]
+    }
+
+
 def offline_router(*, model, call_cap, judge_model=None):
     class Backend:
         def complete(self, prompt, *, system, schema, model):
@@ -74,6 +91,8 @@ def offline_router(*, model, call_cap, judge_model=None):
                     },
                     "mean": 0.75,
                 }
+            elif "Shortlist cards" in system:
+                value = curation_answer(prompt, schema)
             elif "went_well" in schema["properties"]:
                 value = {"went_well": ["Reviewed the evidence."], "went_wrong": [], "improve": []}
             else:
@@ -82,7 +101,7 @@ def offline_router(*, model, call_cap, judge_model=None):
 
     nodes = {
         name: NodeConfig((ProviderChoice("fake", model),))
-        for name in ("explain_plan", "retrospective")
+        for name in ("explain_plan", "retrospective", "curate_shortlist")
     }
     nodes["eval_judge"] = NodeConfig((ProviderChoice("fake", judge_model or model),))
     return Router({"fake": Backend()}, RouterConfig(nodes, call_cap))

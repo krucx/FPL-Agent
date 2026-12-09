@@ -94,6 +94,7 @@ def save_run(
     run_id: str = "run-13",
     pre_run_team: dict[str, Any] | None = None,
     chip: str | None = None,
+    shortlist: list[dict[str, Any]] | None = None,
     **plan: Any,
 ) -> AgentStore:
     """The agent's recommendation: sell 15, buy 16, captain 2, vice 3."""
@@ -119,6 +120,7 @@ def save_run(
             },
             chip_report={"recommended": {"name": chip}} if chip else None,
             pre_run_team=pre_run_team,
+            shortlist=shortlist or [],
         )
     )
     return store

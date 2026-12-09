@@ -50,21 +50,33 @@ The agent's proposed changes for one Gameweek: transfers, starting XI, bench ord
 _Avoid_: Recommendation, suggestion, team (for the proposal)
 
 **Shortlist**:
-The transfer-target candidates shown to the owner for one Gameweek, a few per position.
+The 5 to 10 cards shown to the owner for one Gameweek: transfer targets chosen from the Candidate pool, plus owned bench players worth starting. No position is guaranteed a card.
 _Avoid_: Watchlist, candidates
+
+**Candidate pool**:
+The players who could be bought this Gameweek: available, affordable after a sale, within the club limit, not owned and not banned. Shortlist transfer targets come only from it.
+_Avoid_: Shortlist (that is what is shown)
+
+**Player dataset**:
+One row of derived facts per player for a Run (projection, recent output, fixtures, club context, Lessons and expert backing), from which the Shortlist is chosen by queries rather than by reading raw FPL data.
+_Avoid_: Evidence pack, player table
+
+**Expert view**:
+A recent, sourced pick of a player for the coming Gameweek by a named outside expert, with the expert's stated reasons. It counts only when the reasons agree with the Player dataset and at least two independent experts back the player. It informs the Shortlist only and is never a source of FPL facts.
+_Avoid_: Tip, rumour
 
 **Swipe**:
 The owner's reaction to one Shortlist card. Right is Accept, left is Reject, down is Skip.
 _Avoid_: Vote, rating
 
 **Accept**:
-A right Swipe: the player is sure to be considered and gets a small preference, but is not guaranteed a place.
+A right Swipe: the player may be bought for this Gameweek. Outside a Wildcard or Free Hit, only Accepted or super-liked players can be bought; whether and when is still decided by the Plan and the Hit policy.
 
 **Reject**:
 A left Swipe: the player is banned from the Plan for this Gameweek only.
 
 **Skip**:
-A down Swipe: the player stays in the normal pool with no preference.
+A down Swipe: no opinion now. The player is not bought this Gameweek (except under a Wildcard or Free Hit) and may appear again in a later one.
 
 **Super like**:
 The Swipe gesture that creates a Lock on a transfer target for this Gameweek.
@@ -143,5 +155,5 @@ The Plan's realized Gameweek points minus the no-transfer baseline, using actual
 _Avoid_: Hit-point ratio
 
 **Lesson**:
-A bounded, expiring adjustment derived from Retrospective data that later Projections take into account.
+A bounded, expiring adjustment to the Projections of one club's players in one position (for example Bournemouth midfielders), learnt from how all such players scored against their Projections over recent Gameweeks, and kept only when their underlying numbers agree. It is stated in plain words with its evidence, and the owner can switch it off.
 _Avoid_: Insight, note

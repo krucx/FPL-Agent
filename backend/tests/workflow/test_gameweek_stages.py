@@ -612,3 +612,23 @@ def test_a_run_that_cannot_continue_fails_instead_of_staying_running(tmp_path: P
     run = restarted.get(f"/api/runs/{run_id}").json()
     assert run["status"] == "failed", run
     assert "could not continue" in run["failure"]["message"]
+
+
+def test_the_latest_run_shows_the_plan_as_current_while_it_is_being_generated(
+    tmp_path: Path,
+) -> None:
+    seen: list[dict[str, Any]] = []
+
+    def explain_after_reading_the_latest_run() -> object:
+        seen.append(client.get("/api/runs/latest").json())
+        return reply(GOOD_EXPLANATION)
+
+    client = stage_client(tmp_path, [reply(NO_OPINION), explain_after_reading_the_latest_run])
+    run = at_swipes(client)
+    reactions = [{"player_id": c["player_id"], "kind": "skip"} for c in run["shortlist"]]
+
+    client.post(f"/api/runs/{run['run_id']}/swipes", json={"reactions": reactions})
+
+    [during] = seen
+    assert (during["status"], during["stage"]) == ("running", "plan")
+    assert during["stages"]["swipes"] == "done" and during["stages"]["plan"] == "running"

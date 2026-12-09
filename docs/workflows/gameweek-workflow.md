@@ -12,7 +12,7 @@ A post-results Retrospective uses final FPL points, the saved Plan, owner and ag
 
 The usual path is Data → pending Retrospective when applicable → Strategy → Swipes → Plan → Approval → Apply. After final FPL results, the same Gameweek receives its Retrospective. The owner can bypass only a pending Retrospective, Strategy review, or Swipes, with acknowledgement when there is work. Data and Plan generation are required. Earlier completed stages remain revisitable; editing an input marks dependent later stages stale.
 
-The stage map is linear and clickable. It names the current stage, greys past stages, and shows future stages on a neutral surface. Small-screen icons supplement visible names and have accessible labels. A long-running stage continues while the owner navigates elsewhere as long as Compose remains up.
+The stage map is a clickable flow diagram: the stages are nodes joined by arrows in order, running across on wide screens and down on phones, with the arrows filled up to the current stage. Each node says in text whether it is Done, In progress, Waiting for you, Upcoming or Failed (or Stale, Bypassed, To review). A finished stage hands over at once: when the Swipes are done the Plan is current, shown In progress, while it is being generated. The map follows the Run live, and the page shows the current stage unless the owner has opened another one. Past stages are grey and future stages use a neutral surface; icons supplement the visible names. A long-running stage continues while the owner navigates elsewhere as long as Compose remains up.
 
 ```mermaid
 flowchart TD

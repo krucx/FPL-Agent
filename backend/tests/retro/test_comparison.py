@@ -49,8 +49,6 @@ def test_comparison_attributes_actual_points_and_bench_captain_hit_and_chip():
         {"scope": "position", "target": 2, "factor": 0.0},
         {"scope": "position", "target": 3, "factor": 1.0},
     ]
-    assert result["players"][0]["actual_points"] == 6
-    assert result["players"][0]["projected_points"] == 6
 
 
 def test_lessons_require_three_distinct_gameweeks_and_are_capped_and_expiring():

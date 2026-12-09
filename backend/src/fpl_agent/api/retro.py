@@ -8,6 +8,7 @@ from typing import Any, cast
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel
 
+from fpl_agent.applier import ApplyError
 from fpl_agent.fpl_client import FplApiError
 from fpl_agent.retro import GameweekNotFinishedError, NoChoicesError
 from fpl_agent.workflow.lessons import Lesson
@@ -25,6 +26,14 @@ def retrospectives(request: Request) -> dict[str, Any]:
         "lessons_enabled": store.get_setting("lessons_enabled", all(x.enabled for x in lessons)),
         "auto_error": request.app.state.retrospectives.auto_error(),
     }
+
+
+@retro_router.get("/retrospectives/season-actuals")
+def retrospective_season_actuals(request: Request) -> list[dict[str, int]]:
+    try:
+        return cast(list[dict[str, int]], request.app.state.retrospectives.season_actuals())
+    except (FplApiError, ApplyError, ValueError) as e:
+        raise HTTPException(502, str(e)) from e
 
 
 @retro_router.get("/retrospectives/{gameweek}")

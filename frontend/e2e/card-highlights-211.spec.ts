@@ -73,7 +73,8 @@ async function expectNoOverlap(side: Locator) {
 async function open(page: Page) {
   await page.route("**/api/review", (route) => route.fulfill({ json: data }));
   await page.route("**/api/players", (route) => route.fulfill({ json: { gameweek: 14, snapshot_time: "2026-12-04T11:00:00Z", players: [] } }));
-  await page.goto("/");
+  // The Plan stage is addressable, so earlier specs approving the shared backend plan do not move us to Apply.
+  await page.goto("/?stage=plan");
   await expect(page.getByRole("heading", { name: "Gameweek 14" })).toBeVisible();
 }
 

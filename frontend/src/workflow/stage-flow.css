@@ -8,27 +8,27 @@
 .stage-flow a[data-selected] { box-shadow: inset 3px 0 0 var(--primary); }
 .stage-flow a > span:last-child { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: .5rem; line-height: 1.2; font-size: .78rem; color: var(--muted); }
 .stage-flow b { font-weight: 650; font-size: .9rem; color: var(--foreground); }
-[data-current] a > span:last-child { color: var(--foreground); font-weight: 600; }
+.stage-flow [data-current] a > span:last-child { color: var(--foreground); font-weight: 600; }
 
 /* Nodes. */
 .stage-flow i { position: relative; display: grid; place-items: center; flex: none; width: var(--node); height: var(--node); border-radius: 99px; border: 2px solid var(--path); background: var(--surface); color: var(--muted); }
-[data-look="done"] i { border-color: var(--stage-done-bg); background: var(--stage-done-bg); color: var(--stage-done-fg); }
-[data-look="running"] i, [data-look="waiting"] i { border-color: var(--primary); background: var(--primary); color: var(--primary-foreground); }
-[data-look="waiting"] i { box-shadow: 0 0 0 4px color-mix(in srgb, var(--primary) 28%, transparent); }
-[data-look="review"] i { border-color: var(--primary); color: var(--primary); }
-[data-look="stale"] i { border-style: dashed; }
-[data-look="failed"] i, [data-look="failed"] a > span:last-child { border-color: var(--danger); color: var(--danger); }
+.stage-flow [data-look="done"] i { border-color: var(--stage-done-bg); background: var(--stage-done-bg); color: var(--stage-done-fg); }
+.stage-flow [data-look="running"] i, .stage-flow [data-look="waiting"] i { border-color: var(--primary); background: var(--primary); color: var(--primary-foreground); }
+.stage-flow [data-look="waiting"] i { box-shadow: 0 0 0 4px color-mix(in srgb, var(--primary) 28%, transparent); }
+.stage-flow [data-look="review"] i { border-color: var(--primary); color: var(--primary); }
+.stage-flow [data-look="stale"] i { border-style: dashed; }
+.stage-flow [data-look="failed"] i, .stage-flow [data-look="failed"] a > span:last-child { border-color: var(--danger); color: var(--danger); }
 /* Work in progress: a ring travels round the node. */
-[data-look="running"] i::after { content: ""; position: absolute; inset: -6px; border-radius: 99px; border: 2px solid transparent; border-top-color: var(--primary); border-right-color: var(--primary); animation: stage-flow-spin 1.1s linear infinite; }
+.stage-flow [data-look="running"] i::after { content: ""; position: absolute; inset: -6px; border-radius: 99px; border: 2px solid transparent; border-top-color: var(--primary); border-right-color: var(--primary); animation: stage-flow-spin 1.1s linear infinite; }
 @keyframes stage-flow-spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { [data-look="running"] i::after { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .stage-flow [data-look="running"] i::after { animation: none; } }
 
 /* Connectors: a line and an arrowhead from the previous node into this one. */
 .stage-flow li + li::before, .stage-flow li + li::after { content: ""; position: absolute; left: calc(var(--pad) + var(--node) / 2 - 1.5px); }
 .stage-flow li + li::before { top: -9px; width: 3px; height: 8px; background: var(--path); }
 .stage-flow li + li::after { top: -1px; margin-left: -3.5px; border: 5px solid transparent; border-bottom: 0; border-top: 6px solid var(--path); }
-[data-reached] + [data-reached]::before { background: var(--primary); }
-[data-reached] + [data-reached]::after { border-top-color: var(--primary); border-left-color: var(--primary); }
+.stage-flow [data-reached] + [data-reached]::before { background: var(--primary); }
+.stage-flow [data-reached] + [data-reached]::after { border-top-color: var(--primary); }
 
 @media (min-width: 48rem) {
   .stage-flow { --node: 2.5rem; --pad: .4rem; }
@@ -40,5 +40,5 @@
   .stage-flow b { font-size: .8rem; }
   .stage-flow li + li::before { left: calc(var(--node) / 2 - 50% + 6px); right: calc(50% + var(--node) / 2 + 12px); top: calc(var(--pad) + var(--node) / 2 - 1.5px); width: auto; height: 3px; }
   .stage-flow li + li::after { left: auto; right: calc(50% + var(--node) / 2 + 6px); top: calc(var(--pad) + var(--node) / 2 - 5px); margin: 0; border: 5px solid transparent; border-right: 0; border-left: 6px solid var(--path); }
-  [data-reached] + [data-reached]::after { border-top-color: transparent; }
+  .stage-flow [data-reached] + [data-reached]::after { border-top-color: transparent; border-left-color: var(--primary); }
 }

@@ -31,7 +31,7 @@ def planned(approval_run, tmp_path):  # noqa: F811
         return made
 
     _, plan, _ = _recompute_plan(client, run_id)
-    assert calls() == ["interpret", "shortlist", "explain"]
+    assert calls() == ["interpret", "research", "query", "curate", "explain"]
     return client, run_id, mode, calls, plan
 
 
@@ -52,7 +52,7 @@ def test_revisiting_and_reloading_never_call_the_llm(planned):
 
     assert calls() == []
     assert plan["explanation"] == first["explanation"]
-    assert swipes["shortlist"][0]["reason"] == "Form supports a closer look."
+    assert swipes["shortlist"][0]["reason"] == "Costs £4.5m."
     assert plan["llm_calls"] == first["llm_calls"]
     assert warnings == []
 
@@ -81,9 +81,10 @@ def test_a_strategy_change_asks_again_only_for_the_pieces_whose_inputs_changed(
 ):
     client, run_id, _, calls, first = planned
 
-    # New words, same rules: the Shortlist and the Plan the model saw are unchanged.
+    # New words, same rules: the Plan the model saw is unchanged, but the words also steer
+    # Shortlist curation (spec A7), so curation is asked again.
     _change_strategy(client, run_id, "stay cautious")
-    assert calls() == ["interpret"]
+    assert calls() == ["interpret", "query", "curate"]
 
     # Words that change the rules, so the Plan changes too.
     sold = first["plan"]["starting_xi"][-1]
@@ -91,7 +92,7 @@ def test_a_strategy_change_asks_again_only_for_the_pieces_whose_inputs_changed(
     monkeypatch.setenv("FPL_TEST_INTERPRETATION", json.dumps(banned))
     plan = _change_strategy(client, run_id, "sell him")
     assert sold not in plan["plan"]["starting_xi"] + plan["plan"]["bench"]
-    assert calls() == ["interpret", "explain"]
+    assert calls() == ["interpret", "query", "curate", "explain"]
 
     # Going back to a Strategy already answered asks nothing.
     plan = _change_strategy(client, run_id, "play it safe")
@@ -118,8 +119,8 @@ def test_a_failed_piece_is_not_stored_and_is_asked_again(approval_run, tmp_path)
 
     swipes, _, _ = _recompute_plan(client, run_id)
 
-    assert log.read_text().split() == ["shortlist"]
-    assert swipes["shortlist"][0]["reason"] == "Form supports a closer look."
+    assert log.read_text().split() == ["query", "curate"]
+    assert swipes["shortlist"][0]["reason"] == "Costs £4.5m."
 
 
 def test_swipes_on_a_finished_plan_bring_back_the_stored_explanation(planned):

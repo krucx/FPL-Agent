@@ -15,7 +15,13 @@ import httpx
 from fpl_agent.applier import ApplyError, FplAccountReader, default_token_store
 from fpl_agent.fpl_client import FplApiError, FplClient
 from fpl_agent.llm.prompts import prompt_identity
-from fpl_agent.llm.router import NodeConfig, ProviderChoice, Router, RouterConfig
+from fpl_agent.llm.router import (
+    WEB_SEARCH_NODE,
+    NodeConfig,
+    ProviderChoice,
+    Router,
+    RouterConfig,
+)
 from fpl_agent.telemetry import setup_tracing
 from fpl_agent.workflow.service import default_router_factory
 from fpl_agent.workflow.store import AgentStore
@@ -134,7 +140,7 @@ def _resolve_judged_prompt(args: argparse.Namespace) -> None:
     selected = args.prompt_name or args.prompt_version.rpartition("-")[0]
     if selected not in JUDGE_PROMPTS:
         raise ValueError(
-            "select a versioned explain, interpret, shortlist-reasons or retrospective prompt"
+            "select a versioned explain, interpret, shortlist-curation or retrospective prompt"
         )
     args.prompt_name, version = prompt_identity(selected, args.prompt_version)
     args.prompt_version = f"{args.prompt_name}-{version}"
@@ -334,6 +340,9 @@ def _router_factory(data_dir: Path, *, tracer):
                 tuple(ProviderChoice(choice.provider, model) for choice in node.providers)
             )
             for name, node in configured.config.nodes.items()
+            # A replay must not search today's web for a past Gameweek (ADR 0004), so its
+            # cards are curated from data and Lessons alone, with "No expert input".
+            if name != WEB_SEARCH_NODE
         }
         explanation = nodes.get("explain_plan")
         if explanation is not None:

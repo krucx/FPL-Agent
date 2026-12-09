@@ -76,6 +76,7 @@ class Backend(Protocol):
         system: str | None,
         schema: dict[str, Any] | None,
         model: str | None,
+        web_search: bool = False,
     ) -> BackendResult: ...
 
 
@@ -169,9 +170,13 @@ class ClaudeCodeBackend:
         system: str | None,
         schema: dict[str, Any] | None,
         model: str | None,
+        web_search: bool = False,
     ) -> BackendResult:
         argv = [self._bin, "-p", "--output-format", "json", "--no-session-persistence"]
-        argv += ["--tools", ""]
+        # Web search is the only tool any call can have, and only the research node asks.
+        argv += ["--tools", "WebSearch" if web_search else "", "--strict-mcp-config"]
+        if web_search:
+            argv += ["--allowedTools", "WebSearch"]
         if model:
             argv += ["--model", model]
         if system:
@@ -208,6 +213,7 @@ class CodexBackend:
         system: str | None,
         schema: dict[str, Any] | None,
         model: str | None,
+        web_search: bool = False,
     ) -> BackendResult:
         subscription_only = os.environ.get("FPL_CODEX_SUBSCRIPTION_ONLY") == "1"
         codex_home = os.environ.get("CODEX_HOME")
@@ -215,22 +221,31 @@ class CodexBackend:
             raise NotLoggedInError("Codex ChatGPT sign-in file is missing")
         with tempfile.TemporaryDirectory(prefix="fpl-codex-") as d:
             out = Path(d) / "last.txt"
-            argv = [self._bin, "exec", "--skip-git-repo-check", "--ephemeral", "-s", "read-only"]
+            argv = [
+                self._bin,
+                "exec",
+                "--skip-git-repo-check",
+                "--ephemeral",
+                "--ignore-user-config",
+                "--cd",
+                d,
+                "-s",
+                "read-only",
+                "-c",
+                'web_search="live"' if web_search else 'web_search="disabled"',
+                "--disable",
+                "shell_tool",
+                "--disable",
+                "unified_exec",
+                "--disable",
+                "apps",
+            ]
             if subscription_only:
                 argv += [
-                    "--ignore-user-config",
                     "-c",
                     'cli_auth_credentials_store="file"',
                     "-c",
                     'forced_login_method="chatgpt"',
-                    "-c",
-                    'web_search="disabled"',
-                    "--disable",
-                    "shell_tool",
-                    "--disable",
-                    "unified_exec",
-                    "--disable",
-                    "apps",
                 ]
             if model:
                 argv += ["-m", model]
@@ -273,7 +288,10 @@ class OpenAICompatBackend:
         system: str | None,
         schema: dict[str, Any] | None,
         model: str | None,
+        web_search: bool = False,
     ) -> BackendResult:
+        if web_search:
+            raise BackendError(f"{self.name} cannot search the web")
         messages = ([{"role": "system", "content": system}] if system else []) + [
             {"role": "user", "content": prompt}
         ]

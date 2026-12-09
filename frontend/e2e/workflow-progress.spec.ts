@@ -90,7 +90,7 @@ test("indeterminate progress is readable by keyboard and fits both themes at pho
   await expect(panel.getByText(/\d+%/)).toHaveCount(0);
 
   const map = page.getByRole("navigation", { name: "Gameweek stages" });
-  await expect(map.getByRole("link", { name: "Plan Current" })).toBeVisible();
+  await expect(map.getByRole("link", { name: "Plan In progress" })).toBeVisible();
   await map.getByRole("link").last().focus();
   await page.keyboard.press("Tab");
   await expect(panel.getByText("3 completed tasks")).toBeFocused();

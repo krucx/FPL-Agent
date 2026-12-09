@@ -7,6 +7,13 @@ import pytest
 from fastapi.testclient import TestClient
 
 from fpl_agent.api import create_app
+from fpl_agent.workflow.lessons import Lesson
+from plan_helpers import snapshot
+
+
+def settings_client(data_dir):
+    app = create_app(data_dir, fetch_snapshot=snapshot)
+    return TestClient(app, base_url="http://localhost")
 
 
 @pytest.mark.parametrize(
@@ -40,7 +47,7 @@ def test_subscription_check_reports_only_safe_statuses(tmp_path, monkeypatch, di
         codex.write_text(command)
         codex.chmod(0o700)
 
-    client = TestClient(create_app(tmp_path), base_url="http://localhost")
+    client = settings_client(tmp_path)
     response = client.post("/api/settings/llm-status")
     assert response.status_code == 200
     assert response.json() == {"claude": status, "codex": status}
@@ -61,7 +68,7 @@ def test_claude_reads_the_private_token_file_again_after_setup(tmp_path, monkeyp
     token = tmp_path / "claude-oauth-token"
     monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.setenv("FPL_CLAUDE_OAUTH_TOKEN_FILE", str(token))
-    client = TestClient(create_app(tmp_path), base_url="http://localhost")
+    client = settings_client(tmp_path)
 
     assert client.post("/api/settings/llm-status").json()["claude"] == "not_logged_in"
     token.write_text("fake-subscription-token\n")
@@ -69,7 +76,7 @@ def test_claude_reads_the_private_token_file_again_after_setup(tmp_path, monkeyp
 
 
 def test_settings_are_readable_and_persisted_to_existing_stores(tmp_path):
-    client = TestClient(create_app(tmp_path), base_url="http://localhost")
+    client = settings_client(tmp_path)
     initial = client.get("/api/settings")
     assert initial.status_code == 200
     assert initial.json()["dry_run"] is True
@@ -99,8 +106,27 @@ def test_settings_are_readable_and_persisted_to_existing_stores(tmp_path):
     assert client.get("/api/settings").json()["projection_strength_blend_weight"] == 0.8
 
 
+def test_the_master_lesson_switch_preserves_individual_choices(tmp_path):
+    client = settings_client(tmp_path)
+    store = client.app.state.workflow.store
+    store.save_lesson(Lesson("bournemouth-mid", 1, 3, 0.1, 3, 20))
+    store.save_lesson(Lesson("arsenal-def", 2, 2, 0.1, 3, 20))
+    client.put("/api/lessons/bournemouth-mid", json={"enabled": False}).raise_for_status()
+    settings = client.get("/api/settings").json()
+    assert settings["lessons_enabled"] is True
+
+    for enabled in (False, True):
+        response = client.put("/api/settings", json={**settings, "lessons_enabled": enabled})
+        assert response.json()["lessons_enabled"] is enabled
+        lessons = client.get("/api/retrospectives").json()["lessons"]
+        assert {lesson["id"]: lesson["enabled"] for lesson in lessons} == {
+            "bournemouth-mid": False,
+            "arsenal-def": True,
+        }
+
+
 def test_projection_settings_reject_invalid_strength_blend(tmp_path):
-    client = TestClient(create_app(tmp_path), base_url="http://localhost")
+    client = settings_client(tmp_path)
     initial = client.get("/api/settings").json()
     assert (
         client.put(
@@ -111,7 +137,7 @@ def test_projection_settings_reject_invalid_strength_blend(tmp_path):
 
 
 def test_settings_reject_unsafe_changes_and_protect_verification_fact(tmp_path):
-    client = TestClient(create_app(tmp_path), base_url="http://localhost")
+    client = settings_client(tmp_path)
     initial = client.get("/api/settings").json()
     assert (
         client.put("/api/settings", json={**initial, "reminder_minutes": 10000}).status_code == 422
@@ -135,7 +161,7 @@ def test_settings_reject_unsafe_changes_and_protect_verification_fact(tmp_path):
 
 def test_auto_apply_cannot_be_turned_on_through_settings_or_preferences(tmp_path):
     """Auto-apply is removed (#153): neither API accepts it, and a stored value is ignored."""
-    client = TestClient(create_app(tmp_path), base_url="http://localhost")
+    client = settings_client(tmp_path)
     initial = client.get("/api/settings").json()
     response = client.put("/api/settings", json={**initial, "auto_apply_unapproved": True})
     assert response.status_code == 422
@@ -151,5 +177,5 @@ def test_a_stored_legacy_auto_apply_preference_is_dropped(tmp_path):
     store._put("preferences", {"strategy": "keep it", "auto_apply_unapproved": True})
 
     assert store.load_preferences().strategy == "keep it"
-    client = TestClient(create_app(tmp_path), base_url="http://localhost")
+    client = settings_client(tmp_path)
     assert "auto_apply_unapproved" not in client.get("/api/preferences").json()["preferences"]

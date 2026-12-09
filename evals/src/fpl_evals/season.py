@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from fpl_agent.history_replay import AVAILABILITY_MODES
 from fpl_agent.plan.optimiser import CANDIDATES_PER_POSITION
 from fpl_agent.workflow.graph import RecommendationWorkflow
 from fpl_agent.workflow.preferences import HIT_EVIDENCE_SETTING, Preferences
@@ -24,7 +25,6 @@ from fpl_agent.workflow.store import AgentStore
 from fpl_evals.deterministic import check_sources, score_plan
 from fpl_evals.runner import HistoryReplay
 from fpl_evals.workflow import (
-    AVAILABILITY_MODES,
     _MemorySnapshots,
     _snapshot_from_history,
     _team_from_history,

@@ -7,7 +7,8 @@ import { clubAccents } from "../ui/clubs";
 import { BusyButton } from "../ui/ActionProgress";
 import "./swipe.css";
 
-type Card = { player_id: number; name: string; team: string; position: number; price: number; form: number; xgi: number; availability: string; reason: string; category?: "transfer" | "bench"; photo_url?: string | null; badge_url?: string | null; fixtures: { opponent: string; difficulty: number; home: boolean }[] };
+type Card = { player_id: number; name: string; team: string; position: number; price: number; form: number; xgi: number; availability: string; reason: string; category?: "transfer" | "bench"; label?: string; experts?: ExpertSource[]; photo_url?: string | null; badge_url?: string | null; fixtures: { opponent: string; difficulty: number; home: boolean }[] };
+type ExpertSource = { expert: string; publisher: string; link: string; date: string };
 type Run = { run_id: string; status: string; plan: unknown; approved?: boolean; apply_outcome?: { phase: string } | null; shortlist: Card[]; swipes?: Swipe[] };
 type Swipe = { player_id: number; kind: "accept" | "reject" | "skip" | "lock" | "start" | "no_preference" };
 type Direction = Swipe["kind"];
@@ -27,7 +28,9 @@ const sameSwipes = (a: Swipe[], b: Swipe[]) => swipeKey(a) === swipeKey(b);
 export function SwipePage({ onRunChange, onOpenPlan }: { onRunChange?: () => void; onOpenPlan?: () => void } = {}) {
   const [preparing, setPreparing] = useState(false);
   // The Shortlist is read through the shared data layer; while it is prepared, read it often.
-  const runQuery = useQuery<Run>("/runs/latest", { poll: preparing ? 1000 : undefined });
+  // After Refresh expert views the Run searches and curates again: read it often until it pauses.
+  const [refreshing, setRefreshing] = useState(false);
+  const runQuery = useQuery<Run>("/runs/latest", { poll: preparing || refreshing ? 1000 : undefined });
   const run = runQuery.data ?? null;
   const players = useQuery<{ players: Player[] }>("/players").data?.players ?? [];
   const [index, setIndex] = useState(0);
@@ -57,6 +60,9 @@ export function SwipePage({ onRunChange, onOpenPlan }: { onRunChange?: () => voi
   useEffect(() => {
     if (run && shownRun.current !== `${run.run_id}:${run.shortlist.length}`) showRun(run);
   }, [run, showRun]);
+  useEffect(() => {
+    if (refreshing && run && run.status !== "running") { setRefreshing(false); showRun(run); void afterMutation("swipes"); onRunChange?.(); }
+  }, [refreshing, run, showRun, onRunChange]);
   useEffect(() => setPreparing(Boolean(run && run.status === "running" && !run.plan && !run.shortlist?.length)), [run]);
   useEffect(() => { if (runQuery.error && !run) setError(runQuery.error.message); }, [runQuery.error, run]);
   const card = run?.shortlist?.[index];
@@ -75,6 +81,15 @@ export function SwipePage({ onRunChange, onOpenPlan }: { onRunChange?: () => voi
     } catch (e) { setError((e as Error).message); }
     finally { setBusy(false); }
   };
+  async function refreshExperts() {
+    if (!run || busy || refreshing) return;
+    setError(""); setRefreshing(true);
+    try {
+      setQueryData("/runs/latest", await api<Run>(`/runs/${run.run_id}/expert-views/refresh`, { method: "POST" }));
+      onRunChange?.();
+    } catch (e) { setError((e as Error).message); setRefreshing(false); }
+  }
+  const refreshButton = <div className="expert-refresh"><BusyButton className="button-quiet" busy={refreshing} busyLabel="Refreshing expert views…" disabled={busy} onClick={() => void refreshExperts()}>Refresh expert views</BusyButton><small className="muted">Searches the web again and rebuilds the cards. Reactions to players still shown are kept; the Plan needs Continue again.</small></div>;
   const unreviewed = run ? run.shortlist.filter(item => !swipes.some(x => x.player_id === item.player_id)).length : 0;
   async function decide(kind: Direction | "continue") {
     if (!run || busy) return;
@@ -152,7 +167,7 @@ export function SwipePage({ onRunChange, onOpenPlan }: { onRunChange?: () => voi
   if (run.plan && run.apply_outcome?.phase === "before_write") return <section className="swipe"><h2>Shortlist locked</h2><p>Apply is unverified. Check FPL in Apply before changing reactions.</p><a className="button-quiet" href="/?stage=plan" onClick={openPlan}>Return to Plan</a></section>;
   if (!run.shortlist?.length) return <section className="swipe"><h2>Shortlist</h2><p>{run.status === "running" ? "Preparing the Shortlist…" : "This Run has no Shortlist. Start now in Data to prepare one."}</p></section>;
   const approvedNote = run.plan && run.approved ? <p className="warnings" role="note">This Plan is approved. Changing a reaction withdraws the Approval; approve and Apply the new Plan again.</p> : null;
-  if (!card) return <section className="swipe"><h2>Review complete</h2>{approvedNote}{error && <p role="alert">{error}</p>}<div className="swipe-overview" aria-label="Shortlist overview">{run.shortlist.map((item, i) => { const current = swipes.find(x => x.player_id === item.player_id); return <button key={item.player_id} onClick={() => setIndex(i)}>{i + 1}<span>{current ? stamp[current.kind] : "Not reviewed"}</span></button>; })}</div>{planReady ? <a className="button-quiet" href="/?stage=plan" onClick={openPlan}>Return to Plan</a> : <BusyButton className="button-primary" busy={continuing} busyLabel="Preparing the Plan…" disabled={busy} onClick={() => void decide("continue")}>Continue to Plan</BusyButton>}</section>;
+  if (!card) return <section className="swipe"><h2>Review complete</h2>{approvedNote}{error && <p role="alert">{error}</p>}<div className="swipe-overview" aria-label="Shortlist overview">{run.shortlist.map((item, i) => { const current = swipes.find(x => x.player_id === item.player_id); return <button key={item.player_id} onClick={() => setIndex(i)}>{i + 1}<span>{current ? stamp[current.kind] : "Not reviewed"}</span></button>; })}</div>{refreshButton}{planReady ? <a className="button-quiet" href="/?stage=plan" onClick={openPlan}>Return to Plan</a> : <BusyButton className="button-primary" busy={continuing} busyLabel="Preparing the Plan…" disabled={busy} onClick={() => void decide("continue")}>Continue to Plan</BusyButton>}</section>;
   const reaction = swipes.find(x => x.player_id === card.player_id);
   const visibleStamp = drag.reaction ?? reaction?.kind ?? null;
   const accent = (clubAccents as Record<string, string>)[card.team] ?? "var(--border)";
@@ -161,17 +176,25 @@ export function SwipePage({ onRunChange, onOpenPlan }: { onRunChange?: () => voi
     <p>Card {index + 1} of {run.shortlist.length} · {positions[card.position]}</p>
     <nav className="swipe-overview" aria-label="Shortlist overview">{run.shortlist.map((item, i) => { const current = swipes.find(x => x.player_id === item.player_id); return <button key={item.player_id} aria-current={i === index ? "step" : undefined} onClick={() => setIndex(i)}>{i + 1}<span>{current ? stamp[current.kind] : "Not reviewed"}</span></button>; })}</nav>
     <article className={`swipe-card ${visibleStamp ? `reaction-${visibleStamp}` : ""}`} aria-label={`${card.name} ${card.category === "bench" ? "bench player" : "transfer target"}`} style={{ "--club-accent": accent, transform: `translate(${drag.delta.x}px, ${drag.delta.y}px) rotate(${drag.delta.x / 18}deg)` } as React.CSSProperties} onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerUp} onPointerCancel={pointerUp}>
+      {card.label && <span className="swipe-label">{card.label}</span>}
       {visibleStamp && <span className={`swipe-stamp stamp-${visibleStamp}`} aria-hidden="true">{stamp[visibleStamp]}</span>}
       <div className="swipe-player"><Avatar player={playerFor(card, players)} /><div><h3>{card.name}</h3><small>{card.team} · {positions[card.position]}</small></div><strong>£{card.price.toFixed(1)}m</strong></div>
       <p>Form {card.form} · xGI {card.xgi.toFixed(2)}</p><p>{card.availability}</p>
       {card.category !== "bench" && <div className="fixture-list"><strong>Next fixtures</strong>{card.fixtures.map((f, i) => <span className={`fixture difficulty-${f.difficulty}`} key={`${f.opponent}-${i}`}><b>{f.opponent}</b><small>{f.home ? "H" : "A"}</small><strong>{f.difficulty}</strong></span>)}{!card.fixtures.length && <span>No fixture</span>}</div>}
       <p>{card.reason}</p>
+      <ExpertSources sources={card.experts} />
     </article>
     {reaction && <p className="current-reaction">Current reaction: <strong>{stamp[reaction.kind]}</strong></p>}
     <div className="swipe-actions">{card.category === "bench" ? <><button className="action-reject" onClick={() => void decide("reject")} disabled={busy}>No preference ←</button><button className="button-quiet" onClick={() => void decide("skip")} disabled={busy}>Skip ↓</button><button className="button-primary" onClick={() => void decide("accept")} disabled={busy}>Start him →</button></> : <><button className="action-reject" onClick={() => void decide("reject")} disabled={busy}>Reject ←</button><button className="button-quiet" onClick={() => void decide("skip")} disabled={busy}>Skip ↓</button><button className="action-lock" onClick={() => void decide("lock")} disabled={busy}>Super like ↑</button><button className="button-primary" onClick={() => void decide("accept")} disabled={busy}>Accept →</button></>}</div>
-    {planReady ? <a className="button-quiet" href="/?stage=plan" onClick={openPlan}>Return to Plan</a> : bypassing ? <BypassSwipes unreviewed={unreviewed} acknowledged={acknowledged} busy={busy} continuing={continuing} onAcknowledge={setAcknowledged} onContinue={() => void decide("continue")} onCancel={() => { setBypassing(false); setAcknowledged(false); }} /> : <button className="button-secondary" disabled={busy} onClick={() => setBypassing(true)}>Continue with Swipes so far</button>}{error && <p role="alert">{error}</p>}<p className="muted">Use arrow keys or swipe the card. Swipes save as you go.</p>
+    {planReady ? <a className="button-quiet" href="/?stage=plan" onClick={openPlan}>Return to Plan</a> : bypassing ? <BypassSwipes unreviewed={unreviewed} acknowledged={acknowledged} busy={busy} continuing={continuing} onAcknowledge={setAcknowledged} onContinue={() => void decide("continue")} onCancel={() => { setBypassing(false); setAcknowledged(false); }} /> : <button className="button-secondary" disabled={busy} onClick={() => setBypassing(true)}>Continue with Swipes so far</button>}{refreshButton}{error && <p role="alert">{error}</p>}<p className="muted">Use arrow keys or swipe the card. Swipes save as you go.</p>
     {toast && <div className="swipe-toast" role="status"><span>{toast}</span><button onClick={() => void undo()} disabled={busy}>Undo</button></div>}
   </section>;
+}
+
+// Who backs the player, with links; "No expert input" when research failed or found nothing.
+function ExpertSources({ sources }: { sources?: ExpertSource[] }) {
+  if (!sources?.length) return <p className="expert-sources muted">No expert input</p>;
+  return <p className="expert-sources"><strong>Expert views</strong>{sources.map((source) => <a key={source.link} href={source.link} target="_blank" rel="noopener noreferrer" title={`Published ${source.date}`}>{source.expert} · {source.publisher}</a>)}</p>;
 }
 
 // The acknowledgement for continuing to the Plan with Shortlist cards left unreviewed.

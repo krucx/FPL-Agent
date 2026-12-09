@@ -18,11 +18,17 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
 
 from fpl_agent.applier import LOGIN_HINT, InvalidGrant
-from fpl_agent.fpl_client import FplClient, FplResponse
+from fpl_agent.fpl_client import FplApiError, FplClient, FplResponse
 from fpl_agent.llm.grounding import check_grounding
 from fpl_agent.llm.prompts import load_prompt
 from fpl_agent.progress import RETROSPECTIVE_STAGES, progress_for
 from fpl_agent.retro_baseline import baseline_report
+from fpl_agent.retro_cards import (
+    card_outcomes,
+    curation_comparison,
+    expert_picks,
+    expert_records,
+)
 from fpl_agent.retro_choices import (
     actual_choices,
     approved_choices,
@@ -30,15 +36,36 @@ from fpl_agent.retro_choices import (
     projected_points,
     recommended_choices,
 )
+from fpl_agent.retro_lesson_history import LessonHistory
+from fpl_agent.retro_review import (
+    DEFAULT_TEAM_LIMIT,
+    NOTE_KINDS,
+    check_notes,
+    club_position_trends,
+    code_notes,
+    review_rows,
+    team_review,
+)
 from fpl_agent.rules import is_final
+from fpl_agent.shadow import ShadowLog
 from fpl_agent.shortlist.store import list_swipes
-from fpl_agent.snapshot import Snapshot
-from fpl_agent.workflow.lessons import Lesson
+from fpl_agent.snapshot import Snapshot, SnapshotStore
+from fpl_agent.workflow.lessons import (
+    EVIDENCE_WINDOW,
+    LIFETIME_GWS,
+    Lesson,
+    LessonEvidence,
+    derive_lessons,
+)
 
 if TYPE_CHECKING:
     from fpl_agent.workflow.store import AgentStore
 
 RETRO_NODE = "retrospective"
+# Notes that cite a row of the review (spec T3). The evaluated default (v1) predates citations
+# and stays what the offline evals compare, so the Retrospective names v3 itself.
+NOTES_PROMPT_VERSION = "v3"
+REPORT_VERSION = 3  # 2: team, trends and cited notes (#199); 3: cards and experts (#200)
 RETRO_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -48,6 +75,17 @@ RETRO_SCHEMA: dict[str, Any] = {
     },
     "required": ["went_well", "went_wrong", "improve"],
     "additionalProperties": False,
+}
+_NOTE: dict[str, Any] = {
+    "type": "object",
+    "properties": {"text": {"type": "string"}, "cite": {"type": "string"}},
+    "required": ["text", "cite"],
+    "additionalProperties": False,
+}
+# The Retrospective's own notes: each cites a row of the review (spec T3).
+NOTES_SCHEMA: dict[str, Any] = {
+    **RETRO_SCHEMA,
+    "properties": {kind: {"type": "array", "items": _NOTE, "maxItems": 3} for kind in NOTE_KINDS},
 }
 
 
@@ -90,11 +128,8 @@ def compare_gameweek(
     plan: dict[str, Any] | None,
     recommended: dict[str, Any] | None,
     final_points: int,
-    projections: dict[str, Any] | None = None,
-    positions: dict[int, int] | None = None,
     transfers: list[dict[str, Any]] | None = None,
     swipes: list[Swipe] | None = None,
-    player_names: dict[int, str] | None = None,
 ) -> dict[str, Any]:
     """Compare final FPL results to deterministic plan/pick facts; no model supplies numbers."""
     points = {p["id"]: p["stats"]["total_points"] for p in live.get("elements", [])}
@@ -123,6 +158,7 @@ def compare_gameweek(
         else None
     )
     projected = None if plan is None else plan.get("projected_points")
+    projection_delta = None if projected is None else round(final_points - projected, 1)
     actual_players = sum(points.get(p["element"], 0) * p.get("multiplier", 1) for p in starters)
     swipe_docs = [_swipe_doc(swipe) for swipe in swipes or []]
     return {
@@ -130,7 +166,7 @@ def compare_gameweek(
         "actual_points": final_points,
         "actual_player_points": actual_players,
         "projected_points": projected,
-        "projection_delta": None if projected is None else final_points - projected,
+        "projection_delta": projection_delta,
         "captain": {"chosen": captain_id, "best": best, "points_lost": captain_loss},
         "bench_points": bench_points,
         "hit": {"cost": hit_cost, "gain": 0},
@@ -139,7 +175,7 @@ def compare_gameweek(
                 "name": active_chip,
                 "points": chip_points,
                 "team_points": final_points,
-                "vs_projection": None if projected is None else final_points - projected,
+                "vs_projection": projection_delta,
             }
             if active_chip
             else None
@@ -149,9 +185,6 @@ def compare_gameweek(
         "actual_transfers": transfers or [],
         "swipes": swipe_docs,
         "swipe_summary": _swipe_summary(swipe_docs),
-        "players": _player_comparisons(
-            projections, points, positions or {}, player_names or {}, gameweek
-        ),
         "decision_comparison": _decision_comparison(
             recommended or plan, captain_id, transfers or []
         ),
@@ -165,8 +198,7 @@ def compare_gameweek(
             captain_id,
             transfers or [],
         ),
-        "signals": _projection_signals(projections, points, positions or {}, gameweek),
-        "narrative": {"went_well": [], "went_wrong": [], "improve": [], "source": "deterministic"},
+        "narrative": {"went_well": [], "went_wrong": [], "improve": [], "source": "code"},
     }
 
 
@@ -184,35 +216,6 @@ def _swipe_summary(swipes: list[dict[str, Any]]) -> dict[str, int]:
     for swipe in swipes:
         summary[swipe["decision"]] += 1
     return dict(summary)
-
-
-def _player_comparisons(
-    projections: dict[str, Any] | None,
-    points: dict[int, int],
-    positions: dict[int, int],
-    names: dict[int, str],
-    gameweek: int,
-) -> list[dict[str, Any]]:
-    if projections is None:
-        return []
-    rows = []
-    for raw_id, projection in projections.items():
-        player_id = int(raw_id)
-        expected = projection.get("by_gameweek", {}).get(str(gameweek))
-        if expected is None:
-            continue
-        actual = points.get(player_id, 0)
-        rows.append(
-            {
-                "player_id": player_id,
-                "name": names.get(player_id, f"Player {player_id}"),
-                "position": positions.get(player_id),
-                "projected_points": expected,
-                "actual_points": actual,
-                "delta": actual - expected,
-            }
-        )
-    return sorted(rows, key=lambda row: (row["delta"], row["name"]))
 
 
 def _attribution(
@@ -279,59 +282,6 @@ def _decision_comparison(
     }
 
 
-def _projection_signals(
-    projections: dict[str, Any] | None,
-    points: dict[int, int],
-    positions: dict[int, int],
-    gameweek: int,
-) -> list[dict[str, Any]]:
-    """Compare player outcomes with saved per-Gameweek projections by position."""
-    if projections is None:
-        return []
-    totals: dict[int, list[float]] = defaultdict(lambda: [0.0, 0.0])
-    for raw_id, projection in projections.items():
-        pid = int(raw_id)
-        expected = projection.get("by_gameweek", {}).get(str(gameweek))
-        position = positions.get(pid)
-        if expected is None or not position or expected <= 0:
-            continue
-        totals[position][0] += points.get(pid, 0)
-        totals[position][1] += float(expected)
-    return [
-        {"scope": "position", "target": position, "factor": (actual - expected) / expected}
-        for position, (actual, expected) in sorted(totals.items())
-    ]
-
-
-def derive_lessons(
-    evidence: list[dict[str, Any]], *, current_gw: int, lifetime_gws: int = 6
-) -> list[Lesson]:
-    """Aggregate repeated code-produced signals, requiring three distinct GWs and capping ±15%."""
-    grouped: dict[tuple[str, int], dict[int, list[float]]] = defaultdict(lambda: defaultdict(list))
-    for item in evidence:
-        gw = int(item["gameweek"])
-        for signal in item.get("signals", []):
-            grouped[(signal["scope"], int(signal["target"]))][gw].append(float(signal["factor"]))
-    lessons: list[Lesson] = []
-    for (scope, target), by_gw in sorted(grouped.items()):
-        if len(by_gw) < 3:
-            continue
-        factor = sum(sum(values) / len(values) for values in by_gw.values()) / len(by_gw)
-        factor = max(-0.15, min(0.15, factor))
-        lessons.append(
-            Lesson(
-                id=f"retro-{scope}-{target}",
-                scope=cast(Any, scope),
-                target=target,
-                factor=factor,
-                evidence_gws=len(by_gw),
-                expires_gw=current_gw + lifetime_gws,
-                note=f"Code-derived from {len(by_gw)} Gameweeks of evidence",
-            )
-        )
-    return lessons
-
-
 class GameweekNotFinishedError(ValueError):
     """The Gameweek is still in play: its results do not exist yet. Not a failure."""
 
@@ -350,7 +300,7 @@ class NoChoicesError(ValueError):
 
 
 class RetrospectiveService:
-    """One Retrospective per finished Gameweek: generated once, then reviewed by the owner."""
+    """One Retrospective per eligible Gameweek, with a separately recorded review."""
 
     def __init__(
         self,
@@ -371,12 +321,12 @@ class RetrospectiveService:
         self._file_lock = threading.Lock()
         self.data_dir = Path(data_dir)
         self.client = client or FplClient()
+        self.lesson_history = LessonHistory(self.data_dir, self.client)
         self.entry_id = entry_id
         self.entry_id_provider = entry_id_provider
         self.router_factory = router_factory
-        if prompt_version is not None:
-            load_prompt("retrospective", prompt_version)
-        self.prompt_version = prompt_version
+        self.prompt_version = prompt_version or NOTES_PROMPT_VERSION
+        load_prompt("retrospective", self.prompt_version)
         self.swipe_source = swipe_source or ShortlistSwipeSource(self.data_dir / "agent.db")
         self._auto_stop = threading.Event()
         self._auto_thread: threading.Thread | None = None
@@ -419,6 +369,17 @@ class RetrospectiveService:
     def is_reviewed(self, gameweek: int) -> bool:
         return bool((self._saved(gameweek) or {}).get("reviewed_at"))
 
+    def season_actuals(self) -> builtins.list[dict[str, int]]:
+        """Final FPL scores, including Gameweeks with no recorded choices or saved report."""
+        boot = self.client.get("/bootstrap-static/").body
+        final = {event["id"] for event in boot.get("events", []) if is_final(event)}
+        if not final:
+            return []
+        scores = self._history_scores(self._entry())
+        return [
+            {"gameweek": gw, "actual_points": scores[gw]} for gw in sorted(final & scores.keys())
+        ]
+
     def start_run(self, gameweek: int) -> str:
         if self._saved(gameweek) is None:
             self._require_eligible(gameweek, self.client.get("/bootstrap-static/").body)
@@ -442,24 +403,40 @@ class RetrospectiveService:
         return "pending"
 
     def lessons_excluding(self, store: AgentStore, gameweek: int) -> builtins.list[Lesson]:
-        """Keep the stored settings and derive adjustments without this Gameweek's evidence."""
-        with self._file_lock:
-            stored = store.load_lessons()
-            docs = self.list()
-        if not any(doc["gameweek"] == gameweek for doc in docs):
-            return stored
-        evidence = [doc for doc in docs if doc["gameweek"] != gameweek]
-        derived = {
-            lesson.id: lesson
-            for lesson in derive_lessons(
-                evidence, current_gw=max((doc["gameweek"] for doc in evidence), default=0)
-            )
-        }
-        retrospective_ids = {lesson["id"] for doc in docs for lesson in doc.get("lessons", [])}
+        """Use the Lessons that existed before the prior Gameweek being bypassed."""
+        history = store.load_lesson_evidence()
+        if gameweek not in history:
+            return store.load_lessons()
+        return self._lessons_through(
+            {gw: rows for gw, rows in history.items() if gw < gameweek}, store.load_lessons()
+        )
+
+    @staticmethod
+    def _lessons_through(
+        history: dict[int, builtins.list[LessonEvidence]], stored: builtins.list[Lesson]
+    ) -> builtins.list[Lesson]:
+        enabled = {lesson.id: lesson.enabled for lesson in stored}
         return [
-            replace(derived[lesson.id], enabled=lesson.enabled) if lesson.id in derived else lesson
-            for lesson in stored
-            if lesson.id in derived or lesson.id not in retrospective_ids
+            replace(lesson, enabled=enabled.get(lesson.id, True))
+            for lesson in derive_lessons(history)
+        ]
+
+    def reports_with_lessons(self, store: AgentStore) -> builtins.list[dict[str, Any]]:
+        history = store.load_lesson_evidence()
+        stored = store.load_lessons()
+        return [
+            {
+                **report,
+                "lessons": [
+                    asdict(lesson)
+                    for lesson in self._lessons_through(
+                        {gw: rows for gw, rows in history.items() if gw <= report["gameweek"]},
+                        stored,
+                    )
+                    if lesson.expires_gw == report["gameweek"] + LIFETIME_GWS
+                ],
+            }
+            for report in self.list()
         ]
 
     def _start_job(self, gameweek: int) -> str:
@@ -556,7 +533,7 @@ class RetrospectiveService:
             return None
 
     def run_finalized(self) -> list[dict[str, Any]]:
-        """Generate what is final, eligible and missing; safe to call repeatedly.
+        """Generate missing reports and recalculate reports from older versions.
 
         Reads saved Runs only: it starts no Run and never touches the current checkpoint.
         One Gameweek that cannot be generated does not hold back the others.
@@ -564,9 +541,15 @@ class RetrospectiveService:
         boot = self.client.get("/bootstrap-static/").body
         results = []
         failure: Exception | None = None
+        saved_reports = {doc["gameweek"]: doc for doc in self.list()}
         for event in boot.get("events", []):
             gw = int(event["id"])
-            if not is_final(event) or self._saved(gw) is not None or not self._has_choices(gw):
+            if not is_final(event):
+                continue
+            saved = saved_reports.get(gw)
+            if saved is not None and saved.get("report_version", 0) >= REPORT_VERSION:
+                continue
+            if saved is None and not self._has_choices(gw):
                 continue
             job_id, created = self._open_job(gw)
             if not created:
@@ -577,6 +560,10 @@ class RetrospectiveService:
                 results.append(result)
             except Exception as error:
                 failure = failure or error
+        try:
+            self.lesson_history.update(boot)
+        except Exception as error:
+            failure = failure or error
         if failure is not None:
             raise failure
         return results
@@ -621,16 +608,17 @@ class RetrospectiveService:
         on_stage: Callable[[str], None] | None = None,
         on_stage_complete: Callable[[str], None] | None = None,
     ) -> dict[str, Any]:
-        """Generate this Gameweek's Retrospective, or return the one already saved."""
+        """Generate or recalculate the Retrospective, or return the current saved report."""
         with self._generation_lock:
             saved = self._saved(gameweek)
-            if saved is not None:
+            if saved is not None and saved.get("report_version", 0) >= REPORT_VERSION:
                 return saved
-            return self._generate(gameweek, on_stage, on_stage_complete)
+            return self._generate(gameweek, saved is not None, on_stage, on_stage_complete)
 
     def _generate(
         self,
         gameweek: int,
+        recalculate: bool,
         on_stage: Callable[[str], None] | None,
         on_stage_complete: Callable[[str], None] | None,
     ) -> dict[str, Any]:
@@ -644,22 +632,18 @@ class RetrospectiveService:
 
         stage("fetch results")
         boot = self.client.get("/bootstrap-static/").body
-        self._require_eligible(gameweek, boot)
-        eid = self.entry_id or (
-            self.entry_id_provider()
-            if self.entry_id_provider is not None
-            else team_id(self.data_dir)
-        )
+        if recalculate:
+            self._require_final(gameweek, boot)
+        else:
+            self._require_eligible(gameweek, boot)
+        eid = self._entry()
         picks = self.client.get(f"/entry/{eid}/event/{gameweek}/picks/").body
-        history = self.client.get(f"/entry/{eid}/history/").body
+        score = self._history_scores(eid).get(gameweek)
         transfers = self.client.get(f"/entry/{eid}/transfers/").body
         live = self.client.get(f"/event/{gameweek}/live/").body
         points = {p["id"]: p["stats"]["total_points"] for p in live.get("elements", [])}
         complete("fetch results")
         stage("compare")
-        score = next(
-            (x["points"] for x in history.get("current", []) if x["event"] == gameweek), None
-        )
         if score is None:
             raise ValueError("FPL history has no score for this Gameweek")
         gw_transfers = [t for t in transfers if int(t.get("event", -1)) == gameweek]
@@ -670,7 +654,6 @@ class RetrospectiveService:
         run = next((r for r in self._runs(gameweek) if r.get("plan")), None)
         projected = projected_points(run, gameweek)
         plan = {**run["plan"], "projected_points": projected} if run else None
-        positions = {int(p["id"]): int(p["element_type"]) for p in boot.get("elements", [])}
         player_names = {int(p["id"]): str(p["web_name"]) for p in boot.get("elements", [])}
         approval = self._approval(gameweek)
         doc = compare_gameweek(
@@ -680,11 +663,8 @@ class RetrospectiveService:
             plan=plan,
             recommended=plan,
             final_points=score,
-            projections=run.get("projections") if run else None,
-            positions=positions,
             transfers=gw_transfers,
             swipes=self.swipe_source.list_swipes(gameweek),
-            player_names=player_names,
         )
         for key in ("chosen", "best"):
             doc["captain"][f"{key}_name"] = player_names.get(doc["captain"][key])
@@ -708,68 +688,202 @@ class RetrospectiveService:
             and not doc["decisions"]["changed"]["actual"]
             else None,
         )
+        doc["team"], doc["trends"] = self._parts(gameweek, boot, picks, live, gw_transfers, run)
+        doc["cards"], doc["experts"] = self._cards_and_experts(gameweek, points, player_names)
         complete("compare")
         stage("explain")
-        if self.router_factory is not None:
-            try:
-                fixtures = self.client.get("/fixtures/").body
-                stamp = self.client.get("/bootstrap-static/").fetched_at
-                snap = Snapshot(
-                    gameweek,
-                    stamp,
-                    {
-                        "/bootstrap-static/": FplResponse("/bootstrap-static/", stamp, boot),
-                        "/fixtures/": FplResponse("/fixtures/", stamp, fixtures),
-                    },
-                )
-                allowed = [float(x) for x in re.findall(r"\d+(?:\.\d+)?", json.dumps(doc))]
-                prompt = load_prompt("retrospective", self.prompt_version)
-                user_prompt, system_prompt = prompt.render({"comparison_json": json.dumps(doc)})
-                version = f"{prompt.name}-{prompt.version}"
-                result = self.router_factory().call(
-                    RETRO_NODE,
-                    user_prompt,
-                    prompt_version=version,
-                    prompt_name=prompt.name,
-                    grounding_retry_template=prompt.grounding_retry_template,
-                    system=system_prompt,
-                    schema=RETRO_SCHEMA,
-                    validator=lambda out: check_grounding(out, snap, allowed_numbers=allowed),
-                )
-                doc["narrative"] = {
-                    **result.data,
-                    "source": "llm",
-                    "prompt_version": version,
-                    "inputs_hash": result.inputs_hash,
-                }
-            except Exception:
-                pass  # deterministic comparison remains available without a narrative
+        rows = review_rows(doc)
+        doc["narrative"] = self._notes(gameweek, boot, doc, rows)
         complete("explain")
         stage("save lessons")
-        doc["generated_at"] = self._now().isoformat()
-        doc["reviewed_at"] = None
+        with contextlib.suppress(FplApiError):
+            self.lesson_history.update(boot, incremental=True)
+        doc["report_version"] = REPORT_VERSION
         with self._file_lock:
-            docs = sorted([*self.list(), doc], key=lambda x: x["gameweek"])
-            doc["lessons"] = [asdict(lesson) for lesson in self._save_lessons(docs)]
+            # Read Done under the file lock in case the owner reviewed during recalculation.
+            existing = {item["gameweek"]: item for item in self.list()}
+            previous = existing.get(gameweek, {})
+            doc["generated_at"] = previous.get("generated_at") or self._now().isoformat()
+            doc["reviewed_at"] = previous.get("reviewed_at")
+            existing[gameweek] = doc
+            docs = [existing[gw] for gw in sorted(existing)]
             self._write(docs)
         complete("save lessons")
         return cast("dict[str, Any]", json.loads(json.dumps(doc)))  # exactly as saved
 
-    def _save_lessons(self, docs: list[dict[str, Any]]) -> list[Lesson]:
-        """Lessons need no approval: the Lessons setting decides whether they influence Plans."""
-        # Expiry counts from the newest reviewed Gameweek, even when an older one is done late.
-        lessons = derive_lessons(docs, current_gw=max(int(x["gameweek"]) for x in docs))
-        if not (self.data_dir / "agent.db").exists():
-            return lessons
+    def _parts(
+        self,
+        gameweek: int,
+        boot: dict[str, Any],
+        picks: dict[str, Any],
+        live: dict[str, Any],
+        gw_transfers: builtins.list[dict[str, Any]],
+        run: dict[str, Any] | None,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """ "Your team" and "Club and position trends" (spec T1), from final data and saved Runs."""
         from fpl_agent.workflow.store import AgentStore
 
-        store = AgentStore(self.data_dir / "agent.db")
-        existing = {lesson.id: lesson.enabled for lesson in store.load_lessons()}
-        default = bool(store.get_setting("lessons_enabled", True))
-        lessons = [replace(x, enabled=existing.get(x.id, default)) for x in lessons]
-        for lesson in lessons:
-            store.save_lesson(lesson)
-        return lessons
+        stats = {int(p["id"]): p["stats"] for p in live.get("elements", [])}
+        projections = {
+            int(pid): float(value["by_gameweek"][str(gameweek)])
+            for pid, value in ((run or {}).get("projections") or {}).items()
+            if str(gameweek) in value.get("by_gameweek", {})
+        }
+        paths = SnapshotStore(self.data_dir).paths(gameweek)
+        deadline = SnapshotStore.load(paths[-1]).bootstrap if paths else None
+        limit = (boot.get("game_settings") or {}).get("squad_team_limit", DEFAULT_TEAM_LIMIT)
+        team = team_review(
+            gameweek=gameweek,
+            bootstrap=boot,
+            deadline_bootstrap=deadline,
+            picks=picks,
+            live={
+                pid: {**row, "total_points": row.get("total_points", 0)}
+                for pid, row in stats.items()
+            },
+            transfers=gw_transfers,
+            projections=projections,
+            pre_run_team=(run or {}).get("pre_run_team"),
+            team_limit=int(limit),
+        )
+        # The trends need this Gameweek's evidence, which the history normally records last.
+        with contextlib.suppress(FplApiError):
+            self.lesson_history.update(boot, incremental=True)
+        evidence = AgentStore(self.data_dir / "agent.db").load_lesson_evidence()
+        window = sorted(gw for gw in evidence if gw <= gameweek)[-EVIDENCE_WINDOW:]
+        final_stats = {gameweek: stats}
+        for gw in window:
+            if gw not in final_stats:
+                with contextlib.suppress(FplApiError):
+                    body = self.client.get(f"/event/{gw}/live/").body
+                    final_stats[gw] = {int(p["id"]): p["stats"] for p in body.get("elements", [])}
+        kinds = {int(p["id"]): (int(p["team"]), int(p["element_type"])) for p in boot["elements"]}
+        owned = {
+            kinds[int(p["element"])] for p in picks.get("picks", []) if int(p["element"]) in kinds
+        }
+        trends = club_position_trends(
+            gameweek=gameweek, evidence=evidence, stats=final_stats, bootstrap=boot, owned=owned
+        )
+        return team, trends
+
+    def _cards_and_experts(
+        self, gameweek: int, points: dict[int, int], names: dict[int, str]
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """ "Cards and experts" (spec T1, T4): the Run that showed the cards is the one scored."""
+        from fpl_agent.workflow.store import AgentStore
+
+        runs = self._runs(gameweek)
+        run = next((r for r in runs if r.get("plan") and r.get("shortlist")), None) or next(
+            (r for r in runs if r.get("shortlist")), None
+        )
+        run_id = (run or {}).get("run_id")
+        cards = list((run or {}).get("shortlist") or [])
+        projections = {
+            int(pid): float(value["by_gameweek"][str(gameweek)])
+            for pid, value in ((run or {}).get("projections") or {}).items()
+            if str(gameweek) in value.get("by_gameweek", {})
+        }
+        swipes = [
+            _swipe_doc(swipe)
+            for swipe in self.swipe_source.list_swipes(gameweek)
+            if swipe.run_id == run_id
+        ]
+        outcome = card_outcomes(cards=cards, swipes=swipes, points=points, projections=projections)
+        shadow = [
+            row
+            for row in ShadowLog(self.data_dir).read()
+            if run_id is not None and row.get("run_id") == run_id
+        ]
+        outcome["comparison"] = curation_comparison(
+            shadow_rows=shadow,
+            bench_ids={int(str(c["player_id"])) for c in cards if c.get("category") == "bench"},
+            points=points,
+            names=names,
+        )
+        saved = None
+        if run_id is not None and (self.data_dir / "agent.db").exists():
+            saved = AgentStore(self.data_dir / "agent.db").load_player_dataset(run_id)
+        views = (saved or {}).get("experts")
+        picks = expert_picks(gameweek=gameweek, experts=views, points=points)
+        earlier = [
+            pick
+            for doc in self.list()
+            if doc["gameweek"] < gameweek
+            for pick in (doc.get("experts") or {}).get("picks", [])
+        ]
+        experts = {
+            "picks": picks,
+            "records": expert_records([*earlier, *picks]),
+            "notice": (views or {}).get("notice"),
+        }
+        return outcome, experts
+
+    def _notes(
+        self,
+        gameweek: int,
+        boot: dict[str, Any],
+        doc: dict[str, Any],
+        rows: builtins.list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """The LLM's cited notes, or code's three largest findings when it fails (spec T3)."""
+        if self.router_factory is None:
+            return code_notes(rows)
+        try:
+            fixtures = self.client.get("/fixtures/").body
+            stamp = self.client.get("/bootstrap-static/").fetched_at
+            snap = Snapshot(
+                gameweek,
+                stamp,
+                {
+                    "/bootstrap-static/": FplResponse("/bootstrap-static/", stamp, boot),
+                    "/fixtures/": FplResponse("/fixtures/", stamp, fixtures),
+                },
+            )
+            shown = json.dumps(rows)
+            allowed = [float(x) for x in re.findall(r"\d+(?:\.\d+)?", shown + json.dumps(doc))]
+            prompt = load_prompt("retrospective", self.prompt_version)
+            user_prompt, system_prompt = prompt.render({"comparison_json": shown})
+            version = f"{prompt.name}-{prompt.version}"
+
+            def validate(out: dict[str, Any]) -> builtins.list[str]:
+                # A citation is an id, not a claim: ground the sentences and check ids apart.
+                sentences = {
+                    kind: [i.get("text") for i in out.get(kind, []) if isinstance(i, dict)]
+                    for kind in NOTE_KINDS
+                }
+                return check_notes(out, rows) + check_grounding(
+                    sentences, snap, allowed_numbers=allowed
+                )
+
+            result = self.router_factory().call(
+                RETRO_NODE,
+                user_prompt,
+                prompt_version=version,
+                prompt_name=prompt.name,
+                grounding_retry_template=prompt.grounding_retry_template,
+                system=system_prompt,
+                schema=NOTES_SCHEMA,
+                validator=validate,
+            )
+            return {
+                **result.data,
+                "source": "llm",
+                "prompt_version": version,
+                "inputs_hash": result.inputs_hash,
+            }
+        except Exception:
+            return code_notes(rows)
+
+    def _entry(self) -> int:
+        if self.entry_id is not None:
+            return self.entry_id
+        if self.entry_id_provider is not None:
+            return cast(int, self.entry_id_provider())
+        return team_id(self.data_dir)
+
+    def _history_scores(self, entry: int) -> dict[int, int]:
+        history = self.client.get(f"/entry/{entry}/history/").body
+        return {row["event"]: row["points"] for row in history.get("current", [])}
 
     def _require_eligible(self, gameweek: int, boot: dict[str, Any]) -> None:
         """Final results, and a choice by the owner or the agent to review."""
@@ -794,7 +908,12 @@ class RetrospectiveService:
         path = self.data_dir / "retrospectives.json"
         if not path.exists():
             return []
-        return cast("builtins.list[dict[str, Any]]", json.loads(path.read_text()))
+        docs = cast("builtins.list[dict[str, Any]]", json.loads(path.read_text()))
+        for doc in docs:
+            doc.pop("players", None)  # Omit legacy rows even before the next successful poll.
+            doc.pop("signals", None)
+            doc.pop("lessons", None)  # Legacy position adjustments were stored in report documents.
+        return docs
 
     def _saved(self, gameweek: int) -> dict[str, Any] | None:
         return next((x for x in self.list() if x["gameweek"] == gameweek), None)

@@ -92,6 +92,17 @@ def choose_strategy(run_id: str, body: StrategyBody, request: Request) -> dict[s
     return run
 
 
+@workflow_router.post("/runs/{run_id}/expert-views/refresh", status_code=202)
+def refresh_expert_views(run_id: str, request: Request) -> dict[str, Any]:
+    """Search for expert advice again and rebuild the Shortlist (spec A1)."""
+    try:
+        run = _svc(request).refresh_expert_views(run_id)
+    except (ValueError, RunInProgress) as e:
+        raise HTTPException(409, str(e)) from e
+    _invalidate_review(request)
+    return run
+
+
 def _invalidate_review(request: Request) -> None:
     review = getattr(request.app.state, "review", None)
     if review is not None:
@@ -245,6 +256,15 @@ def run_history(request: Request, limit: int = 100) -> list[dict[str, Any]]:
 @workflow_router.get("/metrics")
 def run_metrics(request: Request) -> dict[str, Any]:
     return _svc(request).metrics_summary()
+
+
+@workflow_router.get("/runs/{run_id}/player-dataset")
+def get_player_dataset(run_id: str, request: Request) -> dict[str, Any]:
+    """The Player dataset the Run's Shortlist was chosen from, for audit."""
+    doc = _svc(request).store.load_player_dataset(run_id)
+    if doc is None:
+        raise HTTPException(404, "no Player dataset for this Run")
+    return {"run_id": run_id, **doc}
 
 
 @workflow_router.get("/runs/{run_id}")

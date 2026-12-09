@@ -9,7 +9,14 @@ from typing import Any
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from wf_support import GOOD_EXPLANATION, NO_OPINION, league_snapshot, reply, router_factory
+from wf_support import (
+    GOOD_EXPLANATION,
+    NO_OPINION,
+    league_snapshot,
+    league_with_targets,
+    reply,
+    router_factory,
+)
 
 from fpl_agent.llm.backends import BackendError, NotLoggedInError
 from fpl_agent.workflow.api import WorkflowService, workflow_router
@@ -20,7 +27,7 @@ NOW = datetime(2026, 12, 4, 12, tzinfo=UTC)
 
 
 def stage_client(tmp_path: Path, script: list[object] | None = None, **kw: Any) -> TestClient:
-    snap = league_snapshot()
+    snap = kw.pop("snap", None) or league_snapshot()
     opts: dict[str, Any] = {
         "fetch_snapshot": lambda: snap,
         "fetch_team": lambda _s: team(),
@@ -66,7 +73,7 @@ def test_a_started_run_fetches_data_then_waits_at_strategy(tmp_path: Path) -> No
 def test_continuing_strategy_unchanged_uses_the_saved_default_and_waits_at_swipes(
     tmp_path: Path,
 ) -> None:
-    client = stage_client(tmp_path)
+    client = stage_client(tmp_path, snap=league_snapshot(league_with_targets()))
     client.put("/api/preferences", json={"strategy": "play it safe", "horizon": 4})
     run = start(client)
 
@@ -605,3 +612,23 @@ def test_a_run_that_cannot_continue_fails_instead_of_staying_running(tmp_path: P
     run = restarted.get(f"/api/runs/{run_id}").json()
     assert run["status"] == "failed", run
     assert "could not continue" in run["failure"]["message"]
+
+
+def test_the_latest_run_shows_the_plan_as_current_while_it_is_being_generated(
+    tmp_path: Path,
+) -> None:
+    seen: list[dict[str, Any]] = []
+
+    def explain_after_reading_the_latest_run() -> object:
+        seen.append(client.get("/api/runs/latest").json())
+        return reply(GOOD_EXPLANATION)
+
+    client = stage_client(tmp_path, [reply(NO_OPINION), explain_after_reading_the_latest_run])
+    run = at_swipes(client)
+    reactions = [{"player_id": c["player_id"], "kind": "skip"} for c in run["shortlist"]]
+
+    client.post(f"/api/runs/{run['run_id']}/swipes", json={"reactions": reactions})
+
+    [during] = seen
+    assert (during["status"], during["stage"]) == ("running", "plan")
+    assert during["stages"]["swipes"] == "done" and during["stages"]["plan"] == "running"

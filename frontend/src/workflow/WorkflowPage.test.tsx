@@ -135,7 +135,7 @@ test("opens the current stage and names every stage's state in text", async () =
   open();
   const map = await stageMap();
   expect(stageNames(map)).toEqual([
-    "DataDone", "StrategyDone", "SwipesDone", "PlanCurrent", "ApprovalUpcoming", "ApplyUpcoming", "RetrospectiveUpcoming",
+    "Data Done", "Strategy Done", "Swipes Done", "Plan Waiting for you", "Approval Upcoming", "Apply Upcoming", "Retrospective Upcoming",
   ]);
   expect(within(map).getByRole("link", { name: /^Plan/ }).getAttribute("aria-current")).toBe("step");
   expect(await screen.findByRole("region", { name: "Plan stage" })).toBeTruthy();
@@ -168,11 +168,34 @@ test("a background stage change leaves a completed stage open until the owner fo
   const follow = await screen.findByRole("link", { name: "Go there" }, { timeout: 3500 });
   expect(screen.getByText("Run moved to Swipes.").getAttribute("role")).toBe("status");
   expect(screen.getByRole("region", { name: "Data stage" })).toBeTruthy();
-  expect(within(map).getByRole("link", { name: "Swipes Current" }).getAttribute("aria-current")).toBe("step");
+  expect(within(map).getByRole("link", { name: "Swipes Waiting for you" }).getAttribute("aria-current")).toBe("step");
 
   await user.click(follow);
   await screen.findByRole("region", { name: "Swipes stage" });
   expect(screen.queryByRole("link", { name: "Go there" })).toBeNull();
+});
+
+test("the flow moves to the Plan as soon as the Swipes are done, while the Plan is still being generated", async () => {
+  const progress = (stage: string, status: string) => ({
+    run_id: "r14", gameweek: 14, stage, status, detail: "", completed_tasks: [], attempt: 1, percent: null, estimate: null,
+  });
+  let latest = run({ status: "paused", plan: null, stage: "swipes", stages: { data: "done", strategy: "done", swipes: "waiting", plan: "pending" } });
+  let live = progress("Swipes", "waiting");
+  routes["GET /api/runs/latest"] = () => ({ json: latest });
+  routes["GET /api/workflow/progress"] = () => ({ json: [live] });
+  open();
+  const map = await stageMap();
+  expect(within(map).getByRole("link", { name: "Swipes Waiting for you" }).getAttribute("aria-current")).toBe("step");
+  await screen.findByRole("region", { name: "Swipes stage" });
+
+  // Another tab continues the Swipes. The saved Run can still name Swipes for a moment.
+  latest = run({ status: "running", plan: null, stage: "swipes", stages: { data: "done", strategy: "done", swipes: "done", plan: "running" } });
+  live = progress("Plan", "running");
+  const plan = await within(map).findByRole("link", { name: "Plan In progress" }, { timeout: 3500 });
+  expect(plan.getAttribute("aria-current")).toBe("step");
+  expect(within(map).getByRole("link", { name: "Swipes Done" })).toBeTruthy();
+  const stage = await screen.findByRole("region", { name: "Plan stage" });
+  expect(stage.textContent).toContain("Preparing the Plan");
 });
 
 test("a Run waiting for Swipes makes Swipes the current stage", async () => {
@@ -247,7 +270,7 @@ test("the Gameweek selector opens a past week's saved Plan read-only", async () 
   expect(within(plan).getByText(/read-only/i)).toBeTruthy();
   expect(within(plan).queryByRole("button")).toBeNull();
   const map = await stageMap();
-  expect(stageNames(map)).toEqual(["RunsSaved", "PlanSaved", "RetrospectivePending"]);
+  expect(stageNames(map)).toEqual(["Runs Saved", "Plan Saved", "Retrospective Pending"]);
   await user.click(within(map).getByRole("link", { name: /^Runs/ }));
   expect(await screen.findByRole("table", { name: "Saved Runs" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Run now" })).toBeNull();
@@ -271,10 +294,10 @@ test("a generated Retrospective is marked for review until Done, on the selector
   const user = userEvent.setup();
   open("/?gw=12&stage=retrospective");
   const map = await stageMap();
-  await waitFor(() => expect(stageNames(map)).toContain("RetrospectiveTo review"));
+  await waitFor(() => expect(stageNames(map)).toContain("Retrospective To review"));
   expect(screen.getByRole("option", { name: "GW 12 · to review" })).toBeTruthy();
   await user.click(await screen.findByRole("button", { name: "Done" }));
-  await waitFor(() => expect(stageNames(map)).toContain("RetrospectiveDone"));
+  await waitFor(() => expect(stageNames(map)).toContain("Retrospective Done"));
   expect(screen.getByRole("option", { name: "GW 12" })).toBeTruthy();
 });
 

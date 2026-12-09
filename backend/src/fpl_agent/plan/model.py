@@ -30,6 +30,9 @@ class PlanRules:
     locks: frozenset[int] = frozenset()
     bans: frozenset[int] = frozenset()
     accepted: frozenset[int] = frozenset()
+    # Outside a Wildcard or Free Hit, buy only Accepted or super-liked (Locked) players. Off for
+    # direct callers that name no Swipes; the Gameweek workflow always turns it on.
+    buy_only_accepted: bool = False
     start_preferences: frozenset[int] = frozenset()
     # position id -> (min, max) in the starting XI, narrowing what FPL allows
     formation: dict[int, tuple[int, int]] = field(default_factory=dict)

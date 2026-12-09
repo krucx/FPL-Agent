@@ -1,0 +1,29 @@
+/* The Gameweek flow: nodes joined by arrows, filled up to the current stage.
+   Phones read it top to bottom; from 48rem it runs left to right. */
+.stage-flow { --node: 2rem; --pad: .5rem; --path: color-mix(in srgb, var(--muted) 45%, transparent); margin: 1rem 0; }
+.stage-flow ol { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: .25rem; }
+.stage-flow li { position: relative; }
+.stage-flow a { display: flex; align-items: center; gap: .75rem; min-height: 2.75rem; padding: 0 var(--pad); border-radius: .6rem; color: var(--muted); font-size: .75rem; line-height: 1.2; text-decoration: none; }
+.stage-flow a[data-selected] { background: var(--accent); box-shadow: inset 0 -3px var(--primary); }
+.stage-flow b { margin-right: .4rem; font-size: .8rem; color: var(--foreground); }
+.stage-flow [data-current] a { color: var(--foreground); font-weight: 600; }
+.stage-flow i { position: relative; display: grid; place-items: center; flex: none; width: var(--node); height: var(--node); border-radius: 99px; border: 2px solid var(--path); background: var(--surface); }
+.stage-flow [data-look="done"] i { border-color: var(--stage-done-bg); background: var(--stage-done-bg); color: var(--stage-done-fg); }
+.stage-flow [data-look="active"] i { border-color: var(--primary); background: var(--primary); color: var(--primary-foreground); }
+.stage-flow [data-look="stale"] i { border-style: dashed; }
+.stage-flow [data-look="failed"] * { border-color: var(--danger); color: var(--danger); }
+/* Work in progress: the shared spinner turns round the node. */
+.stage-flow .spinner { position: absolute; inset: -6px; width: auto; height: auto; color: var(--primary); }
+/* Connectors: a line and an arrowhead (a turned corner) from the previous node into this one. */
+.stage-flow li + li::before, .stage-flow li + li::after { content: ""; position: absolute; left: calc(var(--pad) + var(--node) / 2 - 1.5px); top: -9px; width: 3px; height: 8px; color: var(--path); background: currentColor; }
+.stage-flow li + li::after { top: -4px; width: 7px; height: 7px; margin-left: -2px; background: none; border: solid; border-width: 0 3px 3px 0; transform: rotate(45deg); }
+.stage-flow [data-reached] + [data-reached]::before, .stage-flow [data-reached] + [data-reached]::after { color: var(--primary); }
+@media (min-width: 48rem) {
+  .stage-flow { --node: 2.5rem; --pad: .4rem; }
+  .stage-flow ol { flex-direction: row; gap: 0; }
+  .stage-flow li { flex: 1 1 0; min-width: 0; }
+  .stage-flow a { flex-direction: column; gap: .35rem; height: 100%; padding: var(--pad) .25rem; text-align: center; }
+  .stage-flow b { display: block; margin: 0; }
+  .stage-flow li + li::before { left: calc(var(--node) / 2 - 50% + 6px); right: calc(50% + var(--node) / 2 + 7px); top: calc(var(--pad) + var(--node) / 2 - 1.5px); width: auto; height: 3px; }
+  .stage-flow li + li::after { left: auto; right: calc(50% + var(--node) / 2 + 6px); top: calc(var(--pad) + var(--node) / 2 - 3.5px); margin: 0; transform: rotate(-45deg); }
+}

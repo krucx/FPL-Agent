@@ -12,6 +12,7 @@
 .swipe-player > div { flex: 1; min-width: 0; }
 .swipe-player h2 { margin: 0; overflow-wrap: anywhere; }
 .swipe-player > strong { white-space: nowrap; }
+.swipe-label { position: absolute; top: 1.2rem; left: 1.25rem; border: 1px solid var(--border); border-radius: 999px; padding: .2rem .6rem; background: var(--accent); color: var(--foreground); font-size: .75rem; font-weight: 650; }
 .swipe-stamp { position: absolute; z-index: 2; top: 1.2rem; right: 1rem; transform: rotate(8deg); border: 3px solid currentColor; border-radius: .5rem; padding: .3rem .65rem; background: var(--surface); font-weight: 850; font-size: 1.2rem; text-transform: uppercase; }
 .stamp-accept, .stamp-start { color: var(--success); }.stamp-reject, .stamp-no_preference { color: var(--danger); }.stamp-skip { color: var(--muted); }.stamp-lock { color: var(--primary); }
 .swipe-card.reaction-accept, .swipe-card.reaction-start { border-color: var(--success); }.swipe-card.reaction-reject, .swipe-card.reaction-no_preference { border-color: var(--danger); }.swipe-card.reaction-skip { border-color: var(--muted); }.swipe-card.reaction-lock { border-color: var(--primary); }
@@ -23,3 +24,6 @@
 .swipe-toast { position: fixed; z-index: 30; right: 1rem; bottom: 1rem; display: flex; align-items: center; gap: 1rem; max-width: calc(100vw - 2rem); padding: .75rem 1rem; border-radius: .65rem; background: var(--foreground); color: var(--background); box-shadow: 0 .5rem 1.5rem color-mix(in srgb, var(--foreground) 25%, transparent); }
 .swipe-toast button { border: 0; border-radius: .4rem; padding: .4rem .7rem; color: var(--primary-foreground); background: var(--primary); font-weight: 700; cursor: pointer; }
 @media (max-width: 600px) { .swipe { padding: .4rem; margin: .5rem auto; }.swipe-card { padding: 1rem; }.swipe-player { gap: .55rem; }.swipe-player h2 { font-size: 1.25rem; }.swipe-actions { gap: .45rem; }.swipe-actions button { flex-basis: calc(50% - .5rem); }.swipe-overview { max-width: 100%; } }
+.expert-sources { display: flex; flex-wrap: wrap; align-items: center; gap: .2rem .6rem; margin: .6rem 0 0; font-size: .85rem; }
+.expert-sources a { color: var(--primary); overflow-wrap: anywhere; }
+.expert-refresh { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem .8rem; margin: .5rem 0; }

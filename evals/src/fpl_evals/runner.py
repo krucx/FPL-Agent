@@ -199,7 +199,7 @@ def run_evaluation(
     for rubric_name in JUDGE_PROMPTS.values():
         judge_name, judge_version = prompt_identity(rubric_name)
         allowed_prompt_versions.add(f"{judge_name}-{judge_version}")
-    for name in ("explain", "interpret", "shortlist-reasons", "retrospective"):
+    for name in JUDGE_PROMPTS:
         try:
             prompt_identity(name)
         except ValueError:
@@ -225,11 +225,7 @@ def run_evaluation(
     )
     if prompt_name is None:
         prompt_name = next(
-            (
-                name
-                for name in ("explain", "interpret", "shortlist-reasons", "retrospective")
-                if prompt_version.startswith(f"{name}-")
-            ),
+            (name for name in JUDGE_PROMPTS if prompt_version.startswith(f"{name}-")),
             "recommendation",
         )
     return EvaluationResult(
@@ -254,7 +250,7 @@ def run_evaluation(
 JUDGE_PROMPTS = {
     "explain": "eval-judge-explain",
     "interpret": "eval-judge-interpret",
-    "shortlist-reasons": "eval-judge-shortlist-reasons",
+    "shortlist-curation": "eval-judge-shortlist-curation",
     "retrospective": "eval-judge-retrospective",
 }
 _DIMENSIONS = ("faithfulness", "clarity", "tone", "strategy")

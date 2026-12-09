@@ -42,6 +42,7 @@ from fpl_agent.review.checklist import build_checklist
 from fpl_agent.review.view import Squad, current_team_view, fixture_grid, plan_view, swap_candidates
 from fpl_agent.rules import gameweek_window, is_final
 from fpl_agent.run_data import RunData
+from fpl_agent.shortlist.dataset import fit_to_play
 from fpl_agent.snapshot import GameweekNotOpenError, Snapshot, not_open_message
 from fpl_agent.workflow.store import AgentStore
 
@@ -359,6 +360,9 @@ class ReviewService:
         rec = self._record(plan_id)
         team, cap, vice, used_chips = account
         reasons = self._check_reasons(rec, latest, team)
+        # An accepted player FPL's live data rules out is dropped, and the Plan rechecked
+        dropped = _dropped_accepted(rec, latest, team)
+        kept_rules = replace(rec.rules, accepted=rec.rules.accepted - dropped.keys())
         from opentelemetry import metrics
 
         metrics.get_meter("fpl_agent.review").create_counter("fpl_stale_plan_checks_total").add(
@@ -376,16 +380,18 @@ class ReviewService:
         chips = self._chip_advice(latest, team, used_chips, squad.proj)
         advised = chips.recommended.name if chips.recommended else None
         chip = rec.chip if rec.edited else advised
-        plan = self._proposal(squad, rec, team, chip)
+        plan = self._proposal(squad, replace(rec, rules=kept_rules), team, chip)
         # The agent's own proposal, before and after, says whether the differences matter.
         stands = (
             chip == rec.chip
             and plan == self._proposal(old_squad, rec, rec.team, chip)
             and not (rec.edited and _buys_repriced(rec, latest))
+            and not (rec.edited and dropped.keys() & {t.in_id for t in rec.plan.transfers})
         )
         if stands:
             replacement = replace(
                 rec,
+                rules=kept_rules,
                 snap=latest,
                 team=team,
                 signature=self._signature(latest, rec.plan, team),
@@ -395,7 +401,7 @@ class ReviewService:
         else:
             replacement = _Record(
                 plan,
-                rec.rules,
+                kept_rules,
                 latest,
                 team,
                 rec.captain_override,
@@ -501,6 +507,14 @@ class ReviewService:
             reasons.append("the current FPL squad, bank, or free transfers changed")
         players = {p["id"]: p for p in latest.bootstrap["elements"]}
         bought = {t.in_id for t in rec.plan.transfers}
+        dropped = _dropped_accepted(
+            rec, latest, current_team or rec.team, affordability=every_change, skip=settled
+        )
+        reasons.extend(
+            _dropped_notice(players[pid]["web_name"], why)
+            for pid, why in dropped.items()
+            if every_change or pid in bought
+        )
         for pid, (status, cost, chance) in rec.signature.items():
             if pid in settled:
                 continue
@@ -1472,6 +1486,43 @@ def _facts(player: dict[str, Any]) -> tuple[str, int, int | None]:
     status = player.get("status", "a")
     chance = player.get("chance_of_playing_next_round")
     return status, player["now_cost"], 100 if chance is None and status == "a" else chance
+
+
+def _dropped_accepted(
+    rec: _Record,
+    latest: Snapshot,
+    team: Team,
+    *,
+    affordability: bool = True,
+    skip: frozenset[int] = frozenset(),
+) -> dict[int, str]:
+    """Accepted players FPL's live data now rules out, with the reason: unavailable (or doubtful
+    under 75%), or costing more than the bank plus the best sale in his position (#196, A5)."""
+    players = {p["id"]: p for p in latest.bootstrap["elements"]}
+    selling = {o.player_id: o.selling_price for o in team.players}
+    out: dict[int, str] = {}
+    for pid in sorted(rec.rules.accepted):
+        p = players.get(pid)
+        if p is None or pid in selling or pid in skip:
+            continue
+        status, cost, chance = _facts(p)
+        if not fit_to_play(status, chance):
+            out[pid] = "he is injured, suspended or doubtful in FPL's data"
+            continue
+        if not affordability:  # mid-Apply the bank moves with each transfer
+            continue
+        sellable = [
+            price
+            for o, price in selling.items()
+            if o not in rec.rules.locks and players[o]["element_type"] == p["element_type"]
+        ]
+        if not sellable or cost > team.bank + max(sellable):
+            out[pid] = f"he now costs {cost / 10:.1f}m, more than you can afford"
+    return out
+
+
+def _dropped_notice(name: str, why: str) -> str:
+    return f"{name} was dropped from your accepted players: {why}"
 
 
 def _buys_repriced(rec: _Record, latest: Snapshot) -> bool:

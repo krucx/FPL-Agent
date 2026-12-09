@@ -64,8 +64,13 @@ uv run fpl-eval replay --gameweek 12 --data-dir /path/to/copied/data \
 ```
 
 Add `--judge` for local rubric calls. The judge is optional and excluded from CI. It scores
-available outputs from `explain`, `interpret`, `shortlist-reasons`, and `retrospective` with
-separate versioned rubrics. Use
+available outputs from `explain`, `interpret`, `shortlist-curation`, and `retrospective` with
+separate versioned rubrics. The replay runs the Swipe review like a live Run, so the
+`shortlist-curation` prompt chooses the cards from its queries; it accepts every transfer card,
+so the Plan may buy any of them, and runs on a clock set a day before the replayed Deadline. The
+eval router has no web-search node, because today's expert pages would leak results into a past
+Gameweek, so replayed cards carry "No expert input". The judge sees the curated cards with the
+query results their reasons cite; cards picked by code (the prompt failed) are not judged. Use
 `--judge-model` to select a separate model; if omitted, a separately configured `eval_judge`
 router node is used when present, otherwise it follows the generator model:
 
@@ -219,8 +224,9 @@ as errors. The grounding retry template is stored in the same file. Keep prompt 
 credentials and secrets.
 
 The current inventory includes `interpret` (preference interpretation), `explain` (Plan
-explanation), `shortlist-reasons` (Shortlist cards), `retrospective` (Retrospective narrative), and
-`eval-judge-explain`, `eval-judge-interpret`, `eval-judge-shortlist-reasons`, and
+explanation), `shortlist-curation` (Shortlist cards chosen from query results; the older
+`shortlist-reasons` is no longer called by a Run), `retrospective` (Retrospective narrative), and
+`eval-judge-explain`, `eval-judge-interpret`, `eval-judge-shortlist-curation`, and
 `eval-judge-retrospective` (local rubrics). Each prompt is versioned independently; the production workflow
 defaults to the latest production version, and `RecommendationWorkflow` accepts a `prompt_versions`
 mapping keyed by prompt name. The eval runner resolves each prompt rubric through the same

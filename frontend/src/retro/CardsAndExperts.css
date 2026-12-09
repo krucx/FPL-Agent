@@ -1,0 +1,7 @@
+/* "Cards and experts" loads with its own chunk (#200), so its styles do too. */
+.cards-comparison { margin-top: 1rem; }
+.retro-metrics.cards-sides { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+@media (max-width: 600px) {
+  .retro-metrics.cards-sides { grid-template-columns: minmax(0, 1fr); }
+  .retro-metrics.cards-sides > div:last-child { grid-column: auto; }
+}

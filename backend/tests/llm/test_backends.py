@@ -133,3 +133,44 @@ def test_redact_masks_keys_and_tokens() -> None:
     s = "Authorization: Bearer abc.def-123 key sk-ant-oat01-ZZZZZZZZZZZZ and sk-1234567890abcd"
     out = redact(s)
     assert "abc.def" not in out and "ZZZZ" not in out and "1234567890" not in out
+
+
+def test_claude_runs_with_no_tools_and_no_mcp_servers() -> None:
+    r = FakeRunner(ProcResult(0, json.dumps({"is_error": False, "result": "hi"}), ""))
+    ClaudeCodeBackend(runner=r).complete("p", system=None, schema=None, model=None)
+    assert r.argv[r.argv.index("--tools") + 1] == ""
+    assert "--strict-mcp-config" in r.argv
+
+
+def test_codex_runs_with_no_tools_even_outside_subscription_mode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("FPL_CODEX_SUBSCRIPTION_ONLY", raising=False)
+    r = FakeRunner(ProcResult(0, "", ""), write_output='{"a": 2}')
+    CodexBackend(runner=r).complete("p", system=None, schema=None, model=None)
+    assert "--ignore-user-config" in r.argv and 'web_search="disabled"' in r.argv
+    disabled = {r.argv[i + 1] for i, arg in enumerate(r.argv) if arg == "--disable"}
+    assert {"shell_tool", "unified_exec", "apps"} <= disabled
+
+
+def test_claude_web_search_only_when_asked() -> None:
+    r = FakeRunner(ProcResult(0, json.dumps({"is_error": False, "result": "hi"}), ""))
+    ClaudeCodeBackend(runner=r).complete("p", system=None, schema=None, model=None, web_search=True)
+    assert r.argv[r.argv.index("--tools") + 1] == "WebSearch"
+    assert r.argv[r.argv.index("--allowedTools") + 1] == "WebSearch"
+    assert "--strict-mcp-config" in r.argv  # still no MCP servers
+
+
+def test_codex_web_search_only_when_asked(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("FPL_CODEX_SUBSCRIPTION_ONLY", raising=False)
+    r = FakeRunner(ProcResult(0, "", ""), write_output='{"a": 2}')
+    CodexBackend(runner=r).complete("p", system=None, schema=None, model=None, web_search=True)
+    assert 'web_search="live"' in r.argv and 'web_search="disabled"' not in r.argv
+    disabled = {r.argv[i + 1] for i, arg in enumerate(r.argv) if arg == "--disable"}
+    assert {"shell_tool", "unified_exec", "apps"} <= disabled  # no other tool comes back
+
+
+def test_openai_compat_cannot_search_the_web() -> None:
+    t = httpx.MockTransport(lambda r: httpx.Response(200, json={}))
+    with pytest.raises(BackendError):
+        _compat(t).complete("p", system=None, schema=None, model=None, web_search=True)

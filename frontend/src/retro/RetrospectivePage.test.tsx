@@ -6,7 +6,7 @@ import { RetrospectivePage } from "./RetrospectivePage";
 
 const open = (page: ReactElement) => render(page, { wrapper: MemoryRouter });
 const status = (state: string, gameweek = 12) => new Response(JSON.stringify({ gameweek, state, job_id: null }));
-const lesson = { id: "lesson-1", scope: "position", target: 3, factor: -0.1, evidence_gws: 3, expires_gw: 18, enabled: true, note: "Midfielders underperformed across three Gameweeks." };
+const lesson = { id: "lesson-1", team: 1, position: 3, factor: -0.1, evidence_gws: 3, expires_gw: 18, enabled: true, note: "Bournemouth MID -10%: below projection in 3 of the last 5 Gameweeks, xG + xA agrees" };
 const choices = (captain: string, transfers: string[], xi: string[]) => ({ captain, vice_captain: "Saka", transfers, chip: null, starting_xi: xi });
 const decisions = {
   plan_status: "approved_not_applied", compared_with: "approved",
@@ -26,13 +26,14 @@ beforeEach(() => {
   lessonOn = true;
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     calls.push(`${init?.method ?? "GET"} ${url}`);
+    if (url === "/api/retrospectives/season-actuals") return Response.json([{ gameweek: 1, actual_points: 48 }]);
     if (/^\/api\/retrospectives\/\d+$/.test(url) && !init?.method?.startsWith("P")) return status(state, Number(url.split("/").pop()));
     if (url === "/api/retrospectives/12/done") { state = "done"; return new Response("{}"); }
     if (url === "/api/retrospectives") return new Response(JSON.stringify({
       retrospectives: [{ gameweek: 12, decisions, reviewed_at: state === "done" ? "2026-12-07T10:00:00Z" : null, actual_points: 60, projected_points: 55, projection_delta: 5, bench_points: 8, captain: { chosen: 1, best: 1, points_lost: 0 }, hit: { cost: 0, gain: 0 }, chip: null, decision_comparison: { captain: { changed: false }, transfers: { changed: true } }, swipe_summary: { accept: 1 }, players: [{ player_id: 9, name: "Isak", position: 4, projected_points: 4.2, actual_points: 7, delta: 2.8 }], narrative: { went_well: [], went_wrong: [], improve: [], source: "deterministic" } }],
-      lessons: [{ ...lesson, enabled: lessonOn }], lessons_enabled: lessonOn,
+      lessons: [{ ...lesson, enabled: lessonOn }], lessons_enabled: true,
     }));
-    if (url === "/api/lessons/lesson-1" && init?.method === "PUT" && !(lessonOn = false)) return new Response(JSON.stringify({ id: "lesson-1", scope: "position", target: 3, factor: -0.1, evidence_gws: 3, expires_gw: 18, enabled: false, note: "Midfielders underperformed across three Gameweeks." }));
+    if (url === "/api/lessons/lesson-1" && init?.method === "PUT" && !(lessonOn = false)) return Response.json({ ...lesson, enabled: false });
     return new Response(JSON.stringify({ detail: "missing" }), { status: 404 });
   }));
 });
@@ -43,14 +44,13 @@ test("shows the season trend and lets the owner switch off a Lesson", async () =
   open(<RetrospectivePage gameweek={12} />);
   expect((await screen.findAllByText("60")).length).toBeGreaterThan(0);
   expect(screen.getByText("GW 12")).toBeTruthy();
-  expect(screen.getByText("MID")).toBeTruthy();
-  expect(screen.getByRole("rowheader", { name: "Isak" })).toBeTruthy();
+  expect(screen.getByText(lesson.note)).toBeTruthy();
+  expect(screen.queryByRole("rowheader", { name: "Isak" })).toBeNull();
   expect(screen.getByText(/accept 1/)).toBeTruthy();
-  const toggle = await screen.findByLabelText("Apply Lesson");
+  const toggle = await screen.findByRole("switch", { name: /Apply Lesson for Bournemouth MID/ });
   fireEvent.click(toggle);
-  expect((await screen.findByLabelText("Apply Lesson") as HTMLInputElement).checked).toBe(false);
-  expect(screen.getByText("Midfielders underperformed across three Gameweeks.")).toBeTruthy();
-  expect(await screen.findByText(/Lessons are off/)).toBeTruthy();
+  expect((await screen.findByRole("switch", { name: /Apply Lesson for Bournemouth MID/ }) as HTMLInputElement).checked).toBe(false);
+  expect(await screen.findByText(/Lessons are on/)).toBeTruthy();
 });
 
 test("shows the owner decision and key retrospective outcomes", async () => {
@@ -103,6 +103,7 @@ test("explains why a Gameweek has nothing to generate yet", async () => {
 test("retries a failed retrospective load", async () => {
   let loads = 0;
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    if (url === "/api/retrospectives/season-actuals") return Response.json([]);
     if (url !== "/api/retrospectives") return status("not_eligible");
     loads += 1;
     return loads === 1 ? new Response(JSON.stringify({ detail: "temporarily unavailable" }), { status: 503 }) : Response.json({ retrospectives: [], lessons: [], auto_error: null });

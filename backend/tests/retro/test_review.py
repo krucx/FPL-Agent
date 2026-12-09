@@ -18,10 +18,10 @@ from retro_support import (
 )
 
 from fpl_agent.api import create_app
+from fpl_agent.applier import MissingCredentials
 from fpl_agent.llm.backends import BackendResult
 from fpl_agent.llm.router import NodeConfig, ProviderChoice, Router, RouterConfig
 from fpl_agent.retro import RETRO_NODE, RetrospectiveService
-from fpl_agent.workflow.lessons import Lesson
 
 
 @pytest.fixture
@@ -65,6 +65,45 @@ def test_a_gameweek_without_owner_or_agent_choices_is_not_reviewed(api, service,
     refused = api.post(f"/api/retrospectives/{GW}")
     assert refused.status_code == 409
     assert "no choices" in refused.json()["detail"]["message"]
+
+
+def test_season_actuals_include_final_gameweeks_without_a_plan(api, routes):
+    final_gameweek(routes)
+    routes["/api/bootstrap-static/"]["events"].extend(
+        [
+            {"id": 1, "finished": True, "data_checked": True},
+            {"id": 14, "finished": True, "data_checked": False},
+        ]
+    )
+    routes[f"/api/entry/{ENTRY}/history/"]["current"].extend(
+        [{"event": 1, "points": 0}, {"event": 14, "points": 33}]
+    )
+
+    response = api.get("/api/retrospectives/season-actuals")
+
+    assert response.status_code == 200
+    assert response.json() == [
+        {"gameweek": 1, "actual_points": 0},
+        {"gameweek": GW, "actual_points": 52},
+    ]
+
+
+def test_saved_reports_are_readable_when_season_actuals_need_sign_in(
+    api, service, make_client, routes, tmp_path
+):
+    final_gameweek(routes)
+    save_run(tmp_path)
+    service.run(GW)
+
+    def missing_sign_in():
+        raise MissingCredentials("Sign in to FPL.")
+
+    api.app.state.retrospectives = RetrospectiveService(
+        tmp_path, client=make_client(), entry_id_provider=missing_sign_in
+    )
+
+    assert api.get("/api/retrospectives/season-actuals").status_code == 502
+    assert report(api)["actual_points"] == 52
 
 
 def test_a_plan_that_was_never_approved_is_still_reviewed(api, service, routes, tmp_path):
@@ -186,13 +225,44 @@ def test_automatic_substitutions_are_not_the_owners_choice(api, service, routes,
 
 def test_the_projection_compared_is_that_gameweeks_not_the_horizons(api, service, routes, tmp_path):
     final_gameweek(routes)
-    save_run(tmp_path)
+    store = save_run(tmp_path, projected_points=257.7)
+    run = store.get_run("run-13")
+    assert run is not None and run.projections is not None
+    run.projections["2"]["by_gameweek"][str(GW)] = 11.85
+    store.save_run(run)
 
     service.run_finalized()
 
-    # 11 starters at 4.0 each, and the captain's 4.0 once more.
-    assert report(api)["projected_points"] == 48.0
-    assert report(api)["projection_delta"] == 4.0
+    # Ten starters on 4.0 and 11.85 counted twice for the captain.
+    assert report(api)["projected_points"] == 63.7
+    assert report(api)["projection_delta"] == -11.7
+
+
+@pytest.mark.parametrize(("chip", "projected"), [("bboost", 64.0), ("3xc", 52.0)])
+def test_the_projection_applies_the_recommended_chip(
+    api, service, routes, tmp_path, chip, projected
+):
+    final_gameweek(routes)
+    save_run(tmp_path, chip=chip)
+
+    service.run_finalized()
+
+    assert report(api)["projected_points"] == projected
+
+
+def test_the_api_omits_all_player_projections_from_new_and_legacy_reports(
+    api, service, routes, tmp_path
+):
+    final_gameweek(routes)
+    save_run(tmp_path)
+    (tmp_path / "retrospectives.json").write_text(
+        json.dumps([{"gameweek": 12, "players": [{"player_id": 1, "projected_points": 9}]}])
+    )
+    service.run(GW)
+
+    assert "players" not in report(api, 12)
+    assert "players" not in report(api)
+    assert "players" not in api.post("/api/retrospectives/12/done").json()
 
 
 # ---- One per Gameweek, generation and review -------------------------------------------------
@@ -281,6 +351,52 @@ def test_catching_up_after_a_restart_starts_no_run_and_keeps_the_checkpoint(
         ]
 
 
+def test_upgrade_recalculates_saved_reports_and_keeps_done(api, service, routes, tmp_path):
+    final_gameweek(routes, rules=True)
+    save_run(tmp_path, pre_run_team=PRE_RUN_TEAM)
+    routes["/api/bootstrap-static/"]["events"].insert(
+        0, {"id": 12, "finished": True, "data_checked": True}
+    )
+    routes[f"/api/entry/{ENTRY}/event/12/picks/"] = routes[f"/api/entry/{ENTRY}/event/{GW}/picks/"]
+    routes["/api/event/12/live/"] = routes[f"/api/event/{GW}/live/"]
+    routes[f"/api/entry/{ENTRY}/history/"]["current"].append({"event": 12, "points": 40})
+    reviewed_at = "2026-11-16T10:00:00+00:00"
+    generated_at = "2026-11-15T10:00:00+00:00"
+    (tmp_path / "retrospectives.json").write_text(
+        json.dumps(
+            [
+                {"gameweek": 12, "actual_points": 39, "projected_points": 123, "reviewed_at": None},
+                {
+                    "gameweek": GW,
+                    "actual_points": 50,
+                    "projected_points": 250,
+                    "reviewed_at": reviewed_at,
+                    "generated_at": generated_at,
+                },
+            ]
+        )
+    )
+
+    service.run_finalized()
+
+    without_plan = report(api, 12)
+    assert without_plan["actual_points"] == 40
+    assert without_plan["projected_points"] is None
+    assert without_plan["projection_delta"] is None
+    assert state(api, 12) == "review"
+    updated = report(api)
+    assert (updated["projected_points"], updated["actual_points"], updated["projection_delta"]) == (
+        48.0,
+        52,
+        4.0,
+    )
+    assert updated["baseline_comparison"]["delta"] == -4
+    assert updated["reviewed_at"] == reviewed_at
+    assert updated["generated_at"] == generated_at
+    assert state(api) == "done"
+    assert service.run_finalized() == []
+
+
 @pytest.mark.parametrize("restart", [False, True])
 def test_final_results_produce_one_retrospective_notification(
     api, service, make_client, routes, tmp_path, restart
@@ -303,62 +419,6 @@ def test_final_results_produce_one_retrospective_notification(
     assert state(api) == "review"
 
 
-# ---- Lessons ---------------------------------------------------------------------------------
-
-
-def three_gameweeks_of_evidence(service, routes, tmp_path):
-    for gameweek in (11, 12, 13):
-        save_run(tmp_path, gameweek=gameweek, run_id=f"run-{gameweek}")
-        final_gameweek(routes, gameweek=gameweek)
-        service.run(gameweek)
-
-
-def test_generated_lessons_are_saved_with_the_retrospective_without_approval(
-    api, service, routes, tmp_path
-):
-    three_gameweeks_of_evidence(service, routes, tmp_path)
-
-    lessons = report(api)["lessons"]
-
-    assert [(item["id"], item["enabled"]) for item in lessons] == [("retro-position-3", True)]
-    assert api.get("/api/retrospectives").json()["lessons_enabled"] is True
-
-
-def test_the_lessons_setting_still_decides_whether_new_lessons_count(
-    api, service, routes, tmp_path
-):
-    from fpl_agent.workflow.store import AgentStore
-
-    AgentStore(tmp_path / "agent.db").set_setting("lessons_enabled", False)
-
-    three_gameweeks_of_evidence(service, routes, tmp_path)
-
-    assert [x["enabled"] for x in api.get("/api/retrospectives").json()["lessons"]] == [False]
-    assert api.get("/api/retrospectives").json()["lessons_enabled"] is False
-
-
-def test_a_switched_off_lesson_stays_off_when_derived_again(service, routes, tmp_path):
-    from fpl_agent.workflow.store import AgentStore
-
-    store = AgentStore(tmp_path / "agent.db")
-    store.save_lesson(Lesson("retro-position-3", "position", 3, -0.1, 3, 18, enabled=False))
-
-    three_gameweeks_of_evidence(service, routes, tmp_path)
-
-    assert [x.enabled for x in store.load_lessons()] == [False]
-
-
-def test_completing_an_older_gameweek_later_does_not_shorten_lessons(service, routes, tmp_path):
-    from fpl_agent.workflow.store import AgentStore
-
-    for gameweek in (11, 12, 13, 10):
-        save_run(tmp_path, gameweek=gameweek, run_id=f"run-{gameweek}")
-        final_gameweek(routes, gameweek=gameweek)
-        service.run(gameweek)
-
-    assert [x.expires_gw for x in AgentStore(tmp_path / "agent.db").load_lessons()] == [19]
-
-
 def test_the_narrative_is_stored_with_what_it_was_asked_and_never_asked_again(
     make_client, routes, tmp_path
 ):
@@ -367,7 +427,8 @@ def test_the_narrative_is_stored_with_what_it_was_asked_and_never_asked_again(
     class Narrator:
         def complete(self, prompt, *, system, schema, model):
             asked.append(prompt)
-            return BackendResult(json.dumps({"went_well": [], "went_wrong": [], "improve": []}))
+            note = {"text": "The headline held.", "cite": "headline"}
+            return BackendResult(json.dumps({"went_well": [note], "went_wrong": [], "improve": []}))
 
     config = RouterConfig({RETRO_NODE: NodeConfig((ProviderChoice("fake"),))})
     service = RetrospectiveService(
@@ -397,5 +458,5 @@ def test_the_narrative_is_stored_with_what_it_was_asked_and_never_asked_again(
 
     assert len(asked) == 1
     assert narrative["source"] == "llm"
-    assert narrative["prompt_version"] == "retrospective-v1"
+    assert narrative["prompt_version"] == "retrospective-v3"
     assert len(narrative["inputs_hash"]) == 64

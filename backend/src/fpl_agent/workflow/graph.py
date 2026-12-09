@@ -31,7 +31,7 @@ from fpl_agent.chips import ChipRules, UsedChip, load_used_chips
 from fpl_agent.chips import advise as advise_chips
 from fpl_agent.fpl_client import FplApiError, FplClient, FplRateLimited
 from fpl_agent.llm.backends import redact
-from fpl_agent.llm.router import TIME_BUDGET_NOTICE, Answers, Router
+from fpl_agent.llm.router import TIME_BUDGET_NOTICE, WEB_SEARCH_NODE, Answers, Router
 from fpl_agent.odds_api import MissingOddsApiKey
 from fpl_agent.plan import (
     LocksClashError,
@@ -57,7 +57,13 @@ from fpl_agent.progress import RUN_STAGE_BY_NODE, completed_percent, run_progres
 from fpl_agent.rules import gameweek_window
 from fpl_agent.run_data import Account, RunData
 from fpl_agent.shadow import DisabledOddsSource, OddsSource, ShadowLog, make_run_records
-from fpl_agent.shortlist import Reaction, apply_reactions, build_shortlist, reason_cards
+from fpl_agent.shortlist import Reaction, apply_reactions, build_shortlist
+from fpl_agent.shortlist.curation import PROMPT as CURATION_PROMPT
+from fpl_agent.shortlist.curation import Curation, curate_shortlist
+from fpl_agent.shortlist.dataset import PlayerDataset, build_player_dataset
+from fpl_agent.shortlist.experts import PROMPT as RESEARCH_PROMPT
+from fpl_agent.shortlist.experts import ExpertViews, research_experts
+from fpl_agent.shortlist.store import list_swipes
 from fpl_agent.snapshot import (
     GameweekNotOpenError,
     Snapshot,
@@ -78,7 +84,7 @@ from fpl_agent.workflow.checkpoint import (
 )
 from fpl_agent.workflow.explain import explain_plan
 from fpl_agent.workflow.interpret import LastGood, interpret_preferences
-from fpl_agent.workflow.lessons import apply_lessons
+from fpl_agent.workflow.lessons import Lesson, apply_lessons
 from fpl_agent.workflow.preferences import (
     HIT_EVIDENCE_DEFAULT_ON,
     HIT_EVIDENCE_SETTING,
@@ -150,6 +156,10 @@ class State(TypedDict, total=False):
     projections: dict[str, Any]
     lessons_applied: list[str]
     shortlist: list[dict[str, Any]]
+    # The checked expert views researched for this Run (shortlist.experts), kept until refreshed.
+    expert_views: dict[str, Any]
+    # Set by "Refresh expert views": the Shortlist stage searches again instead of reusing them.
+    refresh_experts: bool
     reactions: list[dict[str, Any]]
     waiting_for_swipes: bool
     waiting_for_strategy: bool
@@ -601,6 +611,46 @@ class RecommendationWorkflow:
         )
         return False
 
+    def refresh_expert_views(self, run_id: str) -> None:
+        """Search for expert advice again (spec A1). Research and curation rerun on the Run's
+        Snapshot and Projections; Swipes and any Plan are stale until they are recomputed. The
+        caller then drives the Run on with `run_started`."""
+        cfg: Any = {"configurable": {"thread_id": run_id}}
+        values = self.graph.get_state(cfg).values
+        run = self.store.get_run(run_id)
+        if run is None or not values or values.get("failure") or not values.get("projections"):
+            raise ValueError("this Run has no expert views to refresh")
+        _refuse_unverified_apply(values)
+        if not (values.get("waiting_for_swipes") or values.get("plan")):
+            raise ValueError("this Run is still working; refresh expert views when it pauses")
+        deadline = self._snap(values).rules.next_deadline
+        if deadline is not None and deadline <= self._now():
+            raise ValueError(f"Gameweek {values['gameweek']}'s Deadline has passed")
+        self._progress_done[run_id] = {"fetch data"}
+        # A changed input withdraws the Approval: the new Plan needs its own Approval and Apply.
+        run.status, run.approved, run.apply_outcome = "running", False, None
+        cfg["configurable"]["update_run"] = run.to_dict()
+        # Stored research answers would be served again for the same question: forget them.
+        answers = {
+            slot: answer
+            for slot, answer in (values.get("llm_answers") or {}).items()
+            if answer.get("node") != WEB_SEARCH_NODE
+        }
+        self._routers.pop(run_id, None)
+        self.graph.update_state(
+            cfg,
+            {
+                "apply_checkpoint": None,
+                "refresh_experts": True,
+                "llm_answers": answers,
+                "waiting_for_swipes": False,
+                "stale": ["swipes", *(["plan"] if values.get("plan") else [])],
+                "budget_started_at": self._now().isoformat(),
+                "budget_elapsed_s": 0.0,
+            },
+            as_node="lessons",
+        )
+
     def resolve_prior_retrospective(self, run_id: str, *, bypass: bool) -> None:
         cfg: Any = {"configurable": {"thread_id": run_id}}
         values = self.graph.get_state(cfg).values
@@ -751,6 +801,19 @@ class RecommendationWorkflow:
             },
             as_node=START,
         )
+
+    def with_live_stages(self, run: Run) -> Run:
+        """A running Run's stage map read from its checkpoint. The saved Run is written when
+        the Run pauses or ends, so between those its saved stage still names the last pause:
+        once Swipes are done, the Plan is current while it is being generated."""
+        if run.status != "running":
+            return run
+        state = self.graph.get_state({"configurable": {"thread_id": run.run_id}})
+        if not state.values:
+            return run  # History can outlive the active checkpoint.
+        run.stage, stages = stage_view(state.values, finished=not state.next)
+        run.stages = {str(k): str(v) for k, v in stages.items()}
+        return run
 
     def run_data(self, run_id: str) -> RunData | None:
         """The Snapshot and account this Run's Data stage kept; None before it finished."""
@@ -1340,16 +1403,17 @@ class RecommendationWorkflow:
         proj, _ = self.ahead.take(self._projection_job(s, to_plan_rules(s["rules"])))
         return {"projections": _proj_doc(proj)}
 
+    def _lesson_list(self, s: State) -> list[Lesson]:
+        if not self.store.get_setting("lessons_enabled", True):
+            return []
+        if self._retrospectives is not None and s.get("exclude_prior_retrospective"):
+            return list(self._retrospectives.lessons_excluding(self.store, s["gameweek"] - 1))
+        return self.store.load_lessons()
+
     def _lessons(self, s: State) -> State:
-        lessons = []
-        if self.store.get_setting("lessons_enabled", True):
-            if self._retrospectives is not None and s.get("exclude_prior_retrospective"):
-                lessons = self._retrospectives.lessons_excluding(self.store, s["gameweek"] - 1)
-            else:
-                lessons = self.store.load_lessons()
         proj, used = apply_lessons(
             _proj_from(s["projections"]),
-            lessons,
+            self._lesson_list(s),
             self._snap(s),
         )
         return {"projections": _proj_doc(proj), "lessons_applied": used}
@@ -1399,17 +1463,50 @@ class RecommendationWorkflow:
             ),
         )
 
-    def _shortlist_job(self, s: State) -> Job:
+    def _shortlist_job(self, s: State, experts: ExpertViews | None = None) -> Job:
+        """The Player dataset and code's Shortlist cards picked from it."""
         snap = self._snap(s)
         team = _team_from(s["team"])
-        points = {
-            pid: p.by_gameweek.get(snap.gameweek, 0.0)
-            for pid, p in _proj_from(s["projections"]).items()
-        }
+        projections = s["projections"]
+        rules = s.get("rules") or {}
+        applied = set(s.get("lessons_applied", []))
+        lessons = [le for le in self._lesson_list(s) if le.id in applied]
+        rejected = sorted(
+            {
+                swipe.player_id
+                for swipe in list_swipes(snap.gameweek, db_path=self.store.path)
+                if swipe.decision == "reject" and swipe.run_id != s["run_id"]
+            }
+        )
+        bans, locks = sorted(rules.get("bans", [])), sorted(rules.get("locks", []))
+        backing = experts.backing() if experts else None
+
+        def compute() -> tuple[PlayerDataset, list[dict[str, object]]]:
+            data = build_player_dataset(
+                snap,
+                team,
+                _proj_from(projections),
+                bans=bans,
+                rejected=rejected,
+                locks=locks,
+                lessons=lessons,
+                experts=backing,
+            )
+            return data, build_shortlist(snap, data)
+
         return Job(
             "shortlist",
-            (s["snapshot_path"], s["team"], points),
-            lambda: build_shortlist(snap, team, projected_points=points),
+            (
+                s["snapshot_path"],
+                s["team"],
+                projections,
+                bans,
+                rejected,
+                locks,
+                [asdict(le) for le in lessons],
+                None if experts is None else experts.to_doc(),
+            ),
+            compute,
         )
 
     def _plan_job(self, s: State, rules: dict[str, Any]) -> Job:
@@ -1470,7 +1567,7 @@ class RecommendationWorkflow:
             prefs = with_strategy(self.store.load_preferences(), values.get("strategy_override"))
             rules = merge_rules(prefs, {}, values["gameweek"])
             proj = self.ahead.prepare(self._projection_job(values, to_plan_rules(rules)))
-            adjusted: State = {**values, "projections": _proj_doc(proj)}
+            adjusted: State = {**values, "projections": _proj_doc(proj), "rules": rules}
             adjusted.update(self._lessons(adjusted))
             self.ahead.prepare(self._shortlist_job(adjusted))
             return ["shortlist"]
@@ -1480,18 +1577,42 @@ class RecommendationWorkflow:
         router = self._router(s)
         before = _calls(router)
         snap = self._snap(s)
-        prepared, _ = self.ahead.take(self._shortlist_job(s))
-        cards = [dict(card) for card in prepared]
-        notice = None
+        (dataset, prepared), _ = self.ahead.take(self._shortlist_job(s))
+        curation = Curation()
+        experts = ExpertViews.from_doc(s.get("expert_views"))
         if self._review_swipes:
-            cards, notice = reason_cards(
-                cards,
-                self._snap(s),
+            # Research once per Run (spec A1); only "Refresh expert views" searches again.
+            if s.get("refresh_experts") or not experts.researched:
+                experts = research_experts(
+                    dataset,
+                    router,
+                    today=self._now().date(),
+                    prompt_version=self._prompt_version_for(RESEARCH_PROMPT),
+                )
+            if experts.backing():
+                (dataset, prepared), _ = self.ahead.take(self._shortlist_job(s, experts))
+            curation = curate_shortlist(
+                snap,
+                dataset,
                 router,
-                prompt_version=self._prompt_version_for("shortlist-reasons"),
+                preferences=with_strategy(
+                    self.store.load_preferences(), s.get("strategy_override")
+                ),
+                lessons=self._lesson_list(s),
+                bans=s["rules"].get("bans", []),
+                prompt_version=self._prompt_version_for(CURATION_PROMPT),
             )
+        cards = _with_sources(prepared if curation.cards is None else curation.cards, experts)
+        self.store.save_player_dataset(
+            s["run_id"],
+            {
+                **dataset.to_doc(),
+                "curation": {"queries": curation.queries, "cards": cards},
+                "experts": experts.to_doc(),
+            },
+        )
         latency, rejections = _router_metrics(router, before)
-        run_notices = [f"Shortlist reasons use FPL data directly. {notice}"] if notice else []
+        run_notices = [f"Shortlist picked by code. {curation.notice}"] if curation.notice else []
         try:
             team = _team_from(s["team"])
             projections = _proj_from(s["projections"])
@@ -1521,6 +1642,12 @@ class RecommendationWorkflow:
                     fixture_odds=fixture_odds,
                     odds_usage=odds_usage,
                     clean_sheet_projection_terms=clean_sheet_terms,
+                    curated_ids=[int(str(card["player_id"])) for card in (curation.cards or [])],
+                    code_ids=[
+                        int(str(card["player_id"]))
+                        for card in prepared
+                        if card["category"] == "transfer"
+                    ],
                 )
             )
         except OSError as error:
@@ -1528,13 +1655,15 @@ class RecommendationWorkflow:
         shortlisted = {int(str(card["player_id"])) for card in cards}
         return {
             "shortlist": cards,
+            "expert_views": experts.to_doc(),
+            "refresh_experts": False,
             # After a Strategy change, keep the reactions to players still on the Shortlist.
             "reactions": [r for r in s.get("reactions", []) if r["player_id"] in shortlisted],
             "waiting_for_swipes": self._review_swipes,
             "swipes_review": "waiting" if self._review_swipes else "done",
             "stale": [stage for stage in s.get("stale", []) if stage != "swipes"],
             "paused_at": self._now().isoformat(),
-            "notices": _replace_notices(s, "Shortlist reasons", run_notices),
+            "notices": _replace_notices(s, "Shortlist ", run_notices),
             "llm_calls": _calls(router) - before,
             "llm_latency_s": latency,
             "grounding_rejections": rejections,
@@ -1673,6 +1802,11 @@ def _replace_notices(state: Mapping[str, Any], prefix: str, notices: list[str]) 
         *(notice for notice in state.get("notices", []) if not notice.startswith(prefix)),
         *notices,
     ]
+
+
+def _with_sources(cards: list[dict[str, Any]], experts: ExpertViews) -> list[dict[str, Any]]:
+    """Each card carries the named, linked sources behind his expert backing, if any."""
+    return [{**card, "experts": experts.sources(int(str(card["player_id"])))} for card in cards]
 
 
 def _kept_answers(router: Router | None) -> State:
@@ -1844,6 +1978,8 @@ def _pre_run_team(doc: dict[str, Any] | None) -> dict[str, Any] | None:
         "free_transfers": doc["free_transfers"],
         "transfers_made": doc["transfers_made"],
         "hit_points_per_transfer": doc["hit_points_per_transfer"],
+        "bank": doc["bank"],
+        "selling_prices": {str(player["id"]): player["selling_price"] for player in doc["players"]},
     }
 
 

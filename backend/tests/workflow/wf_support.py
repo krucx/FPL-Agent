@@ -13,7 +13,8 @@ from plan_helpers import owned_players, snapshot, universe
 
 
 class FakeBackend:
-    """Scripted backend: each item is a BackendResult or an exception to raise."""
+    """Scripted backend: each item is a BackendResult, an exception to raise, or a function
+    called at that point in the Run that returns one of those."""
 
     def __init__(self, name: str, script: list[object]) -> None:
         self.name = name
@@ -30,6 +31,8 @@ class FakeBackend:
     ) -> BackendResult:
         self.prompts.append(prompt)
         item = self.script.pop(0)
+        if callable(item):
+            item = item()
         if isinstance(item, Exception):
             raise item
         assert isinstance(item, BackendResult)
@@ -44,6 +47,16 @@ def word_name(pid: int) -> str:
 
 def league() -> list[dict[str, Any]]:
     return [dict(p, web_name=word_name(p["id"]), total_points=0) for p in owned_players(universe())]
+
+
+# Non-owned players who beat the owner's (ppg 5 against 4), so code picks transfer cards.
+TARGET_IDS = (25, 36, 42, 68)
+
+
+def league_with_targets() -> list[dict[str, Any]]:
+    return [
+        dict(p, form="5.0", points_per_game="5.0") if p["id"] in TARGET_IDS else p for p in league()
+    ]
 
 
 def league_snapshot(players: list[dict[str, Any]] | None = None) -> Snapshot:

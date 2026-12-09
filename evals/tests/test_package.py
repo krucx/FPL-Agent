@@ -148,7 +148,7 @@ def test_judge_scores_every_prompt_with_validated_dimensions_and_records_models(
     outputs = {
         "explain": "Plan explanation",
         "interpret": '{"risk_aversion": 0.4}',
-        "shortlist-reasons": '[{"reason":"good value"}]',
+        "shortlist-curation": '[{"reason":"good value"}]',
         "retrospective": "The Plan earned 42 points.",
     }
 
@@ -297,7 +297,7 @@ def test_judge_report_lists_reasons_models_and_recurring_fault_quotes():
     assert "| 2 | generator | judge | explain | 0.40 |" in report
     assert "Three most common faults" in report
     assert "The output misses the strategy detail." in report
-    assert "no judged output for interpret, retrospective, shortlist-reasons" in report
+    assert "no judged output for interpret, retrospective, shortlist-curation" in report
 
 
 def test_history_loader_reads_only_a_finished_gameweek_from_the_current_fpl_season(tmp_path):
@@ -417,25 +417,9 @@ def test_evaluation_rejects_call_caps_above_session_limit():
         )
 
 
-def test_history_replay_runs_recommendation_workflow_with_fake_router_and_selected_prompt(
-    tmp_path,
-):
-    import json
-
-    from fpl_agent.llm.backends import BackendResult
-    from fpl_agent.llm.router import NodeConfig, ProviderChoice, Router, RouterConfig
-    from fpl_agent.workflow.preferences import Preferences
-
-    from fpl_evals.runner import HistoryReplay, run_evaluation
-    from fpl_evals.workflow import WorkflowReplayEngine
-
-    class Backend:
-        def complete(self, prompt, *, system, schema, model):
-            assert model == "fake-model"
-            assert "Facts:" in prompt
-            return BackendResult(
-                json.dumps({"summary": "Plan based on provided facts", "risks": []})
-            )
+def _replay_history(extra: int = 0):
+    """Two finished Gameweeks of FPL history; `extra` adds players nobody owns."""
+    from fpl_evals.runner import HistoryReplay
 
     events = [
         {"id": 1, "finished": True, "deadline_time": "2026-08-01T10:00:00Z"},
@@ -448,7 +432,7 @@ def test_history_replay_runs_recommendation_workflow_with_fake_router_and_select
     points = {}
     minutes = {}
     position_by_player = {}
-    for player_id in range(1, 16):
+    for player_id in range(1, 16 + extra):
         position = 1 if player_id <= 2 else 2 if player_id <= 7 else 3 if player_id <= 12 else 4
         team = (player_id - 1) // 3 + 1
         elements.append(
@@ -470,7 +454,8 @@ def test_history_replay_runs_recommendation_workflow_with_fake_router_and_select
                 "total_points": 10,
             }
         )
-        picks.append({"element": player_id, "position": player_id})
+        if player_id <= 15:
+            picks.append({"element": player_id, "position": player_id})
         points[player_id] = player_id
         minutes[player_id] = 90
         position_by_player[player_id] = position
@@ -484,7 +469,7 @@ def test_history_replay_runs_recommendation_workflow_with_fake_router_and_select
             {"id": 3, "squad_select": 5, "squad_min_play": 2, "squad_max_play": 5},
             {"id": 4, "squad_select": 3, "squad_min_play": 1, "squad_max_play": 3},
         ],
-        "teams": [{"id": i, "name": f"Team{i}", "short_name": f"T{i}"} for i in range(1, 6)],
+        "teams": [{"id": i, "name": f"Team{i}", "short_name": f"T{i}"} for i in range(1, 8)],
         "game_settings": {
             "transfers_cap": 5,
             "squad_squadsize": 15,
@@ -521,7 +506,7 @@ def test_history_replay_runs_recommendation_workflow_with_fake_router_and_select
                 },
             ],
             "position_by_player": position_by_player,
-            "candidate_ids": list(range(1, 16)),
+            "candidate_ids": list(range(1, 16 + extra)),
             "player_history": {
                 pid: [
                     {
@@ -534,7 +519,7 @@ def test_history_replay_runs_recommendation_workflow_with_fake_router_and_select
                         "expected_assists": "0.1",
                     }
                 ]
-                for pid in range(1, 16)
+                for pid in range(1, 16 + extra)
             },
             "picks_before_gameweek": {"picks": picks},
             "entry_history_current": [{"event": 1, "bank": 0, "value": 750}],
@@ -550,6 +535,30 @@ def test_history_replay_runs_recommendation_workflow_with_fake_router_and_select
             "transfers_for_gameweek": [],
         },
     )
+    return history
+
+
+def test_history_replay_runs_recommendation_workflow_with_fake_router_and_selected_prompt(
+    tmp_path,
+):
+    import json
+
+    from fpl_agent.llm.backends import BackendResult
+    from fpl_agent.llm.router import NodeConfig, ProviderChoice, Router, RouterConfig
+    from fpl_agent.workflow.preferences import Preferences
+
+    from fpl_evals.runner import run_evaluation
+    from fpl_evals.workflow import WorkflowReplayEngine
+
+    class Backend:
+        def complete(self, prompt, *, system, schema, model):
+            assert model == "fake-model"
+            assert "Facts:" in prompt
+            return BackendResult(
+                json.dumps({"summary": "Plan based on provided facts", "risks": []})
+            )
+
+    history = _replay_history()
 
     def router_factory(*, model, call_cap):
         return Router(
@@ -723,3 +732,107 @@ def test_paired_prompt_report_uses_fake_judge_scores_and_grounding_counts():
     partial = render_prompt_comparison(results[:1])
     assert "| explain | 1 | v1 | 0.700 |" in partial
     assert "| explain | 0 | v2 | unavailable |" in partial
+
+
+def test_history_replay_scores_the_cards_the_curation_prompt_picks():
+    """The replay reviews Swipes so the live curation prompt runs, accepts every transfer
+    card, and hands the curated cards to the shortlist-curation judge."""
+    import json
+
+    from fpl_agent.llm.backends import BackendResult
+    from fpl_agent.llm.router import NodeConfig, ProviderChoice, Router, RouterConfig
+    from fpl_agent.workflow.preferences import Preferences
+
+    from fpl_evals.runner import run_evaluation
+    from fpl_evals.workflow import WorkflowReplayEngine
+
+    class Backend:
+        def complete(self, prompt, *, system, schema, model):
+            if "Shortlist cards" in system:
+                if "sql" in schema["properties"]:
+                    sql = (
+                        "SELECT player_id, name FROM players WHERE in_pool = 1 OR (owned = 1"
+                        " AND in_starting_xi = 0 AND proj_gw_1 > 0) ORDER BY player_id LIMIT 10"
+                    )
+                    return BackendResult(json.dumps({"sql": sql, "last_query": True}))
+                rows = json.loads(prompt.split("Query results: ", 1)[1].split("\n", 1)[0])
+                ids = [row[0] for row in rows[0]["rows"]]
+                cards = [
+                    {
+                        "player_id": pid,
+                        "reason": "In the Candidate pool.",
+                        "citations": [{"round": 1, "row": i}],
+                    }
+                    for i, pid in enumerate(ids, 1)
+                ]
+                return BackendResult(json.dumps({"cards": cards}))
+            return BackendResult(json.dumps({"summary": "Plan based on facts", "risks": []}))
+
+    def router_factory(*, model, call_cap):
+        chain = NodeConfig((ProviderChoice("fake", model),))
+        return Router(
+            {"fake": Backend()},
+            RouterConfig({"explain_plan": chain, "curate_shortlist": chain}, call_cap),
+        )
+
+    history = _replay_history(extra=3)
+    engine = WorkflowReplayEngine(preferences=Preferences())
+    router = router_factory(model="fake-model", call_cap=40)
+
+    observation = engine(history, router, prompt_version="explain-v1", dry_run=True)
+
+    versions = {record.prompt_version for record in router.records}
+    assert "shortlist-curation-v1" in versions
+    assert "shortlist-reasons-v1" not in versions
+    assert "shortlist-reasons" not in observation.prompt_outputs
+    curated = json.loads(observation.prompt_outputs["shortlist-curation"])
+    transfers = [c["player_id"] for c in curated["cards"] if c["category"] == "transfer"]
+    assert transfers == [16, 17, 18]
+    assert {c["reason"] for c in curated["cards"]} == {"In the Candidate pool."}
+    assert curated["queries"][0]["sql"].startswith("SELECT player_id")
+    # The accepted cards may be bought: Swipes do not end the replay before a Plan.
+    assert observation.plan["starting_xi"]
+
+    result = run_evaluation(
+        history,
+        prompt_version="explain-v1",
+        model="fake-model",
+        replay=engine,
+        router_factory=router_factory,
+    )
+    assert result.llm_calls >= 3
+
+
+def test_code_picked_cards_are_not_judged_as_the_curation_prompt():
+    from fpl_agent.llm.backends import BackendResult
+    from fpl_agent.llm.router import NodeConfig, ProviderChoice, Router, RouterConfig
+    from fpl_agent.workflow.preferences import Preferences
+
+    from fpl_evals.workflow import WorkflowReplayEngine
+
+    class Backend:
+        def complete(self, prompt, *, system, schema, model):
+            return BackendResult('{"summary": "Plan based on facts", "risks": []}')
+
+    router = Router(
+        {"fake": Backend()},
+        RouterConfig({"explain_plan": NodeConfig((ProviderChoice("fake", "m"),))}, 40),
+    )
+
+    observation = WorkflowReplayEngine(preferences=Preferences())(
+        _replay_history(extra=3), router, prompt_version="explain-v1", dry_run=True
+    )
+
+    assert "shortlist-curation" not in observation.prompt_outputs
+
+
+def test_the_eval_router_never_searches_the_web_for_a_past_gameweek(tmp_path):
+    """ADR 0004: a replay sees only what was known before its Deadline, so research is off."""
+    from fpl_agent.llm.router import WEB_SEARCH_NODE
+
+    from fpl_evals.cli import _router_factory
+
+    router = _router_factory(tmp_path, tracer=None)(model="sonnet", call_cap=40)
+
+    assert WEB_SEARCH_NODE not in router.config.nodes
+    assert "curate_shortlist" in router.config.nodes

@@ -27,6 +27,9 @@ from fpl_agent.llm.backends import Backend, BackendError, ProviderStatus, UsageL
 from fpl_agent.telemetry import llm_cost, record_llm_metrics
 
 MAX_GROUNDING_ATTEMPTS = 2
+# The one node whose calls may use web search (ADR 0002, ADR 0011); every other node has no tools.
+WEB_SEARCH_NODE = "research_experts"
+
 TIME_BUDGET_NOTICE = (
     "The Run's time budget for LLM calls was used up. Start a fresh Run to try again."
 )
@@ -248,7 +251,10 @@ class Router:
                 data: Any = None
                 text = ""
                 try:
-                    res = backend.complete(prompt, system=system, schema=schema, model=choice.model)
+                    extra = {"web_search": True} if node == WEB_SEARCH_NODE else {}
+                    res = backend.complete(
+                        prompt, system=system, schema=schema, model=choice.model, **extra
+                    )
                     text, tokens = res.text, (res.input_tokens, res.output_tokens)
                     data = _parse(text, schema)
                     outcome = "ok"

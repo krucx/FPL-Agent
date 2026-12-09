@@ -37,6 +37,7 @@ from fpl_agent.run_data import Account, RunData, read_signed_account
 from fpl_agent.shadow import OddsSource
 from fpl_agent.shortlist import Reaction
 from fpl_agent.shortlist.curation import NODE as CURATION_NODE
+from fpl_agent.shortlist.experts import NODE as RESEARCH_NODE
 from fpl_agent.snapshot import Snapshot, SnapshotStore
 from fpl_agent.workflow.checkpoint import ApplyCheckpoint
 from fpl_agent.workflow.explain import NODE as EXPLAIN_NODE
@@ -66,6 +67,7 @@ DEFAULT_LLM_CONFIG: dict[str, Any] = {
     "nodes": {
         INTERPRET_NODE: DEFAULT_CHAIN,
         CURATION_NODE: DEFAULT_CHAIN,
+        RESEARCH_NODE: DEFAULT_CHAIN,
         EXPLAIN_NODE: DEFAULT_CHAIN,
         RETRO_NODE: DEFAULT_CHAIN,
     },
@@ -87,6 +89,7 @@ def default_router_factory(data_dir: Path, *, tracer: Tracer | None = None) -> C
         nodes = raw.setdefault("nodes", {})
         nodes.setdefault(RETRO_NODE, DEFAULT_CHAIN)
         nodes.setdefault(CURATION_NODE, nodes.get("shortlist_reasons", DEFAULT_CHAIN))
+        nodes.setdefault(RESEARCH_NODE, DEFAULT_CHAIN)
         raw.pop("backend_order", None)
         return Router(backends, config_from_dict(raw), tracer=tracer)
 
@@ -387,6 +390,18 @@ class WorkflowService:
             waiting = self.workflow.choose_strategy(run_id, override, bypass=bypass)
             work = self.workflow.resume if waiting else self.workflow.run_started
             self._dispatch(lease, lambda: work(run_id))
+        except BaseException:
+            lease.close()
+            raise
+        return self.store.get_run(run_id).to_view()  # type: ignore[union-attr]
+
+    def refresh_expert_views(self, run_id: str) -> dict[str, Any]:
+        """Search for expert advice again, then rebuild the Shortlist; Swipes and the Plan are
+        stale until recomputed."""
+        lease = self.store.acquire_execution()
+        try:
+            self.workflow.refresh_expert_views(run_id)
+            self._dispatch(lease, lambda: self.workflow.run_started(run_id))
         except BaseException:
             lease.close()
             raise

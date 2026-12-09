@@ -10,7 +10,7 @@ The scheduler starts the main Run at the configured lead time (24 hours by defau
 
 ## 3. Memory and reasoning
 
-**Deterministic code** compares the old and current signatures, starts the re-check using the original rules, records milestone state in `data/schedule.json`, and produces schedule events. Urgent events appear in the backend logs. [In-app notifications](gameweek-workflow.md#3-progress-and-recovery) cover Run outcomes and Retrospectives, not these schedule events. The scheduler may continue an overdue Swipe Run. It makes no LLM decisions itself. A re-check starts the normal Gameweek workflow and its prompts. Every FPL write requires Approval and a separate [Apply](apply.md) confirmation.
+**Deterministic code** compares the old and current signatures, starts the re-check using the original rules, records milestone state in `data/schedule.json`, and produces schedule events. Urgent events appear in the backend logs. [In-app notifications](gameweek-workflow.md#3-progress-and-recovery) cover Run outcomes and Retrospectives, not these schedule events. The scheduler may continue an overdue Swipe Run. It makes no LLM decisions itself. A re-check starts the normal Gameweek workflow and its prompts, so it searches the web for expert views again (the `research-experts` step, see [Swipe review](swipe-review.md)), reruns card curation on the fresh data, and leaves the Swipes of the new Run waiting for the owner. Every FPL write requires Approval and a separate [Apply](apply.md) confirmation.
 
 ```mermaid
 flowchart LR
@@ -22,7 +22,7 @@ flowchart LR
   S -->|owner clicks| E
   E --> F[Notify when Plan is ready]
   F --> G{Deadline minus 3h: planned status or target price changed?}
-  G -->|yes| H[Start re-check Run with original rules]
+  G -->|yes| H[Start re-check Run with original rules; research and curation rerun]
   G -->|no| I[Keep current Plan]
   H --> J{Unapproved at reminder time?}
   I --> J

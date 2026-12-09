@@ -31,7 +31,7 @@ from fpl_agent.chips import ChipRules, UsedChip, load_used_chips
 from fpl_agent.chips import advise as advise_chips
 from fpl_agent.fpl_client import FplApiError, FplClient, FplRateLimited
 from fpl_agent.llm.backends import redact
-from fpl_agent.llm.router import TIME_BUDGET_NOTICE, Answers, Router
+from fpl_agent.llm.router import TIME_BUDGET_NOTICE, WEB_SEARCH_NODE, Answers, Router
 from fpl_agent.odds_api import MissingOddsApiKey
 from fpl_agent.plan import (
     LocksClashError,
@@ -61,6 +61,8 @@ from fpl_agent.shortlist import Reaction, apply_reactions, build_shortlist
 from fpl_agent.shortlist.curation import PROMPT as CURATION_PROMPT
 from fpl_agent.shortlist.curation import Curation, curate_shortlist
 from fpl_agent.shortlist.dataset import PlayerDataset, build_player_dataset
+from fpl_agent.shortlist.experts import PROMPT as RESEARCH_PROMPT
+from fpl_agent.shortlist.experts import ExpertViews, research_experts
 from fpl_agent.shortlist.store import list_swipes
 from fpl_agent.snapshot import (
     GameweekNotOpenError,
@@ -154,6 +156,10 @@ class State(TypedDict, total=False):
     projections: dict[str, Any]
     lessons_applied: list[str]
     shortlist: list[dict[str, Any]]
+    # The checked expert views researched for this Run (shortlist.experts), kept until refreshed.
+    expert_views: dict[str, Any]
+    # Set by "Refresh expert views": the Shortlist stage searches again instead of reusing them.
+    refresh_experts: bool
     reactions: list[dict[str, Any]]
     waiting_for_swipes: bool
     waiting_for_strategy: bool
@@ -604,6 +610,46 @@ class RecommendationWorkflow:
             as_node="strategy_review",
         )
         return False
+
+    def refresh_expert_views(self, run_id: str) -> None:
+        """Search for expert advice again (spec A1). Research and curation rerun on the Run's
+        Snapshot and Projections; Swipes and any Plan are stale until they are recomputed. The
+        caller then drives the Run on with `run_started`."""
+        cfg: Any = {"configurable": {"thread_id": run_id}}
+        values = self.graph.get_state(cfg).values
+        run = self.store.get_run(run_id)
+        if run is None or not values or values.get("failure") or not values.get("projections"):
+            raise ValueError("this Run has no expert views to refresh")
+        _refuse_unverified_apply(values)
+        if not (values.get("waiting_for_swipes") or values.get("plan")):
+            raise ValueError("this Run is still working; refresh expert views when it pauses")
+        deadline = self._snap(values).rules.next_deadline
+        if deadline is not None and deadline <= self._now():
+            raise ValueError(f"Gameweek {values['gameweek']}'s Deadline has passed")
+        self._progress_done[run_id] = {"fetch data"}
+        # A changed input withdraws the Approval: the new Plan needs its own Approval and Apply.
+        run.status, run.approved, run.apply_outcome = "running", False, None
+        cfg["configurable"]["update_run"] = run.to_dict()
+        # Stored research answers would be served again for the same question: forget them.
+        answers = {
+            slot: answer
+            for slot, answer in (values.get("llm_answers") or {}).items()
+            if answer.get("node") != WEB_SEARCH_NODE
+        }
+        self._routers.pop(run_id, None)
+        self.graph.update_state(
+            cfg,
+            {
+                "apply_checkpoint": None,
+                "refresh_experts": True,
+                "llm_answers": answers,
+                "waiting_for_swipes": False,
+                "stale": ["swipes", *(["plan"] if values.get("plan") else [])],
+                "budget_started_at": self._now().isoformat(),
+                "budget_elapsed_s": 0.0,
+            },
+            as_node="lessons",
+        )
 
     def resolve_prior_retrospective(self, run_id: str, *, bypass: bool) -> None:
         cfg: Any = {"configurable": {"thread_id": run_id}}
@@ -1404,7 +1450,7 @@ class RecommendationWorkflow:
             ),
         )
 
-    def _shortlist_job(self, s: State) -> Job:
+    def _shortlist_job(self, s: State, experts: ExpertViews | None = None) -> Job:
         """The Player dataset and code's Shortlist cards picked from it."""
         snap = self._snap(s)
         team = _team_from(s["team"])
@@ -1420,6 +1466,7 @@ class RecommendationWorkflow:
             }
         )
         bans, locks = sorted(rules.get("bans", [])), sorted(rules.get("locks", []))
+        backing = experts.backing() if experts else None
 
         def compute() -> tuple[PlayerDataset, list[dict[str, object]]]:
             data = build_player_dataset(
@@ -1430,6 +1477,7 @@ class RecommendationWorkflow:
                 rejected=rejected,
                 locks=locks,
                 lessons=lessons,
+                experts=backing,
             )
             return data, build_shortlist(snap, data)
 
@@ -1443,6 +1491,7 @@ class RecommendationWorkflow:
                 rejected,
                 locks,
                 [asdict(le) for le in lessons],
+                None if experts is None else experts.to_doc(),
             ),
             compute,
         )
@@ -1517,7 +1566,18 @@ class RecommendationWorkflow:
         snap = self._snap(s)
         (dataset, prepared), _ = self.ahead.take(self._shortlist_job(s))
         curation = Curation()
+        experts = ExpertViews.from_doc(s.get("expert_views"))
         if self._review_swipes:
+            # Research once per Run (spec A1); only "Refresh expert views" searches again.
+            if s.get("refresh_experts") or not experts.researched:
+                experts = research_experts(
+                    dataset,
+                    router,
+                    today=self._now().date(),
+                    prompt_version=self._prompt_version_for(RESEARCH_PROMPT),
+                )
+            if experts.backing():
+                (dataset, prepared), _ = self.ahead.take(self._shortlist_job(s, experts))
             curation = curate_shortlist(
                 snap,
                 dataset,
@@ -1529,12 +1589,13 @@ class RecommendationWorkflow:
                 bans=s["rules"].get("bans", []),
                 prompt_version=self._prompt_version_for(CURATION_PROMPT),
             )
-        cards = prepared if curation.cards is None else curation.cards
+        cards = _with_sources(prepared if curation.cards is None else curation.cards, experts)
         self.store.save_player_dataset(
             s["run_id"],
             {
                 **dataset.to_doc(),
                 "curation": {"queries": curation.queries, "cards": cards},
+                "experts": experts.to_doc(),
             },
         )
         latency, rejections = _router_metrics(router, before)
@@ -1581,6 +1642,8 @@ class RecommendationWorkflow:
         shortlisted = {int(str(card["player_id"])) for card in cards}
         return {
             "shortlist": cards,
+            "expert_views": experts.to_doc(),
+            "refresh_experts": False,
             # After a Strategy change, keep the reactions to players still on the Shortlist.
             "reactions": [r for r in s.get("reactions", []) if r["player_id"] in shortlisted],
             "waiting_for_swipes": self._review_swipes,
@@ -1726,6 +1789,11 @@ def _replace_notices(state: Mapping[str, Any], prefix: str, notices: list[str]) 
         *(notice for notice in state.get("notices", []) if not notice.startswith(prefix)),
         *notices,
     ]
+
+
+def _with_sources(cards: list[dict[str, Any]], experts: ExpertViews) -> list[dict[str, Any]]:
+    """Each card carries the named, linked sources behind his expert backing, if any."""
+    return [{**card, "experts": experts.sources(int(str(card["player_id"])))} for card in cards]
 
 
 def _kept_answers(router: Router | None) -> State:

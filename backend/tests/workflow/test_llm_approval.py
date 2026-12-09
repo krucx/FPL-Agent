@@ -14,7 +14,7 @@ from fpl_agent.api import create_app
 from fpl_agent.applier import FplAccountReader, MissingCredentials
 from fpl_agent.llm.backends import ClaudeCodeBackend, CodexBackend
 from fpl_agent.shadow import DisabledOddsSource, ShadowLog
-from plan_helpers import OWNED_IDS, team
+from plan_helpers import OWNED_IDS, fixtures, snapshot, team
 
 FAKE_CLI = r"""
 import json
@@ -33,20 +33,25 @@ if "--json-schema" in args:
 if "--output-schema" in args:
     schema = json.loads(Path(args[args.index("--output-schema") + 1]).read_text())
 fields = schema.get("properties", {})
-piece = {"sql": "query", "cards": "curate",
+piece = {"views": "research", "sql": "query", "cards": "curate",
          "summary": "explain", "risk_aversion": "interpret"}
 asked = [name for field, name in piece.items() if field in fields]
 if asked:
     with Path(os.environ["FPL_TEST_CLI_MODE"]).with_name("cli-calls").open("a") as log:
         log.write(asked[0] + "\n")
-if "sql" in fields or "cards" in fields:
-    if claude:
-        assert args[args.index("--tools") + 1] == "" and "--strict-mcp-config" in args
-    else:
-        assert "--ignore-user-config" in args
-        assert 'web_search="disabled"' in args
-        assert all(tool in args for tool in ("shell_tool", "unified_exec", "apps"))
-if "sql" in fields:
+searching = "views" in fields  # only the research node may search the web
+if claude:
+    assert args[args.index("--tools") + 1] == ("WebSearch" if searching else "")
+    assert "--strict-mcp-config" in args
+else:
+    assert "--ignore-user-config" in args
+    assert ('web_search="live"' if searching else 'web_search="disabled"') in args
+    assert all(tool in args for tool in ("shell_tool", "unified_exec", "apps"))
+if searching:
+    if mode == "research_failed":
+        sys.exit("CLI failed. Private diagnostic.")
+    response = json.loads(os.environ.get("FPL_TEST_EXPERT_VIEWS", '{"views": []}'))
+elif "sql" in fields:
     if mode == "shortlist_failed":
         sys.exit("CLI failed. Private diagnostic.")
     limit = "" if mode == "three_rounds" else " LIMIT 5"
@@ -129,6 +134,15 @@ def approval_run(tmp_path, monkeypatch, request):
         else None
     )
     snap = league_snapshot(players)
+    if getattr(request, "param", None) == "easy_c01":
+        # Club C01 has easy fixtures, so a fixtures claim about its players holds.
+        easy = [
+            {**f, "team_h_difficulty": 2, "team_a_difficulty": 2}
+            if 1 in (f["team_h"], f["team_a"])
+            else f
+            for f in fixtures()
+        ]
+        snap = snapshot(players, easy)
     owned = team()
     (tmp_path / "team.json").write_text(
         json.dumps(
@@ -196,7 +210,7 @@ def test_shortlist_curation_uses_three_capped_query_rounds_and_saves_the_evidenc
     assert [card["player_id"] for card in audit["cards"]] == [
         row[0] for row in audit["queries"][2]["rows"][:5]
     ]
-    assert plan["llm_calls"] == 6
+    assert plan["llm_calls"] == 7  # interpret, research, 3 queries, cards, explain
     assert warnings == []
 
 
@@ -305,11 +319,11 @@ def test_approval_names_the_explanation_failure_and_how_to_recover(
 def test_call_budget_carries_past_the_swipes_pause(approval_run):
     client, run_id, _ = approval_run
     settings = client.get("/api/settings").json()
-    assert client.put("/api/settings", json={**settings, "call_cap": 3}).is_success
+    assert client.put("/api/settings", json={**settings, "call_cap": 4}).is_success
 
     _, plan, warnings = _recompute_plan(client, run_id)
 
-    assert plan["llm_calls"] == 3
+    assert plan["llm_calls"] == 4
     assert len(warnings) == 1
     assert "call cap was used up" in warnings[0]
     assert "raise the call cap in Settings" in warnings[0]
@@ -333,3 +347,125 @@ def test_an_alternate_provider_can_ground_the_shortlist(approval_run):
 
     assert swipes["shortlist"][0]["reason"] == "Costs £4.5m."
     assert warnings == []
+
+
+def _view(expert, link, players, *, published="2026-12-03", claim="fixtures"):
+    return {
+        "expert": expert,
+        "publisher": f"{expert} Weekly",
+        "link": link,
+        "published": published,
+        "readable": True,
+        "picks": [
+            {"player": name, "club": club, "reasons": [{"claim": claim, "text": "easy run"}]}
+            for name, club in players
+        ],
+    }
+
+
+EXPERT_VIEWS = {
+    "views": [
+        _view("Ann", "https://ann.example/gw15", [("Kamson", "C01"), ("Kbeson", "C03")]),
+        _view("Bob", "https://bob.example/gw15", [("Kamson", "C01"), ("Kanson", "C01")]),
+        _view("Old", "https://old.example/gw13", [("Kamson", "C01")], published="2026-11-20"),
+    ]
+}
+
+
+@pytest.mark.parametrize("approval_run", ["easy_c01"], indirect=True)
+def test_expert_views_are_checked_stored_with_the_run_and_shown_on_cards(approval_run, monkeypatch):
+    client, run_id, _ = approval_run
+    monkeypatch.setenv("FPL_TEST_EXPERT_VIEWS", json.dumps(EXPERT_VIEWS))
+
+    swipes, _, _ = _recompute_plan(client, run_id)
+    stored = client.get(f"/api/runs/{run_id}/player-dataset").json()
+
+    experts = stored["experts"]
+    assert experts["researched"] is True
+    assert [v["expert"] for v in experts["views"]] == ["Ann", "Bob"]
+    (dropped,) = experts["dropped"]
+    assert dropped["name"] == "Kbeson" and dropped["expert"] == "Ann"
+    assert "easy run" in dropped["why"] and dropped["link"] == "https://ann.example/gw15"
+    assert [s["expert"] for s in experts["skipped"]] == ["Old"]
+    # Kept views are Player dataset columns: two independent experts back Kamson only.
+    columns = [c["name"] for c in stored["columns"]]
+    by_player = {row[columns.index("player_id")]: row for row in stored["rows"]}
+    assert by_player[12][columns.index("expert_count")] == 2
+    assert by_player[13][columns.index("expert_count")] == 0
+    # Cards name their sources with links; players without two experts have none.
+    cards = {card["player_id"]: card for card in swipes["shortlist"]}
+    assert [(s["expert"], s["link"]) for s in cards[12]["experts"]] == [
+        ("Ann", "https://ann.example/gw15"),
+        ("Bob", "https://bob.example/gw15"),
+    ]
+    assert all(card["experts"] == [] for pid, card in cards.items() if pid != 12)
+
+
+def test_failed_research_leaves_cards_without_expert_input(approval_run):
+    client, run_id, mode = approval_run
+    mode.write_text("research_failed")
+
+    swipes, plan, _ = _recompute_plan(client, run_id)
+    stored = client.get(f"/api/runs/{run_id}/player-dataset").json()
+
+    assert stored["experts"]["researched"] is False and stored["experts"]["notice"]
+    assert swipes["shortlist"] and all(card["experts"] == [] for card in swipes["shortlist"])
+    assert all(card["picked_by"] == "llm" for card in swipes["shortlist"])  # data and Lessons only
+    assert plan["status"] == "done"
+
+
+@pytest.mark.parametrize("approval_run", ["easy_c01"], indirect=True)
+def test_refresh_expert_views_searches_again_and_marks_swipes_and_plan_stale(
+    approval_run, monkeypatch
+):
+    client, run_id, _ = approval_run
+    monkeypatch.setenv("FPL_TEST_EXPERT_VIEWS", json.dumps({"views": []}))
+    swipes, plan, _ = _recompute_plan(client, run_id)
+    log = client.app.state.data_dir / "cli-calls"
+    researched = log.read_text().split().count("research")
+    assert researched == 1
+    assert client.get(f"/api/runs/{run_id}/player-dataset").json()["experts"]["views"] == []
+    assert all(card["experts"] == [] for card in swipes["shortlist"])
+
+    # A Strategy change reuses the stored research: it is made once per Run.
+    assert client.post(f"/api/runs/{run_id}/strategy", json={}).is_success
+    _wait_for_stage(client, run_id, "swipes")
+    assert log.read_text().split().count("research") == researched
+
+    monkeypatch.setenv("FPL_TEST_EXPERT_VIEWS", json.dumps(EXPERT_VIEWS))
+    assert client.post(f"/api/runs/{run_id}/expert-views/refresh").is_success
+    refreshed = _wait_for_stage(client, run_id, "swipes")
+
+    assert log.read_text().split().count("research") == researched + 1
+    assert [
+        v["expert"]
+        for v in client.get(f"/api/runs/{run_id}/player-dataset").json()["experts"]["views"]
+    ] == ["Ann", "Bob"]
+    assert refreshed["stages"]["swipes"] == "waiting" and refreshed["stages"]["plan"] == "stale"
+    cards = {card["player_id"]: card for card in refreshed["shortlist"]}
+    assert len(cards[12]["experts"]) == 2
+
+
+def test_refresh_expert_views_needs_a_run_that_has_paused(approval_run):
+    client, run_id, _ = approval_run
+    assert client.post(f"/api/runs/{run_id}/expert-views/refresh").status_code == 409
+    assert client.post("/api/runs/unknown/expert-views/refresh").status_code == 409
+
+
+@pytest.mark.parametrize("approval_run", ["easy_c01"], indirect=True)
+def test_the_scheduled_recheck_reruns_research_and_curation(approval_run, monkeypatch):
+    client, run_id, _ = approval_run
+    _recompute_plan(client, run_id)
+    log = client.app.state.data_dir / "cli-calls"
+    before = log.read_text().split()
+    monkeypatch.setenv("FPL_TEST_EXPERT_VIEWS", json.dumps(EXPERT_VIEWS))
+
+    # The scheduler starts a Run with the saved rules, exactly as app.py wires its recheck.
+    rules = client.get(f"/api/runs/{run_id}").json()["rules"]
+    recheck_id = client.app.state.workflow.start_run(rules_override=dict(rules))
+    _wait_for_stage(client, recheck_id, "swipes")
+
+    added = log.read_text().split()[len(before) :]
+    assert "research" in added and "curate" in added
+    stored = client.get(f"/api/runs/{recheck_id}/player-dataset").json()
+    assert stored["experts"]["researched"] and stored["experts"]["views"]

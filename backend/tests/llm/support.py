@@ -48,8 +48,17 @@ class FakeBackend:
         system: str | None,
         schema: dict[str, object] | None,
         model: str | None,
+        web_search: bool = False,
     ) -> BackendResult:
-        self.calls.append({"prompt": prompt, "system": system, "schema": schema, "model": model})
+        self.calls.append(
+            {
+                "prompt": prompt,
+                "system": system,
+                "schema": schema,
+                "model": model,
+                "web_search": web_search,
+            }
+        )
         item = self.script.pop(0)
         if isinstance(item, Exception):
             raise item

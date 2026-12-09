@@ -184,6 +184,7 @@ def to_plan_rules(rules: Rules) -> PlanRules:
         bans=frozenset(rules["bans"]),
         formation={int(p): (lo, hi) for p, (lo, hi) in rules["formation"].items()},
         accepted=frozenset(rules.get("accepted", [])),
+        buy_only_accepted=True,
         start_preferences=frozenset(rules.get("start_preferences", [])),
     )
 

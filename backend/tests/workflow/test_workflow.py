@@ -390,18 +390,24 @@ def test_finished_plan_reopens_deterministically_without_an_llm_call(tmp_path: P
 
     clock = [TAKEN]
     wf = make_workflow(
-        tmp_path, [reply(GOOD_EXPLANATION)], review_swipes=True, now=lambda: clock[0]
+        tmp_path,
+        [reply(GOOD_EXPLANATION)],
+        snap=league_snapshot(league_with_targets()),
+        review_swipes=True,
+        now=lambda: clock[0],
     )
     paused = wf.run()
-    finished = wf.submit_swipes(paused.run_id, [])
+    # Accepting 25 lets the Plan buy him, so rejecting him later changes the Plan.
+    finished = wf.submit_swipes(paused.run_id, [Reaction(25, "accept")])
     assert finished.status == "done" and finished.plan
+    assert any(t["in_id"] == 25 for t in finished.plan["transfers"])
     calls_before = finished.llm_calls
 
-    changed = wf.reopen_swipes(paused.run_id, [Reaction(18, "reject")])
-    repeated = wf.reopen_swipes(paused.run_id, [Reaction(18, "reject")])
+    changed = wf.reopen_swipes(paused.run_id, [Reaction(25, "reject")])
+    repeated = wf.reopen_swipes(paused.run_id, [Reaction(25, "reject")])
 
     assert changed.plan == repeated.plan
-    assert changed.rules and 18 in changed.rules["bans"]
+    assert changed.rules and 25 in changed.rules["bans"]
     assert changed.explanation and changed.explanation["source"] == "deterministic"
     assert changed.llm_calls == repeated.llm_calls == calls_before
     assert changed.plan is not None
@@ -415,7 +421,7 @@ def test_every_transfer_swipe_reaches_the_resulting_plan(tmp_path: Path, kind: s
     paused = wf.run()
     result = wf.submit_swipes(paused.run_id, [Reaction(18, kind)])
 
-    assert result.status == "done" and result.plan is not None
+    assert result.status == "done" and result.plan is not None, result.failure
     squad = set(result.plan["starting_xi"] + result.plan["bench"])
     if kind == "accept":
         assert 18 in result.rules["accepted"]
@@ -649,3 +655,20 @@ def test_the_evidence_margin_is_in_the_run_rules_and_the_setting_turns_it_off(
     off = make_workflow(tmp_path / "off", [reply(NO_OPINION), reply(GOOD_EXPLANATION)], store=store)
     assert off.run().status == "done"
     assert to_plan_rules(off.store.latest_run().rules).hit_evidence_margin == 0.0
+
+
+def test_a_run_buys_only_what_the_owner_accepted(tmp_path: Path) -> None:
+    from fpl_agent.shortlist import Reaction
+
+    snap = league_snapshot(league_with_targets())
+    wf = make_workflow(tmp_path, [reply(GOOD_EXPLANATION)], snap=snap, review_swipes=True)
+    paused = wf.run()
+    skipped = wf.submit_swipes(paused.run_id, [Reaction(25, "skip")])
+    assert skipped.plan is not None and skipped.plan["transfers"] == []
+    assert skipped.plan["banking"] == "roll"
+
+    wf2 = make_workflow(tmp_path / "b", [reply(GOOD_EXPLANATION)], snap=snap, review_swipes=True)
+    paused2 = wf2.run()
+    accepted = wf2.submit_swipes(paused2.run_id, [Reaction(25, "accept")])
+    assert accepted.plan is not None
+    assert [t["in_id"] for t in accepted.plan["transfers"]] == [25]

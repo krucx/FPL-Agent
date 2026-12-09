@@ -147,6 +147,7 @@ def test_fixture_grid_marks_blank_and_double_gameweeks(tmp_path):
     assert {"opponent", "home", "difficulty"} <= one.keys()
 
 
+@pytest.mark.usefixtures("accepted_target")
 def test_plan_diff_has_transfers_prices_bank_hit_and_comparison(client):
     plan = open_review(client)["plan"]
     assert plan["transfers"], "the star forward should be bought"
@@ -187,6 +188,7 @@ def refused_approval(client, plan_id):
     return response.json()["detail"]
 
 
+@pytest.mark.usefixtures("accepted_target")
 def test_approval_is_refused_when_a_target_price_rises(tmp_path):
     client = TestClient(create_app(tmp_path), base_url="http://localhost")
     write_data(tmp_path)
@@ -207,6 +209,7 @@ def test_approval_is_refused_when_a_target_price_rises(tmp_path):
     assert schedule_state["plan_changed"] is True
 
 
+@pytest.mark.usefixtures("accepted_target")
 def test_approval_refetches_data_at_the_boundary(tmp_path):
     write_data(tmp_path)
     current = [snapshot(owned_players(universe()) + [STAR])]
@@ -233,6 +236,7 @@ def test_approval_refetches_data_at_the_boundary(tmp_path):
         {"chance_of_playing_next_round": 90},  # the chance alone
     ],
 )
+@pytest.mark.usefixtures("accepted_target")
 def test_approval_shows_any_availability_change(tmp_path, change):
     players = owned_players(universe()) + [dict(STAR, status="d", chance_of_playing_next_round=50)]
     write_data(tmp_path, players)
@@ -245,6 +249,7 @@ def test_approval_shows_any_availability_change(tmp_path, change):
     assert any("P99's availability changed" in reason for reason in result["reasons"])
 
 
+@pytest.mark.usefixtures("accepted_target")
 def test_approval_is_refused_when_a_player_in_the_plan_is_flagged(tmp_path):
     client = TestClient(create_app(tmp_path), base_url="http://localhost")
     write_data(tmp_path)
@@ -259,6 +264,7 @@ def test_approval_is_refused_when_a_player_in_the_plan_is_flagged(tmp_path):
     assert r["valid"] is False and any("P99" in x for x in r["reasons"])
 
 
+@pytest.mark.usefixtures("accepted_target")
 def test_approve_records_approval_and_returns_manual_checklist(client, tmp_path):
     body = open_review(client)
     plan = body["plan"]
@@ -275,6 +281,7 @@ def test_approve_records_approval_and_returns_manual_checklist(client, tmp_path)
     assert log[0]["plan_id"] == plan["id"] and log[0]["gameweek"] == GW
 
 
+@pytest.mark.usefixtures("accepted_target")
 def test_approve_refuses_a_stale_plan_and_records_nothing(tmp_path):
     client = TestClient(create_app(tmp_path), base_url="http://localhost")
     write_data(tmp_path)
@@ -293,6 +300,7 @@ def test_approve_unknown_plan_is_404(client):
     assert client.post("/api/plans/nope/approve").status_code == 404
 
 
+@pytest.mark.usefixtures("accepted_target")
 def test_edit_swap_bans_the_player_out_and_locks_the_player_in(client):
     plan = open_review(client)["plan"]
     squad = {p["id"] for p in plan["xi"] + plan["bench"]}
@@ -331,6 +339,7 @@ def test_edit_captain_must_be_in_the_xi(client):
     assert r.status_code == 422
 
 
+@pytest.mark.usefixtures("accepted_target")
 def test_warnings_cover_benched_lock_doubtful_and_fallback(tmp_path):
     players = owned_players(universe()) + [STAR]
     for p in players:
@@ -460,6 +469,7 @@ def test_manual_bench_reorder_keeps_the_goalkeeper_first(client):
     assert "goalkeeper" in invalid.json()["detail"]
 
 
+@pytest.mark.usefixtures("accepted_target")
 def test_manual_transfer_replaces_the_existing_incoming_without_reoptimising(client):
     plan = open_review(client)["plan"]
     incoming = plan["transfers"][0]["in"]["id"]
@@ -477,6 +487,7 @@ def test_manual_transfer_replaces_the_existing_incoming_without_reoptimising(cli
     assert edited["bench"] == plan["bench"]
 
 
+@pytest.mark.usefixtures("accepted_target")
 def test_manual_transfer_putting_the_original_player_back_cancels_the_transfer(client):
     plan = open_review(client)["plan"]
     outgoing = plan["transfers"][0]["out"]["id"]
@@ -515,6 +526,7 @@ def test_manual_transfer_rejects_snapshot_budget_overflow_without_mutating_plan(
     assert open_review(client)["plan"]["id"] == plan["id"]
 
 
+@pytest.mark.usefixtures("accepted_target")
 def test_manual_transfer_rejects_three_from_one_club_without_mutating_plan(client):
     plan = open_review(client)["plan"]
     response = client.post(
@@ -534,23 +546,27 @@ def test_squad_size_validation_rejects_a_squad_with_a_missing_player(client):
         service._validate_squad(record, squad - {record.plan.bench[-1]})
 
 
+@pytest.mark.usefixtures("accepted_target")
 @pytest.mark.parametrize("bound", ["minimum", "maximum"])
 def test_lineup_position_minimum_and_maximum_are_snapshot_checked(client, bound):
     service = client.app.state.review
-    rules = service._rules()
+    rules = PlanRules(accepted=frozenset({99}), buy_only_accepted=True)
     service._rules = lambda: rules
+    service.invalidate()
     plan = open_review(client)["plan"]
     mid_count = sum(p["position"] == "MID" for p in plan["xi"])
     if bound == "minimum":
-        outgoing = next(p for p in plan["xi"] if p["position"] == "MID")
-        incoming = next(p for p in plan["bench"] if p["position"] == "DEF")
-        service._rules = lambda: PlanRules(formation={3: (mid_count, 4)})
+        service._rules = lambda: PlanRules(
+            formation={3: (mid_count, mid_count)}, accepted=frozenset({99}), buy_only_accepted=True
+        )
         service.invalidate()
         plan = open_review(client)["plan"]
         outgoing = next(p for p in plan["xi"] if p["position"] == "MID")
         incoming = next(p for p in plan["bench"] if p["position"] == "DEF")
     else:
-        service._rules = lambda: PlanRules(formation={3: (mid_count, mid_count)})
+        service._rules = lambda: PlanRules(
+            formation={3: (mid_count, mid_count)}, accepted=frozenset({99}), buy_only_accepted=True
+        )
         service.invalidate()
         plan = open_review(client)["plan"]
         outgoing = next(p for p in plan["xi"] if p["position"] == "DEF")
@@ -599,6 +615,7 @@ def test_wildcard_and_free_hit_remove_transfer_hits_and_preserve_free_transfers(
     assert edited.json()["free_transfers_next"] == 3
 
 
+@pytest.mark.usefixtures("accepted_target")
 def test_transfer_without_a_chip_charges_hit_cost_and_updates_net_gain(tmp_path, monkeypatch):
     write_data(tmp_path)
     team = json.loads((tmp_path / "team.json").read_text())
@@ -659,6 +676,7 @@ def test_manual_transfer_overriding_conviction_lock_names_it_without_changing_be
     assert store.load_preferences() == prefs
 
 
+@pytest.mark.usefixtures("accepted_target")
 def test_manual_transfer_overriding_swipe_ban_names_it_without_changing_swipe(tmp_path):
     write_data(tmp_path)
     store = AgentStore(tmp_path / "agent.db")
@@ -714,6 +732,7 @@ def test_manual_plan_edits_survive_backend_restart(tmp_path):
     assert undone.json()["captain"]["id"] == original["captain"]["id"]
 
 
+@pytest.mark.usefixtures("accepted_target")
 def test_app_load_rebuilds_the_review_from_new_current_fpl_data(tmp_path):
     write_data(tmp_path)
     client = TestClient(create_app(tmp_path), base_url="http://localhost")
@@ -802,3 +821,57 @@ def test_there_is_no_separate_plan_check_endpoint(client):
     plan_id = open_review(client)["plan"]["id"]
 
     assert client.post(f"/api/plans/{plan_id}/check").status_code in (404, 405)
+
+
+# ---- an accepted player the live refetch rules out is dropped with a notice (#196, A5) ----------
+
+
+def accepted_star_review(tmp_path):
+    write_data(tmp_path)
+    finish_run(tmp_path, SnapshotStore(tmp_path).latest(), lambda: TEST_NOW)
+    client = TestClient(create_app(tmp_path), base_url="http://localhost")
+    client.app.state.review._rules = lambda: PlanRules(
+        buy_only_accepted=True, accepted=frozenset({99})
+    )
+    plan = open_review(client)["plan"]
+    assert [t["in"]["id"] for t in plan["transfers"]] == [99]
+    return client, plan["id"]
+
+
+@pytest.mark.parametrize(
+    ("change", "why"),
+    [
+        ({"status": "i", "chance_of_playing_next_round": 0}, "injured, suspended or doubtful"),
+        ({"now_cost": STAR["now_cost"] + 5}, "more than you can afford"),
+    ],
+)
+def test_an_accepted_player_who_becomes_unbuyable_is_dropped_with_a_notice(tmp_path, change, why):
+    client, plan_id = accepted_star_review(tmp_path)
+    write_data(tmp_path, owned_players(universe()) + [dict(STAR, **change)])
+
+    result = refused_approval(client, plan_id)
+
+    notice = next(r for r in result["reasons"] if "was dropped from your accepted players" in r)
+    assert notice.startswith("P99 ") and why in notice
+    assert result["plan_changed"] is True
+    assert result["replacement"]["transfers"] == []
+    assert any("P99 was dropped" in c for c in open_review(client)["plan"]["changes"])
+
+
+def test_the_plan_is_rechecked_without_the_dropped_player_and_then_approves(tmp_path):
+    client, plan_id = accepted_star_review(tmp_path)
+    write_data(
+        tmp_path,
+        owned_players(universe()) + [dict(STAR, status="i", chance_of_playing_next_round=0)],
+    )
+    replacement = refused_approval(client, plan_id)["replacement"]["id"]
+
+    assert client.post(f"/api/plans/{replacement}/approve").status_code == 200
+
+
+def test_an_accepted_player_who_stays_buyable_gives_no_notice(tmp_path):
+    client, plan_id = accepted_star_review(tmp_path)
+
+    response = client.post(f"/api/plans/{plan_id}/approve")
+
+    assert response.status_code == 200

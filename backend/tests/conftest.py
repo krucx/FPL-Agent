@@ -1,5 +1,6 @@
 import json
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -121,3 +122,21 @@ def make_client(
         )
 
     return make
+
+
+# The review fixtures' one outstanding forward (id 99): these tests are about approving and editing
+# a Plan that buys him, so the owner has Accepted him. Only Accepted players can be bought (#196).
+from fpl_agent.workflow.service import WorkflowService  # noqa: E402
+
+ACCEPTED_TARGET = 99
+
+
+@pytest.fixture
+def accepted_target(monkeypatch):
+    original = WorkflowService.current_rules
+
+    def current_rules(self):
+        rules = original(self)
+        return replace(rules, accepted=rules.accepted | {ACCEPTED_TARGET})
+
+    monkeypatch.setattr(WorkflowService, "current_rules", current_rules)

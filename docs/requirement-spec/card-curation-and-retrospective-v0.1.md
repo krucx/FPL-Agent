@@ -113,4 +113,17 @@ The per-Run call cap stays 12: Strategy interpretation (1), research (1, plus 1 
 
 ## Tickets
 
-Listed in the handoff and linked here once created. Integration branch: `integration/card-curation`.
+Integration branch: `integration/card-curation`.
+
+| Issue | Ticket | Blocked by |
+|---|---|---|
+| #193 | Retrospective shows correct Gameweek numbers and recalculates saved reports | none |
+| #194 | Club and position Lessons learnt from all players | none |
+| #195 | Player dataset, candidate pool and code-picked Shortlist cards | none |
+| #196 | Only accepted players can be bought | none |
+| #197 | LLM picks the Shortlist cards through queries over the Player dataset | #195 |
+| #198 | Expert views from web search, kept only when their reasoning holds | #195 |
+| #199 | Retrospective reviews your team and club and position trends | #193 |
+| #200 | Retrospective scores the Shortlist cards and the experts | #197, #198, #199 |
+
+Order: #193 to #196 can start at once; then #197, #198 and #199 in parallel; then #200.

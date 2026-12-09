@@ -13,7 +13,7 @@ import uuid
 from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import asdict, is_dataclass, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
 
@@ -21,6 +21,13 @@ from fpl_agent.applier import LOGIN_HINT, InvalidGrant
 from fpl_agent.fpl_client import FplApiError, FplClient, FplResponse
 from fpl_agent.llm.grounding import check_grounding
 from fpl_agent.llm.prompts import load_prompt
+from fpl_agent.llm.router import (
+    AllProvidersFailed,
+    CallCapReached,
+    GroundingRejected,
+    LlmUnavailable,
+    RetryCapReached,
+)
 from fpl_agent.progress import RETROSPECTIVE_STAGES, progress_for
 from fpl_agent.retro_baseline import baseline_report
 from fpl_agent.retro_cards import (
@@ -65,6 +72,11 @@ RETRO_NODE = "retrospective"
 # Notes that cite a row of the review (spec T3). The evaluated default (v1) predates citations
 # and stays what the offline evals compare, so the Retrospective names v3 itself.
 NOTES_PROMPT_VERSION = "v3"
+# Notes that code wrote because no model answered are retried later (spec T3). A provider that
+# cannot answer is probed at most once per interval, by one call, and the pass then stops. Notes
+# the model answered but failed validation get MAX_NOTE_ATTEMPTS tries in all, an interval apart.
+NOTES_RETRY_INTERVAL = timedelta(hours=1)
+MAX_NOTE_ATTEMPTS = 3
 REPORT_VERSION = 3  # 2: team, trends and cited notes (#199); 3: cards and experts (#200)
 RETRO_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -332,6 +344,7 @@ class RetrospectiveService:
         self._auto_thread: threading.Thread | None = None
         self._jobs: dict[str, dict[str, Any]] = {}
         self._jobs_lock = threading.Lock()
+        self._providers_down_until: datetime | None = None
 
     def status(self, gameweek: int) -> dict[str, Any]:
         """Where this Gameweek's Retrospective stands. Reading it changes nothing."""
@@ -564,9 +577,70 @@ class RetrospectiveService:
             self.lesson_history.update(boot)
         except Exception as error:
             failure = failure or error
+        try:
+            self.retry_notes()
+        except Exception as error:
+            failure = failure or error
         if failure is not None:
             raise failure
         return results
+
+    def retry_notes(self) -> builtins.list[int]:
+        """Ask again for the notes code wrote because no model answered; newest Gameweek first.
+
+        Only the notes of a saved report change. A provider found unavailable ends the pass, and is
+        not asked again until the interval passes, so nothing is spent while providers are down.
+        Returns the Gameweeks whose notes the model now wrote.
+        """
+        if self.router_factory is None:
+            return []
+        upgraded: builtins.list[int] = []
+        for doc in sorted(self.list(), key=lambda item: item["gameweek"], reverse=True):
+            if not self._notes_due(doc):
+                continue
+            narrative = self._retry_notes_for(doc["gameweek"])
+            if narrative is None:
+                continue
+            if narrative["source"] == "llm":
+                upgraded.append(doc["gameweek"])
+            elif narrative["retry"]["reason"] == "providers":
+                break
+        return upgraded
+
+    def _notes_due(self, doc: dict[str, Any]) -> bool:
+        narrative = doc.get("narrative") or {}
+        if narrative.get("source") != "code" or doc.get("report_version", 0) < REPORT_VERSION:
+            return False
+        retry = narrative.get("retry")
+        if retry is None:  # saved before the reason was recorded: one try finds out
+            return True
+        if retry.get("reason") == "providers":
+            return not self._providers_are_down()
+        if retry.get("attempts", 0) >= MAX_NOTE_ATTEMPTS:
+            return False
+        last = retry.get("last_at")
+        return last is None or self._now() >= datetime.fromisoformat(last) + NOTES_RETRY_INTERVAL
+
+    def _providers_are_down(self) -> bool:
+        return self._providers_down_until is not None and self._now() < self._providers_down_until
+
+    def _retry_notes_for(self, gameweek: int) -> dict[str, Any] | None:
+        with self._generation_lock:
+            saved = self._saved(gameweek)
+            if saved is None or not self._notes_due(saved):
+                return None
+            boot = self.client.get("/bootstrap-static/").body
+            body = {key: value for key, value in saved.items() if key != "narrative"}
+            attempts = (saved["narrative"].get("retry") or {}).get("attempts", 0)
+            narrative = self._notes(gameweek, boot, body, review_rows(saved), attempts)
+            with self._file_lock:  # Done or another write may have happened meanwhile
+                docs = self.list()
+                current = next((item for item in docs if item["gameweek"] == gameweek), None)
+                if current is None:
+                    return None
+                current["narrative"] = narrative
+                self._write(docs)
+            return narrative
 
     def start_auto(self, *, interval_s: float = 900) -> None:
         """Poll FPL finality in a daemon thread for the local service."""
@@ -824,10 +898,23 @@ class RetrospectiveService:
         boot: dict[str, Any],
         doc: dict[str, Any],
         rows: builtins.list[dict[str, Any]],
+        attempts: int = 0,
     ) -> dict[str, Any]:
-        """The LLM's cited notes, or code's three largest findings when it fails (spec T3)."""
+        """The LLM's cited notes, or code's three largest findings when it fails (spec T3).
+
+        A fallback says why in `retry`, so the notes are asked for again later: `providers` when no
+        provider could answer (not signed in, usage limit, outage), `invalid` when a model answered
+        but its notes failed the checks. `attempts` counts the answers that failed.
+        """
         if self.router_factory is None:
             return code_notes(rows)
+
+        def fallback(reason: str, failed: int) -> dict[str, Any]:
+            retry = {"reason": reason, "attempts": failed, "last_at": self._now().isoformat()}
+            return {**code_notes(rows), "retry": retry}
+
+        if self._providers_are_down():
+            return fallback("providers", attempts)
         try:
             fixtures = self.client.get("/fixtures/").body
             stamp = self.client.get("/bootstrap-static/").fetched_at
@@ -865,14 +952,20 @@ class RetrospectiveService:
                 schema=NOTES_SCHEMA,
                 validator=validate,
             )
+            self._providers_down_until = None
             return {
                 **result.data,
                 "source": "llm",
                 "prompt_version": version,
                 "inputs_hash": result.inputs_hash,
             }
+        except (GroundingRejected, RetryCapReached, CallCapReached):
+            return fallback("invalid", attempts + 1)
+        except (AllProvidersFailed, LlmUnavailable):
+            self._providers_down_until = self._now() + NOTES_RETRY_INTERVAL
+            return fallback("providers", attempts)
         except Exception:
-            return code_notes(rows)
+            return fallback("invalid", attempts + 1)
 
     def _entry(self) -> int:
         if self.entry_id is not None:

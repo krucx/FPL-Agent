@@ -16,6 +16,7 @@ from plan_helpers import OWNED_IDS, snapshot
 
 ENTRY = 1
 FINISHED = (11, 12, 13)
+WITHOUT_PLAN = 10
 # The owner's 15 as a legal 3-4-3 with the reserve goalkeeper first on the bench.
 PRE_RUN_XI = [10, 11, 21, 31, 14, 24, 34, 44, 67, 77, 87]
 PRE_RUN_BENCH = [20, 41, 51, 54]
@@ -72,15 +73,20 @@ def finished_gameweeks(data_dir: Path, players: list[dict[str, Any]]) -> Retrosp
     routes: dict[str, Any] = {
         "/api/bootstrap-static/": {
             "events": [
-                {"id": gw, "finished": gw in FINISHED, "data_checked": gw in FINISHED}
-                for gw in (*FINISHED, 14)
+                {"id": gw, "finished": gw != 14, "data_checked": gw != 14}
+                for gw in (WITHOUT_PLAN, *FINISHED, 14)
             ],
             "elements": players,
             "teams": [],
             **{k: rules[k] for k in ("element_types", "game_settings")},
         },
         "/api/fixtures/": [],
-        f"/api/entry/{ENTRY}/history/": {"current": [{"event": g, "points": 52} for g in FINISHED]},
+        f"/api/entry/{ENTRY}/history/": {
+            "current": [
+                {"event": WITHOUT_PLAN, "points": 41},
+                *({"event": g, "points": 52} for g in FINISHED),
+            ]
+        },
         f"/api/entry/{ENTRY}/transfers/": [],
     }
     for gw in FINISHED:

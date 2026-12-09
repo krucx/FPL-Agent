@@ -93,6 +93,7 @@ def save_run(
     gameweek: int = GW,
     run_id: str = "run-13",
     pre_run_team: dict[str, Any] | None = None,
+    chip: str | None = None,
     **plan: Any,
 ) -> AgentStore:
     """The agent's recommendation: sell 15, buy 16, captain 2, vice 3."""
@@ -112,7 +113,11 @@ def save_run(
                 "projected_points": 250.0,  # Horizon points, not one Gameweek's
                 **plan,
             },
-            projections={str(pid): {"by_gameweek": {str(gameweek): 4.0}} for pid in NAMES},
+            projections={
+                str(pid): {"by_gameweek": {str(gameweek): 4.0, str(gameweek + 1): 15.0}}
+                for pid in NAMES
+            },
+            chip_report={"recommended": {"name": chip}} if chip else None,
             pre_run_team=pre_run_team,
         )
     )

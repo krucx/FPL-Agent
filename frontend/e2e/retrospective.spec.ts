@@ -54,6 +54,15 @@ test("a finished Gameweek's Retrospective is generated, stays pending when opene
   await page.reload();
   await expect(stage.getByText("Pending review.")).toBeVisible();
   await expect(map.getByRole("link", { name: /^Retrospective/ })).toContainText("To review");
+  const points = stage.getByRole("region", { name: /Gameweek 13 · Points and decisions/ });
+  await expect(points.getByText("Projected", { exact: true })).toBeVisible();
+  await expect(points.getByText("48", { exact: true })).toBeVisible();
+  await expect(points.getByText("52", { exact: true })).toBeVisible();
+  await expect(points.getByText("+4", { exact: true })).toBeVisible();
+  const trend = stage.getByRole("table", { name: "Season points compared with projection" });
+  await expect(trend.getByRole("row").filter({ hasText: "GW 13" }).getByRole("cell")).toHaveText(["48", "52", "+4"]);
+  await expect(trend.getByRole("row").filter({ hasText: "GW 10" }).getByRole("cell")).toHaveText(["—", "41", "—"]);
+  await expect(stage.getByRole("button", { name: "Player projections" })).toHaveCount(0);
   await expect(stage.getByText("The Plan was approved but Apply was never verified.")).toBeVisible();
   await expect(stage.getByRole("group", { name: "Captain choice", exact: true })).toContainText("Differs from the approved Plan");
   // 64 scored 8 where 54 would have scored 3, and the transfer was free.
@@ -80,4 +89,14 @@ test("a finished Gameweek's Retrospective is generated, stays pending when opene
   // Leave later specs' Plans unaffected by the Lessons derived here.
   const { lessons } = await (await request.get("/api/retrospectives")).json();
   for (const lesson of lessons) await request.put(`/api/lessons/${lesson.id}`, { data: { enabled: false } });
+});
+
+test("a final Gameweek without a Plan shows actual points only", async ({ page }) => {
+  const stage = page.getByRole("region", { name: "Retrospective stage" });
+  const points = stage.getByRole("region", { name: "Gameweek 10 · Points" });
+  await capture(page, "past-actual-only", "/?gw=10&stage=retrospective", async () => {
+    await expect(points.getByText("41", { exact: true })).toBeVisible();
+    await expect(points.getByText(/Projected|Difference/)).toHaveCount(0);
+    await expect(stage.getByRole("button", { name: /Run Retrospective|Done/ })).toHaveCount(0);
+  });
 });

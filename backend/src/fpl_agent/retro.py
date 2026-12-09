@@ -39,6 +39,7 @@ if TYPE_CHECKING:
     from fpl_agent.workflow.store import AgentStore
 
 RETRO_NODE = "retrospective"
+REPORT_VERSION = 1
 RETRO_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -94,7 +95,6 @@ def compare_gameweek(
     positions: dict[int, int] | None = None,
     transfers: list[dict[str, Any]] | None = None,
     swipes: list[Swipe] | None = None,
-    player_names: dict[int, str] | None = None,
 ) -> dict[str, Any]:
     """Compare final FPL results to deterministic plan/pick facts; no model supplies numbers."""
     points = {p["id"]: p["stats"]["total_points"] for p in live.get("elements", [])}
@@ -123,6 +123,7 @@ def compare_gameweek(
         else None
     )
     projected = None if plan is None else plan.get("projected_points")
+    projection_delta = None if projected is None else round(final_points - projected, 1)
     actual_players = sum(points.get(p["element"], 0) * p.get("multiplier", 1) for p in starters)
     swipe_docs = [_swipe_doc(swipe) for swipe in swipes or []]
     return {
@@ -130,7 +131,7 @@ def compare_gameweek(
         "actual_points": final_points,
         "actual_player_points": actual_players,
         "projected_points": projected,
-        "projection_delta": None if projected is None else final_points - projected,
+        "projection_delta": projection_delta,
         "captain": {"chosen": captain_id, "best": best, "points_lost": captain_loss},
         "bench_points": bench_points,
         "hit": {"cost": hit_cost, "gain": 0},
@@ -139,7 +140,7 @@ def compare_gameweek(
                 "name": active_chip,
                 "points": chip_points,
                 "team_points": final_points,
-                "vs_projection": None if projected is None else final_points - projected,
+                "vs_projection": projection_delta,
             }
             if active_chip
             else None
@@ -149,9 +150,6 @@ def compare_gameweek(
         "actual_transfers": transfers or [],
         "swipes": swipe_docs,
         "swipe_summary": _swipe_summary(swipe_docs),
-        "players": _player_comparisons(
-            projections, points, positions or {}, player_names or {}, gameweek
-        ),
         "decision_comparison": _decision_comparison(
             recommended or plan, captain_id, transfers or []
         ),
@@ -184,35 +182,6 @@ def _swipe_summary(swipes: list[dict[str, Any]]) -> dict[str, int]:
     for swipe in swipes:
         summary[swipe["decision"]] += 1
     return dict(summary)
-
-
-def _player_comparisons(
-    projections: dict[str, Any] | None,
-    points: dict[int, int],
-    positions: dict[int, int],
-    names: dict[int, str],
-    gameweek: int,
-) -> list[dict[str, Any]]:
-    if projections is None:
-        return []
-    rows = []
-    for raw_id, projection in projections.items():
-        player_id = int(raw_id)
-        expected = projection.get("by_gameweek", {}).get(str(gameweek))
-        if expected is None:
-            continue
-        actual = points.get(player_id, 0)
-        rows.append(
-            {
-                "player_id": player_id,
-                "name": names.get(player_id, f"Player {player_id}"),
-                "position": positions.get(player_id),
-                "projected_points": expected,
-                "actual_points": actual,
-                "delta": actual - expected,
-            }
-        )
-    return sorted(rows, key=lambda row: (row["delta"], row["name"]))
 
 
 def _attribution(
@@ -350,7 +319,7 @@ class NoChoicesError(ValueError):
 
 
 class RetrospectiveService:
-    """One Retrospective per finished Gameweek: generated once, then reviewed by the owner."""
+    """One Retrospective per eligible Gameweek, with a separately recorded review."""
 
     def __init__(
         self,
@@ -418,6 +387,17 @@ class RetrospectiveService:
 
     def is_reviewed(self, gameweek: int) -> bool:
         return bool((self._saved(gameweek) or {}).get("reviewed_at"))
+
+    def season_actuals(self) -> builtins.list[dict[str, int]]:
+        """Final FPL scores, including Gameweeks with no recorded choices or saved report."""
+        boot = self.client.get("/bootstrap-static/").body
+        final = {event["id"] for event in boot.get("events", []) if is_final(event)}
+        if not final:
+            return []
+        scores = self._history_scores(self._entry())
+        return [
+            {"gameweek": gw, "actual_points": scores[gw]} for gw in sorted(final & scores.keys())
+        ]
 
     def start_run(self, gameweek: int) -> str:
         if self._saved(gameweek) is None:
@@ -556,7 +536,7 @@ class RetrospectiveService:
             return None
 
     def run_finalized(self) -> list[dict[str, Any]]:
-        """Generate what is final, eligible and missing; safe to call repeatedly.
+        """Generate missing reports and recalculate reports from older versions.
 
         Reads saved Runs only: it starts no Run and never touches the current checkpoint.
         One Gameweek that cannot be generated does not hold back the others.
@@ -564,9 +544,15 @@ class RetrospectiveService:
         boot = self.client.get("/bootstrap-static/").body
         results = []
         failure: Exception | None = None
+        saved_reports = {doc["gameweek"]: doc for doc in self.list()}
         for event in boot.get("events", []):
             gw = int(event["id"])
-            if not is_final(event) or self._saved(gw) is not None or not self._has_choices(gw):
+            if not is_final(event):
+                continue
+            saved = saved_reports.get(gw)
+            if saved is not None and saved.get("report_version", 0) >= REPORT_VERSION:
+                continue
+            if saved is None and not self._has_choices(gw):
                 continue
             job_id, created = self._open_job(gw)
             if not created:
@@ -621,16 +607,17 @@ class RetrospectiveService:
         on_stage: Callable[[str], None] | None = None,
         on_stage_complete: Callable[[str], None] | None = None,
     ) -> dict[str, Any]:
-        """Generate this Gameweek's Retrospective, or return the one already saved."""
+        """Generate or recalculate the Retrospective, or return the current saved report."""
         with self._generation_lock:
             saved = self._saved(gameweek)
-            if saved is not None:
+            if saved is not None and saved.get("report_version", 0) >= REPORT_VERSION:
                 return saved
-            return self._generate(gameweek, on_stage, on_stage_complete)
+            return self._generate(gameweek, saved is not None, on_stage, on_stage_complete)
 
     def _generate(
         self,
         gameweek: int,
+        recalculate: bool,
         on_stage: Callable[[str], None] | None,
         on_stage_complete: Callable[[str], None] | None,
     ) -> dict[str, Any]:
@@ -644,22 +631,18 @@ class RetrospectiveService:
 
         stage("fetch results")
         boot = self.client.get("/bootstrap-static/").body
-        self._require_eligible(gameweek, boot)
-        eid = self.entry_id or (
-            self.entry_id_provider()
-            if self.entry_id_provider is not None
-            else team_id(self.data_dir)
-        )
+        if recalculate:
+            self._require_final(gameweek, boot)
+        else:
+            self._require_eligible(gameweek, boot)
+        eid = self._entry()
         picks = self.client.get(f"/entry/{eid}/event/{gameweek}/picks/").body
-        history = self.client.get(f"/entry/{eid}/history/").body
+        score = self._history_scores(eid).get(gameweek)
         transfers = self.client.get(f"/entry/{eid}/transfers/").body
         live = self.client.get(f"/event/{gameweek}/live/").body
         points = {p["id"]: p["stats"]["total_points"] for p in live.get("elements", [])}
         complete("fetch results")
         stage("compare")
-        score = next(
-            (x["points"] for x in history.get("current", []) if x["event"] == gameweek), None
-        )
         if score is None:
             raise ValueError("FPL history has no score for this Gameweek")
         gw_transfers = [t for t in transfers if int(t.get("event", -1)) == gameweek]
@@ -684,7 +667,6 @@ class RetrospectiveService:
             positions=positions,
             transfers=gw_transfers,
             swipes=self.swipe_source.list_swipes(gameweek),
-            player_names=player_names,
         )
         for key in ("chosen", "best"):
             doc["captain"][f"{key}_name"] = player_names.get(doc["captain"][key])
@@ -746,14 +728,30 @@ class RetrospectiveService:
                 pass  # deterministic comparison remains available without a narrative
         complete("explain")
         stage("save lessons")
-        doc["generated_at"] = self._now().isoformat()
-        doc["reviewed_at"] = None
+        doc["report_version"] = REPORT_VERSION
         with self._file_lock:
-            docs = sorted([*self.list(), doc], key=lambda x: x["gameweek"])
+            # Read Done under the file lock in case the owner reviewed during recalculation.
+            existing = {item["gameweek"]: item for item in self.list()}
+            previous = existing.get(gameweek, {})
+            doc["generated_at"] = previous.get("generated_at") or self._now().isoformat()
+            doc["reviewed_at"] = previous.get("reviewed_at")
+            existing[gameweek] = doc
+            docs = [existing[gw] for gw in sorted(existing)]
             doc["lessons"] = [asdict(lesson) for lesson in self._save_lessons(docs)]
             self._write(docs)
         complete("save lessons")
         return cast("dict[str, Any]", json.loads(json.dumps(doc)))  # exactly as saved
+
+    def _entry(self) -> int:
+        if self.entry_id is not None:
+            return self.entry_id
+        if self.entry_id_provider is not None:
+            return cast(int, self.entry_id_provider())
+        return team_id(self.data_dir)
+
+    def _history_scores(self, entry: int) -> dict[int, int]:
+        history = self.client.get(f"/entry/{entry}/history/").body
+        return {row["event"]: row["points"] for row in history.get("current", [])}
 
     def _save_lessons(self, docs: list[dict[str, Any]]) -> list[Lesson]:
         """Lessons need no approval: the Lessons setting decides whether they influence Plans."""
@@ -794,7 +792,10 @@ class RetrospectiveService:
         path = self.data_dir / "retrospectives.json"
         if not path.exists():
             return []
-        return cast("builtins.list[dict[str, Any]]", json.loads(path.read_text()))
+        docs = cast("builtins.list[dict[str, Any]]", json.loads(path.read_text()))
+        for doc in docs:
+            doc.pop("players", None)  # Omit legacy rows even before the next successful poll.
+        return docs
 
     def _saved(self, gameweek: int) -> dict[str, Any] | None:
         return next((x for x in self.list() if x["gameweek"] == gameweek), None)

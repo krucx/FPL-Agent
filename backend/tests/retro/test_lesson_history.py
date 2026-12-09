@@ -160,6 +160,24 @@ def test_a_switch_stays_off_when_the_same_group_renews(tmp_path):
     assert not renewed.applies(14)
 
 
+def test_new_season_clears_previous_season_lessons_before_any_results(
+    make_client, routes, tmp_path
+):
+    season(routes)
+    routes["/api/bootstrap-static/"]["events"][0]["deadline_time"] = "2026-08-10T10:00:00Z"
+    store = AgentStore(tmp_path / "agent.db")
+    service = RetrospectiveService(tmp_path, client=make_client(cache_ttl_s=0))
+    service.run_finalized()
+    assert store.load_lessons()
+
+    routes["/api/bootstrap-static/"]["events"] = [
+        {"id": 1, "deadline_time": "2027-08-10T10:00:00Z", "finished": False},
+    ]
+    service.run_finalized()
+
+    assert store.load_lessons() == []
+
+
 def test_upgrade_removes_position_only_lessons_from_both_lists(tmp_path):
     import json
     import sqlite3

@@ -31,7 +31,7 @@ class LessonHistory:
             int(team["id"]): team["name"] for team in bootstrap.get("teams", []) if "name" in team
         }
         final = [int(event["id"]) for event in events if is_final(event)]
-        if not final or not clubs or not bootstrap.get("elements"):
+        if not events or not clubs or not bootstrap.get("elements"):
             return
         if not self._lock.acquire(blocking=not incremental):
             return

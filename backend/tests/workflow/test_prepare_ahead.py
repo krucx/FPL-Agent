@@ -226,11 +226,15 @@ def test_the_plan_screen_is_prepared_when_the_run_finishes(tmp_path: Path) -> No
     def progress() -> dict[str, Any]:
         return dict(client.get("/api/workflow/progress").json()[0])
 
+    def answer(path: str, body: dict[str, Any]) -> bool:
+        # The wait shows before the background step lets go of the Run (409 until then).
+        return client.post(f"/api/runs/{run_id}/{path}", json=body).status_code == 200
+
     run_id = client.post("/api/runs").json()["run_id"]
     wait_for(lambda: progress()["stage"] == "Strategy" and progress()["status"] == "waiting")
-    client.post(f"/api/runs/{run_id}/strategy", json={}).raise_for_status()
+    wait_for(lambda: answer("strategy", {}))
     wait_for(lambda: progress()["stage"] == "Swipes" and progress()["status"] == "waiting")
-    client.post(f"/api/runs/{run_id}/continue", json={"acknowledged": True}).raise_for_status()
+    wait_for(lambda: answer("continue", {"acknowledged": True}))
 
     wait_for(lambda: progress()["ready_ahead"] == "The Plan screen is ready.")
 

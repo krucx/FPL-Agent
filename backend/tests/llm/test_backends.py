@@ -133,3 +133,21 @@ def test_redact_masks_keys_and_tokens() -> None:
     s = "Authorization: Bearer abc.def-123 key sk-ant-oat01-ZZZZZZZZZZZZ and sk-1234567890abcd"
     out = redact(s)
     assert "abc.def" not in out and "ZZZZ" not in out and "1234567890" not in out
+
+
+def test_claude_runs_with_no_tools_and_no_mcp_servers() -> None:
+    r = FakeRunner(ProcResult(0, json.dumps({"is_error": False, "result": "hi"}), ""))
+    ClaudeCodeBackend(runner=r).complete("p", system=None, schema=None, model=None)
+    assert r.argv[r.argv.index("--tools") + 1] == ""
+    assert "--strict-mcp-config" in r.argv
+
+
+def test_codex_runs_with_no_tools_even_outside_subscription_mode(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("FPL_CODEX_SUBSCRIPTION_ONLY", raising=False)
+    r = FakeRunner(ProcResult(0, "", ""), write_output='{"a": 2}')
+    CodexBackend(runner=r).complete("p", system=None, schema=None, model=None)
+    assert "--ignore-user-config" in r.argv and 'web_search="disabled"' in r.argv
+    disabled = {r.argv[i + 1] for i, arg in enumerate(r.argv) if arg == "--disable"}
+    assert {"shell_tool", "unified_exec", "apps"} <= disabled

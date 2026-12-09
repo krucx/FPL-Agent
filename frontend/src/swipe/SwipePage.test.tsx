@@ -56,6 +56,15 @@ test("a card shows who picked it", async () => {
   expect(screen.getByText("Picked by code").className).toContain("swipe-label");
 });
 
+test("a card curated by the LLM shows its reason without the Picked by code label", async () => {
+  const curated = { ...run.shortlist[0], label: undefined, picked_by: "llm", reason: "Costs £7.2m with an easy run." };
+  server = { ...run, shortlist: [curated] };
+  render(<SwipePage />);
+  expect(await screen.findByText("Costs £7.2m with an easy run.")).toBeTruthy();
+  expect(screen.queryByText("Picked by code")).toBeNull();
+  expect(document.querySelector(".swipe-label")).toBeNull();
+});
+
 test("Shortlist cards use photos from the complete local players index", async () => {
   render(<SwipePage />);
   await screen.findByText(/£7.2m/);

@@ -20,6 +20,7 @@ DEFAULT_PROMPT_VERSIONS: dict[str, str] = {
     "explain": "v1",
     "interpret": "v1",
     "shortlist-reasons": "v1",
+    "shortlist-curation": "v1",
     "retrospective": "v1",
 }
 

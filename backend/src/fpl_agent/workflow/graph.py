@@ -57,7 +57,9 @@ from fpl_agent.progress import RUN_STAGE_BY_NODE, completed_percent, run_progres
 from fpl_agent.rules import gameweek_window
 from fpl_agent.run_data import Account, RunData
 from fpl_agent.shadow import DisabledOddsSource, OddsSource, ShadowLog, make_run_records
-from fpl_agent.shortlist import Reaction, apply_reactions, build_shortlist, reason_cards
+from fpl_agent.shortlist import Reaction, apply_reactions, build_shortlist
+from fpl_agent.shortlist.curation import PROMPT as CURATION_PROMPT
+from fpl_agent.shortlist.curation import Curation, curate_shortlist
 from fpl_agent.shortlist.dataset import PlayerDataset, build_player_dataset
 from fpl_agent.shortlist.store import list_swipes
 from fpl_agent.snapshot import (
@@ -1514,18 +1516,29 @@ class RecommendationWorkflow:
         before = _calls(router)
         snap = self._snap(s)
         (dataset, prepared), _ = self.ahead.take(self._shortlist_job(s))
-        self.store.save_player_dataset(s["run_id"], dataset.to_doc())
-        cards = [dict(card) for card in prepared]
-        notice = None
+        curation = Curation()
         if self._review_swipes:
-            cards, notice = reason_cards(
-                cards,
-                self._snap(s),
+            curation = curate_shortlist(
+                snap,
+                dataset,
                 router,
-                prompt_version=self._prompt_version_for("shortlist-reasons"),
+                preferences=with_strategy(
+                    self.store.load_preferences(), s.get("strategy_override")
+                ),
+                lessons=self._lesson_list(s),
+                bans=s["rules"].get("bans", []),
+                prompt_version=self._prompt_version_for(CURATION_PROMPT),
             )
+        cards = prepared if curation.cards is None else curation.cards
+        self.store.save_player_dataset(
+            s["run_id"],
+            {
+                **dataset.to_doc(),
+                "curation": {"queries": curation.queries, "cards": cards},
+            },
+        )
         latency, rejections = _router_metrics(router, before)
-        run_notices = [f"Shortlist reasons use FPL data directly. {notice}"] if notice else []
+        run_notices = [f"Shortlist picked by code. {curation.notice}"] if curation.notice else []
         try:
             team = _team_from(s["team"])
             projections = _proj_from(s["projections"])
@@ -1555,6 +1568,12 @@ class RecommendationWorkflow:
                     fixture_odds=fixture_odds,
                     odds_usage=odds_usage,
                     clean_sheet_projection_terms=clean_sheet_terms,
+                    curated_ids=[int(str(card["player_id"])) for card in (curation.cards or [])],
+                    code_ids=[
+                        int(str(card["player_id"]))
+                        for card in prepared
+                        if card["category"] == "transfer"
+                    ],
                 )
             )
         except OSError as error:
@@ -1568,7 +1587,7 @@ class RecommendationWorkflow:
             "swipes_review": "waiting" if self._review_swipes else "done",
             "stale": [stage for stage in s.get("stale", []) if stage != "swipes"],
             "paused_at": self._now().isoformat(),
-            "notices": _replace_notices(s, "Shortlist reasons", run_notices),
+            "notices": _replace_notices(s, "Shortlist ", run_notices),
             "llm_calls": _calls(router) - before,
             "llm_latency_s": latency,
             "grounding_rejections": rejections,

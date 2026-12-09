@@ -22,7 +22,6 @@ from fpl_agent.applier import MissingCredentials
 from fpl_agent.llm.backends import BackendResult
 from fpl_agent.llm.router import NodeConfig, ProviderChoice, Router, RouterConfig
 from fpl_agent.retro import RETRO_NODE, RetrospectiveService
-from fpl_agent.workflow.lessons import Lesson
 
 
 @pytest.fixture
@@ -418,62 +417,6 @@ def test_final_results_produce_one_retrospective_notification(
     assert service.run_finalized() == []
     assert api.get("/api/workflow/notifications").json() == notifications
     assert state(api) == "review"
-
-
-# ---- Lessons ---------------------------------------------------------------------------------
-
-
-def three_gameweeks_of_evidence(service, routes, tmp_path):
-    for gameweek in (11, 12, 13):
-        save_run(tmp_path, gameweek=gameweek, run_id=f"run-{gameweek}")
-        final_gameweek(routes, gameweek=gameweek)
-        service.run(gameweek)
-
-
-def test_generated_lessons_are_saved_with_the_retrospective_without_approval(
-    api, service, routes, tmp_path
-):
-    three_gameweeks_of_evidence(service, routes, tmp_path)
-
-    lessons = report(api)["lessons"]
-
-    assert [(item["id"], item["enabled"]) for item in lessons] == [("retro-position-3", True)]
-    assert api.get("/api/retrospectives").json()["lessons_enabled"] is True
-
-
-def test_the_lessons_setting_still_decides_whether_new_lessons_count(
-    api, service, routes, tmp_path
-):
-    from fpl_agent.workflow.store import AgentStore
-
-    AgentStore(tmp_path / "agent.db").set_setting("lessons_enabled", False)
-
-    three_gameweeks_of_evidence(service, routes, tmp_path)
-
-    assert [x["enabled"] for x in api.get("/api/retrospectives").json()["lessons"]] == [False]
-    assert api.get("/api/retrospectives").json()["lessons_enabled"] is False
-
-
-def test_a_switched_off_lesson_stays_off_when_derived_again(service, routes, tmp_path):
-    from fpl_agent.workflow.store import AgentStore
-
-    store = AgentStore(tmp_path / "agent.db")
-    store.save_lesson(Lesson("retro-position-3", "position", 3, -0.1, 3, 18, enabled=False))
-
-    three_gameweeks_of_evidence(service, routes, tmp_path)
-
-    assert [x.enabled for x in store.load_lessons()] == [False]
-
-
-def test_completing_an_older_gameweek_later_does_not_shorten_lessons(service, routes, tmp_path):
-    from fpl_agent.workflow.store import AgentStore
-
-    for gameweek in (11, 12, 13, 10):
-        save_run(tmp_path, gameweek=gameweek, run_id=f"run-{gameweek}")
-        final_gameweek(routes, gameweek=gameweek)
-        service.run(gameweek)
-
-    assert [x.expires_gw for x in AgentStore(tmp_path / "agent.db").load_lessons()] == [19]
 
 
 def test_the_narrative_is_stored_with_what_it_was_asked_and_never_asked_again(

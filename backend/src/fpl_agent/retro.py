@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
 
 from fpl_agent.applier import LOGIN_HINT, InvalidGrant
-from fpl_agent.fpl_client import FplClient, FplResponse
+from fpl_agent.fpl_client import FplApiError, FplClient, FplResponse
 from fpl_agent.llm.grounding import check_grounding
 from fpl_agent.llm.prompts import load_prompt
 from fpl_agent.progress import RETROSPECTIVE_STAGES, progress_for
@@ -30,10 +30,11 @@ from fpl_agent.retro_choices import (
     projected_points,
     recommended_choices,
 )
+from fpl_agent.retro_lesson_history import LessonHistory
 from fpl_agent.rules import is_final
 from fpl_agent.shortlist.store import list_swipes
 from fpl_agent.snapshot import Snapshot
-from fpl_agent.workflow.lessons import Lesson
+from fpl_agent.workflow.lessons import LIFETIME_GWS, Lesson, LessonEvidence, derive_lessons
 
 if TYPE_CHECKING:
     from fpl_agent.workflow.store import AgentStore
@@ -91,8 +92,6 @@ def compare_gameweek(
     plan: dict[str, Any] | None,
     recommended: dict[str, Any] | None,
     final_points: int,
-    projections: dict[str, Any] | None = None,
-    positions: dict[int, int] | None = None,
     transfers: list[dict[str, Any]] | None = None,
     swipes: list[Swipe] | None = None,
 ) -> dict[str, Any]:
@@ -163,7 +162,6 @@ def compare_gameweek(
             captain_id,
             transfers or [],
         ),
-        "signals": _projection_signals(projections, points, positions or {}, gameweek),
         "narrative": {"went_well": [], "went_wrong": [], "improve": [], "source": "deterministic"},
     }
 
@@ -248,59 +246,6 @@ def _decision_comparison(
     }
 
 
-def _projection_signals(
-    projections: dict[str, Any] | None,
-    points: dict[int, int],
-    positions: dict[int, int],
-    gameweek: int,
-) -> list[dict[str, Any]]:
-    """Compare player outcomes with saved per-Gameweek projections by position."""
-    if projections is None:
-        return []
-    totals: dict[int, list[float]] = defaultdict(lambda: [0.0, 0.0])
-    for raw_id, projection in projections.items():
-        pid = int(raw_id)
-        expected = projection.get("by_gameweek", {}).get(str(gameweek))
-        position = positions.get(pid)
-        if expected is None or not position or expected <= 0:
-            continue
-        totals[position][0] += points.get(pid, 0)
-        totals[position][1] += float(expected)
-    return [
-        {"scope": "position", "target": position, "factor": (actual - expected) / expected}
-        for position, (actual, expected) in sorted(totals.items())
-    ]
-
-
-def derive_lessons(
-    evidence: list[dict[str, Any]], *, current_gw: int, lifetime_gws: int = 6
-) -> list[Lesson]:
-    """Aggregate repeated code-produced signals, requiring three distinct GWs and capping ±15%."""
-    grouped: dict[tuple[str, int], dict[int, list[float]]] = defaultdict(lambda: defaultdict(list))
-    for item in evidence:
-        gw = int(item["gameweek"])
-        for signal in item.get("signals", []):
-            grouped[(signal["scope"], int(signal["target"]))][gw].append(float(signal["factor"]))
-    lessons: list[Lesson] = []
-    for (scope, target), by_gw in sorted(grouped.items()):
-        if len(by_gw) < 3:
-            continue
-        factor = sum(sum(values) / len(values) for values in by_gw.values()) / len(by_gw)
-        factor = max(-0.15, min(0.15, factor))
-        lessons.append(
-            Lesson(
-                id=f"retro-{scope}-{target}",
-                scope=cast(Any, scope),
-                target=target,
-                factor=factor,
-                evidence_gws=len(by_gw),
-                expires_gw=current_gw + lifetime_gws,
-                note=f"Code-derived from {len(by_gw)} Gameweeks of evidence",
-            )
-        )
-    return lessons
-
-
 class GameweekNotFinishedError(ValueError):
     """The Gameweek is still in play: its results do not exist yet. Not a failure."""
 
@@ -340,6 +285,7 @@ class RetrospectiveService:
         self._file_lock = threading.Lock()
         self.data_dir = Path(data_dir)
         self.client = client or FplClient()
+        self.lesson_history = LessonHistory(self.data_dir, self.client)
         self.entry_id = entry_id
         self.entry_id_provider = entry_id_provider
         self.router_factory = router_factory
@@ -422,24 +368,40 @@ class RetrospectiveService:
         return "pending"
 
     def lessons_excluding(self, store: AgentStore, gameweek: int) -> builtins.list[Lesson]:
-        """Keep the stored settings and derive adjustments without this Gameweek's evidence."""
-        with self._file_lock:
-            stored = store.load_lessons()
-            docs = self.list()
-        if not any(doc["gameweek"] == gameweek for doc in docs):
-            return stored
-        evidence = [doc for doc in docs if doc["gameweek"] != gameweek]
-        derived = {
-            lesson.id: lesson
-            for lesson in derive_lessons(
-                evidence, current_gw=max((doc["gameweek"] for doc in evidence), default=0)
-            )
-        }
-        retrospective_ids = {lesson["id"] for doc in docs for lesson in doc.get("lessons", [])}
+        """Use the Lessons that existed before the prior Gameweek being bypassed."""
+        history = store.load_lesson_evidence()
+        if gameweek not in history:
+            return store.load_lessons()
+        return self._lessons_through(
+            {gw: rows for gw, rows in history.items() if gw < gameweek}, store.load_lessons()
+        )
+
+    @staticmethod
+    def _lessons_through(
+        history: dict[int, builtins.list[LessonEvidence]], stored: builtins.list[Lesson]
+    ) -> builtins.list[Lesson]:
+        enabled = {lesson.id: lesson.enabled for lesson in stored}
         return [
-            replace(derived[lesson.id], enabled=lesson.enabled) if lesson.id in derived else lesson
-            for lesson in stored
-            if lesson.id in derived or lesson.id not in retrospective_ids
+            replace(lesson, enabled=enabled.get(lesson.id, True))
+            for lesson in derive_lessons(history)
+        ]
+
+    def reports_with_lessons(self, store: AgentStore) -> builtins.list[dict[str, Any]]:
+        history = store.load_lesson_evidence()
+        stored = store.load_lessons()
+        return [
+            {
+                **report,
+                "lessons": [
+                    asdict(lesson)
+                    for lesson in self._lessons_through(
+                        {gw: rows for gw, rows in history.items() if gw <= report["gameweek"]},
+                        stored,
+                    )
+                    if lesson.expires_gw == report["gameweek"] + LIFETIME_GWS
+                ],
+            }
+            for report in self.list()
         ]
 
     def _start_job(self, gameweek: int) -> str:
@@ -563,6 +525,10 @@ class RetrospectiveService:
                 results.append(result)
             except Exception as error:
                 failure = failure or error
+        try:
+            self.lesson_history.update(boot)
+        except Exception as error:
+            failure = failure or error
         if failure is not None:
             raise failure
         return results
@@ -653,7 +619,6 @@ class RetrospectiveService:
         run = next((r for r in self._runs(gameweek) if r.get("plan")), None)
         projected = projected_points(run, gameweek)
         plan = {**run["plan"], "projected_points": projected} if run else None
-        positions = {int(p["id"]): int(p["element_type"]) for p in boot.get("elements", [])}
         player_names = {int(p["id"]): str(p["web_name"]) for p in boot.get("elements", [])}
         approval = self._approval(gameweek)
         doc = compare_gameweek(
@@ -663,8 +628,6 @@ class RetrospectiveService:
             plan=plan,
             recommended=plan,
             final_points=score,
-            projections=run.get("projections") if run else None,
-            positions=positions,
             transfers=gw_transfers,
             swipes=self.swipe_source.list_swipes(gameweek),
         )
@@ -728,6 +691,8 @@ class RetrospectiveService:
                 pass  # deterministic comparison remains available without a narrative
         complete("explain")
         stage("save lessons")
+        with contextlib.suppress(FplApiError):
+            self.lesson_history.update(boot, incremental=True)
         doc["report_version"] = REPORT_VERSION
         with self._file_lock:
             # Read Done under the file lock in case the owner reviewed during recalculation.
@@ -737,7 +702,6 @@ class RetrospectiveService:
             doc["reviewed_at"] = previous.get("reviewed_at")
             existing[gameweek] = doc
             docs = [existing[gw] for gw in sorted(existing)]
-            doc["lessons"] = [asdict(lesson) for lesson in self._save_lessons(docs)]
             self._write(docs)
         complete("save lessons")
         return cast("dict[str, Any]", json.loads(json.dumps(doc)))  # exactly as saved
@@ -752,22 +716,6 @@ class RetrospectiveService:
     def _history_scores(self, entry: int) -> dict[int, int]:
         history = self.client.get(f"/entry/{entry}/history/").body
         return {row["event"]: row["points"] for row in history.get("current", [])}
-
-    def _save_lessons(self, docs: list[dict[str, Any]]) -> list[Lesson]:
-        """Lessons need no approval: the Lessons setting decides whether they influence Plans."""
-        # Expiry counts from the newest reviewed Gameweek, even when an older one is done late.
-        lessons = derive_lessons(docs, current_gw=max(int(x["gameweek"]) for x in docs))
-        if not (self.data_dir / "agent.db").exists():
-            return lessons
-        from fpl_agent.workflow.store import AgentStore
-
-        store = AgentStore(self.data_dir / "agent.db")
-        existing = {lesson.id: lesson.enabled for lesson in store.load_lessons()}
-        default = bool(store.get_setting("lessons_enabled", True))
-        lessons = [replace(x, enabled=existing.get(x.id, default)) for x in lessons]
-        for lesson in lessons:
-            store.save_lesson(lesson)
-        return lessons
 
     def _require_eligible(self, gameweek: int, boot: dict[str, Any]) -> None:
         """Final results, and a choice by the owner or the agent to review."""
@@ -795,6 +743,8 @@ class RetrospectiveService:
         docs = cast("builtins.list[dict[str, Any]]", json.loads(path.read_text()))
         for doc in docs:
             doc.pop("players", None)  # Omit legacy rows even before the next successful poll.
+            doc.pop("signals", None)
+            doc.pop("lessons", None)  # Legacy position adjustments were stored in report documents.
         return docs
 
     def _saved(self, gameweek: int) -> dict[str, Any] | None:

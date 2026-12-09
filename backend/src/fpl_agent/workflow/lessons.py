@@ -1,53 +1,117 @@
-"""Lessons: bounded, expiring adjustments to Projections, computed by code from Retrospective
-data (the Retrospective ticket writes them; until then the store holds none).
-
-A Lesson scales the Projections of one player, one club or one position. It only applies if it
-is switched on, has not expired and rests on enough Gameweeks of evidence, and its effect is
-capped (per Lesson and in total per player).
-"""
+"""Club and position Lessons and their bounded effect on Projections."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from typing import Literal
 
 from fpl_agent.plan import Projection
 from fpl_agent.snapshot import Snapshot
 
-MAX_ADJUSTMENT = 0.15  # each Lesson, and all Lessons together, move a Projection at most 15%
+MAX_ADJUSTMENT = 0.15
 MIN_EVIDENCE_GWS = 3
+EVIDENCE_WINDOW = 5
+LIFETIME_GWS = 6
+POSITIONS = {1: "GK", 2: "DEF", 3: "MID", 4: "FWD"}
+ATTACK_POSITIONS = {3, 4}
 
 
 @dataclass(frozen=True)
 class Lesson:
     id: str
-    scope: Literal["player", "team", "position"]
-    target: int  # player id, club id or position id (from the Snapshot)
-    factor: float  # relative change, e.g. -0.1 lowers the Projection by 10%
+    team: int
+    position: int
+    factor: float
     evidence_gws: int
     expires_gw: int  # last Gameweek the Lesson applies to
     enabled: bool = True
     note: str = ""
 
     def applies(self, gameweek: int) -> bool:
-        enough = self.evidence_gws >= MIN_EVIDENCE_GWS
-        return self.enabled and enough and gameweek <= self.expires_gw
+        return (
+            self.enabled and self.evidence_gws >= MIN_EVIDENCE_GWS and gameweek <= self.expires_gw
+        )
 
 
-def _cap(x: float) -> float:
-    return max(-MAX_ADJUSTMENT, min(MAX_ADJUSTMENT, x))
+@dataclass(frozen=True)
+class LessonEvidence:
+    team: int
+    club: str
+    position: int
+    projected: float
+    actual: int
+    underlying_delta: float | None
+
+    @property
+    def direction(self) -> int:
+        # FPL rounds the expected stats. Treat a floating-point tie as neutral.
+        if self.underlying_delta is not None:
+            if self.actual > self.projected and self.underlying_delta > 1e-9:
+                return 1
+            if self.actual < self.projected and self.underlying_delta < -1e-9:
+                return -1
+        return 0
+
+
+def _cap(change: float) -> float:
+    return max(-MAX_ADJUSTMENT, min(MAX_ADJUSTMENT, change))
+
+
+def derive_lessons(history: dict[int, list[LessonEvidence]]) -> list[Lesson]:
+    """Replay the rolling window and renew only on new, corroborating evidence."""
+    lessons: dict[tuple[int, int], Lesson] = {}
+    indexed = {gw: {(row.team, row.position): row for row in rows} for gw, rows in history.items()}
+    for gw, groups in sorted(indexed.items()):
+        window = [indexed.get(week, {}) for week in range(max(1, gw - EVIDENCE_WINDOW + 1), gw + 1)]
+        for key, group in groups.items():
+            direction = group.direction
+            if direction == 0:
+                continue
+            matching = [
+                row
+                for week in window
+                if (row := week.get(key)) is not None and row.direction == direction
+            ]
+            count = len(matching)
+            if count < MIN_EVIDENCE_GWS:
+                continue
+            expected = sum(row.projected for row in matching)
+            if expected <= 0:
+                continue
+            change = _cap((sum(row.actual for row in matching) - expected) / expected)
+            comparison = "above" if direction > 0 else "below"
+            underlying = (
+                "xG + xA" if group.position in ATTACK_POSITIONS else "goals conceded against xGC"
+            )
+            note = (
+                f"{group.club} {POSITIONS[group.position]} {change:+.0%}: {comparison} projection "
+                f"in {count} of the last {EVIDENCE_WINDOW} Gameweeks, {underlying} agrees"
+            )
+            lessons[key] = Lesson(
+                f"retro-club-position-{group.team}-{group.position}",
+                *key,
+                change,
+                count,
+                gw + LIFETIME_GWS,
+                note=note,
+            )
+    return [lessons[key] for key in sorted(lessons)]
 
 
 def lesson_effects(lessons: list[Lesson], snap: Snapshot) -> dict[int, tuple[float, list[Lesson]]]:
     """Each affected player's Projection multiplier and the active Lessons behind it."""
-    active = [le for le in lessons if le.applies(snap.gameweek)]
-    key = {"player": "id", "team": "team", "position": "element_type"}
-    out: dict[int, tuple[float, list[Lesson]]] = {}
-    for p in snap.bootstrap["elements"]:
-        hits = [le for le in active if p[key[le.scope]] == le.target]
-        if hits:
-            out[p["id"]] = (1.0 + _cap(sum(_cap(le.factor) for le in hits)), hits)
-    return out
+    active: dict[tuple[int, int], list[Lesson]] = {}
+    for lesson in lessons:
+        if lesson.applies(snap.gameweek):
+            active.setdefault((lesson.team, lesson.position), []).append(lesson)
+    if not active:
+        return {}
+    effects = {}
+    for player in snap.bootstrap["elements"]:
+        matching = active.get((player["team"], player["element_type"]))
+        if matching:
+            multiplier = 1.0 + _cap(sum(_cap(lesson.factor) for lesson in matching))
+            effects[player["id"]] = (multiplier, matching)
+    return effects
 
 
 def apply_lessons(
@@ -57,10 +121,16 @@ def apply_lessons(
     effects = lesson_effects(lessons, snap)
     if not effects:
         return projections, []
-    used = {le.id for _, hits in effects.values() for le in hits}
-    out = dict(projections)
-    for pid, (m, _) in effects.items():
-        if pid in out:
-            pr = out[pid]
-            out[pid] = replace(pr, by_gameweek={g: v * m for g, v in pr.by_gameweek.items()})
-    return out, sorted(used)
+    adjusted = dict(projections)
+    used: set[str] = set()
+    for player_id, (multiplier, matching) in effects.items():
+        projection = projections.get(player_id)
+        if projection is not None:
+            adjusted[player_id] = replace(
+                projection,
+                by_gameweek={
+                    gw: points * multiplier for gw, points in projection.by_gameweek.items()
+                },
+            )
+            used.update(lesson.id for lesson in matching)
+    return adjusted, sorted(used)

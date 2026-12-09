@@ -215,12 +215,12 @@ def test_recent_form_and_club_context_come_from_the_last_five_finished_gameweeks
 def test_lessons_and_expert_backing_are_columns() -> None:
     lesson = Lesson(
         id="c1-def",
-        scope="team",
-        target=1,
+        team=1,
+        position=2,
         factor=0.1,
         evidence_gws=4,
         expires_gw=GW + 3,
-        note="Club 1 players +10%: above projection in 4 of the last 5 Gameweeks.",
+        note="Club 1 DEF +10%: above projection in 4 of the last 5 Gameweeks, xGC agrees",
     )
     backing = {12: ExpertBacking(count=2, summary="Nailed on; easy run.", newest_date="2026-12-08")}
     data = dataset(lessons=[lesson], experts=backing)
@@ -233,6 +233,8 @@ def test_lessons_and_expert_backing_are_columns() -> None:
         "Nailed on; easy run.",
         "2026-12-08",
     )
+    same_club = data.row(15)
+    assert same_club["lesson_factor"] == 1.0 and same_club["lesson_note"] is None
     other = data.row(31)
     assert other["lesson_factor"] == 1.0 and other["lesson_note"] is None
     assert other["expert_count"] == 0 and other["expert_summary"] is None

@@ -10,7 +10,9 @@ from retro_support import ENTRY, GW, final_gameweek, save_run
 from fpl_agent.api import create_app
 from fpl_agent.applier import FplAccountReader, MissingCredentials, PlanApplier
 from fpl_agent.retro import RetrospectiveService
+from fpl_agent.workflow.lessons import LessonEvidence
 from fpl_agent.workflow.service import team_file
+from fpl_agent.workflow.store import AgentStore
 from plan_helpers import TAKEN, snapshot, team
 from review.test_approval_apply import FakeAccount, players, write_data
 
@@ -120,8 +122,9 @@ def test_only_the_reviewed_prior_gameweek_informs_the_plan(decision, tmp_path, m
         # Results may become final while Strategy is open. The Run still uses its Snapshot.
         final_gameweek(routes)
         assert api.post(f"/api/retrospectives/{GW}").status_code == 202
+    record_lesson_evidence(tmp_path, GW)
     report = wait_for_report(api)
-    assert [lesson["id"] for lesson in report["lessons"]] == ["retro-position-3"]
+    assert [lesson["id"] for lesson in report["lessons"]] == ["retro-club-position-1-3"]
     if decision == "reviewed":
         assert api.post(f"/api/retrospectives/{GW}/done").status_code == 200
     if decision != "provisional":
@@ -133,7 +136,9 @@ def test_only_the_reviewed_prior_gameweek_informs_the_plan(decision, tmp_path, m
         )
 
     plan = finish_plan(api, url)
-    assert plan["lessons_applied"] == (["retro-position-3"] if decision == "reviewed" else [])
+    assert plan["lessons_applied"] == (
+        ["retro-club-position-1-3"] if decision == "reviewed" else []
+    )
     if decision == "bypass":
         proposed = api.get("/api/review").json()["plan"]
         assert api.post(f"/api/plans/{proposed['id']}/approve").status_code == 200
@@ -152,12 +157,15 @@ def test_an_already_reviewed_gameweek_does_not_reopen_the_gate(
     api = planning_client(tmp_path, make_client, routes)
     seed_lesson_evidence(api, tmp_path, routes, (11, 12, GW))
     if not enabled:
-        assert api.put("/api/lessons/retro-position-3", json={"enabled": False}).status_code == 200
+        assert (
+            api.put("/api/lessons/retro-club-position-1-3", json={"enabled": False}).status_code
+            == 200
+        )
     run = start_waiting_run(api)
     assert run["stage"] == "strategy"
     assert "prior_retrospective" not in run["stages"]
     plan = finish_plan(api, f"/api/runs/{run['run_id']}")
-    assert plan["lessons_applied"] == (["retro-position-3"] if enabled else [])
+    assert plan["lessons_applied"] == (["retro-club-position-1-3"] if enabled else [])
 
 
 def test_a_gameweek_with_nothing_to_review_goes_straight_to_strategy(tmp_path, make_client, routes):
@@ -185,6 +193,7 @@ def test_a_recheck_run_does_not_wait_and_keeps_off_pending_lessons(tmp_path, mak
     save_run(tmp_path)
     assert api.post(f"/api/retrospectives/{GW}").status_code == 202
     wait_for_report(api)
+    record_lesson_evidence(tmp_path, GW)
 
     # The scheduler's entry point for a re-check, which reuses the earlier rules.
     run_id = api.app.state.workflow.start_run(rules_override={"horizon": 5})
@@ -231,12 +240,19 @@ def test_completing_the_retrospective_later_leaves_an_applied_plan_alone(
     assert len(saved_reports(api, GW)) == 1
 
 
+def record_lesson_evidence(data_dir, gameweek):
+    AgentStore(data_dir / "agent.db").save_lesson_evidence(
+        gameweek, [LessonEvidence(1, "Club 1", 3, 8.0, 6, -0.5)]
+    )
+
+
 def seed_lesson_evidence(api, data_dir, routes, gameweeks):
     for gameweek in gameweeks:
         final_gameweek(routes, gameweek=gameweek)
         save_run(data_dir, gameweek=gameweek, run_id=f"run-{gameweek}")
         assert api.post(f"/api/retrospectives/{gameweek}").status_code == 202
         wait_for_report(api, gameweek)
+        record_lesson_evidence(data_dir, gameweek)
         assert api.post(f"/api/retrospectives/{gameweek}/done").status_code == 200
 
 

@@ -28,18 +28,12 @@ async function capture(page: Page, name: string, path: string, ready: () => Prom
   }
 }
 
-test("a finished Gameweek's Retrospective is generated, stays pending when opened, and Done records the review", async ({ page, request }) => {
+test("a finished Gameweek's Retrospective is generated, stays pending when opened, and Done records the review", async ({ page }) => {
   test.setTimeout(180_000);
   // The owner moved the armband before approving the Gameweek 13 Plan, and never applied it.
   // Like the recommendation (backend/tests/e2e_retro.py) it sells 54 for 64, who starts.
   const xi = [10, 11, 21, 31, 14, 24, 34, 64, 67, 77, 87];
   appendFileSync("e2e/.data/approvals.jsonl", `${JSON.stringify({ plan_id: "final-13", gameweek: 13, transfers: [[54, 64]], captain: 34, vice_captain: 21, chip: null, starting_xi: xi, bench: [20, 41, 51, 44] })}\n`);
-  // Two earlier Gameweeks give the third its Lessons (three Gameweeks of evidence).
-  for (const gameweek of [11, 12]) {
-    await request.post(`/api/retrospectives/${gameweek}`);
-    await expect.poll(async () => (await (await request.get(`/api/retrospectives/${gameweek}`)).json()).state).toBe("review");
-  }
-
   const stage = page.getByRole("region", { name: "Retrospective stage" });
   const map = page.getByRole("navigation", { name: "Gameweek stages" });
   await capture(page, "current", "/?stage=retrospective", async () => {
@@ -70,7 +64,6 @@ test("a finished Gameweek's Retrospective is generated, stays pending when opene
   await expect(baseline).toContainText("Plan (replay)");
   await expect(baseline).toContainText("+5");
   await expect(stage.getByText("P54 replaces P64 in the starting XI.")).toBeVisible();
-  await expect(stage.getByRole("switch", { name: "Apply Lesson" }).first()).toBeChecked();
   await capture(page, "past-review", "/?gw=13&stage=retrospective", async () => {
     await expect(stage.getByRole("button", { name: "Done" })).toBeVisible();
     await expect(stage.getByRole("group", { name: "Captain choice", exact: true })).toBeVisible();
@@ -86,9 +79,6 @@ test("a finished Gameweek's Retrospective is generated, stays pending when opene
     await expect(stage.getByText(/^Reviewed on/)).toBeVisible();
   });
 
-  // Leave later specs' Plans unaffected by the Lessons derived here.
-  const { lessons } = await (await request.get("/api/retrospectives")).json();
-  for (const lesson of lessons) await request.put(`/api/lessons/${lesson.id}`, { data: { enabled: false } });
 });
 
 test("a final Gameweek without a Plan shows actual points only", async ({ page }) => {
@@ -99,4 +89,42 @@ test("a final Gameweek without a Plan shows actual points only", async ({ page }
     await expect(points.getByText(/Projected|Difference/)).toHaveCount(0);
     await expect(stage.getByRole("button", { name: /Run Retrospective|Done/ })).toHaveCount(0);
   });
+});
+
+test("club and position Lessons are readable in Retrospective and Settings", async ({ page }) => {
+  test.setTimeout(90_000);
+  const shots = "../docs/screenshots/ui/fpl-194";
+  const note = "Bournemouth MID +10%: above projection in 4 of the last 5 Gameweeks, xG + xA agrees";
+  const lesson = { id: "retro-club-position-1-3", team: 1, position: 3, factor: 0.1, evidence_gws: 4, expires_gw: 20, enabled: true, note };
+  await page.route("**/api/retrospectives", async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    await route.fulfill({ response, json: { ...body, lessons: [lesson], lessons_enabled: true } });
+  });
+  await page.route("**/api/lessons/retro-club-position-1-3", async (route) => {
+    lesson.enabled = route.request().postDataJSON().enabled;
+    await route.fulfill({ json: lesson });
+  });
+  mkdirSync(shots, { recursive: true });
+
+  for (const theme of ["light", "dark"] as const) {
+    for (const [name, path] of [["retrospective", "/?gw=10&stage=retrospective"], ["settings", "/settings/ai"]]) {
+      await page.setViewportSize({ width: 1280, height: 900 });
+      await page.goto(path);
+      await page.getByRole("combobox", { name: "Theme", exact: true }).selectOption(theme);
+      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+      const sentence = page.getByText(note, { exact: true });
+      await expect(sentence).toBeVisible();
+      if (name === "retrospective") {
+        const lessonSwitch = page.getByRole("switch", { name: /Apply Lesson for Bournemouth MID/ });
+        await expect(lessonSwitch).toBeChecked();
+        await lessonSwitch.click();
+        await expect(lessonSwitch).not.toBeChecked();
+        await lessonSwitch.click();
+        await expect(lessonSwitch).toBeChecked();
+      }
+      await sentence.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: `${shots}/${name}-${theme}.png`, fullPage: true });
+    }
+  }
 });

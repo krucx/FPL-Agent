@@ -265,17 +265,27 @@ def test_lessons_load_from_the_store_and_apply(tmp_path: Path) -> None:
     store.save_lesson(
         Lesson(
             id="mid-rotation",
-            scope="position",
-            target=3,
+            team=1,
+            position=3,
             factor=-0.1,
             evidence_gws=4,
             expires_gw=20,
         )
     )
+    store.set_setting("lessons_enabled", False)
+    baseline = make_workflow(tmp_path, [reply(GOOD_EXPLANATION)], store=store).run()
+    store.set_setting("lessons_enabled", True)
     run = make_workflow(tmp_path, [reply(GOOD_EXPLANATION)], store=store).run()
 
     assert run.status == "done"
     assert run.lessons_applied == ["mid-rotation"]
+    assert baseline.projections is not None and run.projections is not None
+    projected = baseline.projections["15"]["by_gameweek"]
+    assert run.projections["15"]["by_gameweek"] == pytest.approx(
+        {gw: points * 0.9 for gw, points in projected.items()}
+    )
+    assert run.projections["25"] == baseline.projections["25"]
+    assert run.projections["13"] == baseline.projections["13"]
 
 
 def test_interpretation_failure_still_gives_a_plan_and_tells_the_owner(tmp_path: Path) -> None:

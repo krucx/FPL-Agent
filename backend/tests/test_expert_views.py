@@ -100,7 +100,9 @@ def test_two_independent_experts_back_a_player_whose_reasons_the_data_supports()
     backing = result.backing()
     assert backing[1].count == 2
     assert backing[1].newest_date == "2026-12-08"
-    assert backing[1].summary and "nailed on" in backing[1].summary
+    # Code's own words for the confirmed claims, never the experts' text (spec D3).
+    assert backing[1].summary == "secure minutes, good fixtures, good form"
+    assert "nailed on" not in backing[1].summary
     assert result.dropped == [] and result.skipped == []
     assert [s["expert"] for s in result.sources(1)] == ["Ann", "Bob"]
     assert result.sources(1)[0]["link"] == "https://example.com/ann"

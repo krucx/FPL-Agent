@@ -26,7 +26,6 @@ PROMPT = "research-experts"
 MAX_AGE_DAYS = 7  # spec D4
 MIN_EXPERTS = 2  # spec D4
 NO_EXPERT_INPUT = "No expert input"
-_SUMMARY_LENGTH = 200
 
 CLAIMS = ("minutes", "fixtures", "form", "goal_threat", "clean_sheets", "other")
 _RESEARCH_SCHEMA = {
@@ -76,6 +75,14 @@ _RESEARCH_SCHEMA = {
     "additionalProperties": False,
 }
 
+CLAIM_LABELS = {
+    "minutes": "secure minutes",
+    "fixtures": "good fixtures",
+    "form": "good form",
+    "goal_threat": "goal threat",
+    "clean_sheets": "clean sheets",
+}
+
 # Thresholds a claim must meet in the last five finished Gameweeks or the Horizon fixtures.
 _MIN_STARTS = 3
 _MIN_POINTS = 20
@@ -100,10 +107,12 @@ class ExpertViews:
         for player_id in {p["player_id"] for v in self.views for p in v["picks"]}:
             sources = self._independent(player_id)
             if len(sources) >= MIN_EXPERTS:
-                reasons = dict.fromkeys(r["text"] for s in sources for r in s["reasons"])
+                # Code's own words for the claims the data confirmed, never the experts' text:
+                # nothing a web page wrote reaches the step that chooses (spec D3).
+                claims = dict.fromkeys(c for s in sources for c in s["supported"])
                 backing[player_id] = ExpertBacking(
                     len(sources),
-                    "; ".join(reasons)[:_SUMMARY_LENGTH] or None,
+                    ", ".join(CLAIM_LABELS[c] for c in claims) or None,
                     max(s["date"] for s in sources),
                 )
         return backing
@@ -128,7 +137,7 @@ class ExpertViews:
                     continue
                 seen_links.add(link)
                 seen_experts.add(expert)
-                found.append({**v, "reasons": p["reasons"]})
+                found.append({**v, "reasons": p["reasons"], "supported": p["supported"]})
         return found
 
     def to_doc(self) -> dict[str, Any]:
@@ -218,7 +227,7 @@ def check_views(raw: list[dict[str, Any]], dataset: PlayerDataset, today: date) 
                     }
                 )
                 continue
-            why = _verdict(pick["reasons"], row)
+            why, supported = _verdict(pick["reasons"], row)
             if why:
                 dropped.append(
                     {
@@ -235,6 +244,7 @@ def check_views(raw: list[dict[str, Any]], dataset: PlayerDataset, today: date) 
                         "player_id": row["player_id"],
                         "name": row["name"],
                         "reasons": pick["reasons"],
+                        "supported": supported,
                     }
                 )
         if picks:
@@ -259,20 +269,21 @@ def _publication(item: Mapping[str, Any], today: date) -> tuple[str, str | None]
     return published.isoformat(), None
 
 
-def _verdict(reasons: list[dict[str, str]], row: Mapping[str, Any]) -> str | None:
-    """Why the pick is dropped, or None when the data supports it."""
-    supported = False
+def _verdict(reasons: list[dict[str, str]], row: Mapping[str, Any]) -> tuple[str | None, list[str]]:
+    """Why the pick is dropped (None when the data supports it), and the claims it confirmed."""
+    supported: list[str] = []
     for reason in reasons:
         check = _CHECKS.get(reason["claim"])
         if check is None:
             continue
         outcome, detail = check(row)
         if outcome is False:
-            return f'Data contradicts "{reason["text"]}": {detail}.'
-        supported = supported or outcome is True
+            return f'Data contradicts "{reason["text"]}": {detail}.', []
+        if outcome is True and reason["claim"] not in supported:
+            supported.append(reason["claim"])
     if not supported:
-        return "No reason the data can check supports this pick."
-    return None
+        return "No reason the data can check supports this pick.", []
+    return None, supported
 
 
 def _minutes(row: Mapping[str, Any]) -> tuple[bool | None, str]:

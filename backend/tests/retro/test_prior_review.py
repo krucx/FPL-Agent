@@ -100,7 +100,7 @@ def test_review_gate_requires_an_explicit_done_or_acknowledged_bypass(
     api = planning_client(tmp_path, make_client, routes)
     assert api.get(url).json()["stage"] == "prior_retrospective"
     assert api.post(gate, json={"action": "bypass", "acknowledged": True}).status_code == 200
-    strategy = eventually(lambda: api.get(url).json(), lambda result: result["stage"] == "strategy")
+    strategy = eventually(lambda: api.get(url).json(), paused_at_strategy)
     assert strategy["stages"]["prior_retrospective"] == "bypassed"
     assert strategy["sources"] == run["sources"]
     assert api.get(f"/api/retrospectives/{GW}").json()["state"] == "review"
@@ -269,8 +269,13 @@ def wait_for_report(api, gameweek=GW):
     return saved_reports(api, gameweek)[0]
 
 
+def paused_at_strategy(run):
+    # A running Run already names the stage it is working on; it can be answered once it waits.
+    return run["stage"] == "strategy" and run["status"] == "paused"
+
+
 def finish_plan(api, url):
-    eventually(lambda: api.get(url).json(), lambda result: result["stage"] == "strategy")
+    eventually(lambda: api.get(url).json(), paused_at_strategy)
     assert api.post(f"{url}/strategy", json={}).status_code == 200
     eventually(lambda: api.get(url).json(), lambda result: result["status"] == "paused")
     response = api.post(f"{url}/continue", json={"acknowledged": True})

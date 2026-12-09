@@ -16,7 +16,7 @@ After Data, the Run checks the previous Gameweek's [Retrospective](retrospective
 
 Then the Run waits at Strategy. `POST /api/runs/{run_id}/strategy` with no body continues with the saved default; `{"override": {"strategy", "presets", "horizon"}}` applies a Gameweek-only override that never changes Settings; `{"bypass": true}` records an acknowledged Bypass of the Strategy review. Revisiting Strategy after Swipes or the Plan reruns the Run from Strategy on the same Snapshot and marks Swipes and the Plan stale until they are recomputed. An approved Plan locks its Strategy. A recheck Run, which reuses earlier rules, waits at neither the prior Retrospective nor Strategy.
 
-The Run summary carries `stage` (the stage that needs attention) and `stages` (`data`, `prior_retrospective` when the Run waited there, `strategy`, `swipes` and `plan`, each `pending`, `running`, `waiting`, `done`, `bypassed`, `stale` or `failed`). The stage map and progress display read these.
+The Run summary carries `stage` (the stage that needs attention) and `stages` (`data`, `prior_retrospective` when the Run waited there, `strategy`, `swipes` and `plan`, each `pending`, `running`, `waiting`, `done`, `bypassed`, `stale` or `failed`). The stage map and progress display read these. While a Run is running its saved summary is only rewritten when it pauses or ends, so a read of a running Run takes `stage` and `stages` from its checkpoint: a finished stage hands over to the next one at once.
 
 ## 3. Memory and reasoning
 

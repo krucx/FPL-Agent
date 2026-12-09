@@ -13,7 +13,8 @@ from plan_helpers import owned_players, snapshot, universe
 
 
 class FakeBackend:
-    """Scripted backend: each item is a BackendResult or an exception to raise."""
+    """Scripted backend: each item is a BackendResult, an exception to raise, or a function
+    called at that point in the Run that returns one of those."""
 
     def __init__(self, name: str, script: list[object]) -> None:
         self.name = name
@@ -30,6 +31,8 @@ class FakeBackend:
     ) -> BackendResult:
         self.prompts.append(prompt)
         item = self.script.pop(0)
+        if callable(item):
+            item = item()
         if isinstance(item, Exception):
             raise item
         assert isinstance(item, BackendResult)

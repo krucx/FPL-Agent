@@ -507,11 +507,11 @@ class WorkflowService:
 
     def get_run(self, run_id: str) -> dict[str, Any] | None:
         run = self.store.get_run(run_id, projections=False)
-        return None if run is None else run.to_view()
+        return None if run is None else self.workflow.with_live_stages(run).to_view()
 
     def latest_run(self) -> dict[str, Any] | None:
         run: Run | None = self.store.latest_run(projections=False)
-        return None if run is None else run.to_view()
+        return None if run is None else self.workflow.with_live_stages(run).to_view()
 
     def metrics_summary(self) -> dict[str, Any]:
         runs = self.store.list_runs()

@@ -802,6 +802,19 @@ class RecommendationWorkflow:
             as_node=START,
         )
 
+    def with_live_stages(self, run: Run) -> Run:
+        """A running Run's stage map read from its checkpoint. The saved Run is written when
+        the Run pauses or ends, so between those its saved stage still names the last pause:
+        once Swipes are done, the Plan is current while it is being generated."""
+        if run.status != "running":
+            return run
+        state = self.graph.get_state({"configurable": {"thread_id": run.run_id}})
+        if not state.values:
+            return run  # History can outlive the active checkpoint.
+        run.stage, stages = stage_view(state.values, finished=not state.next)
+        run.stages = {str(k): str(v) for k, v in stages.items()}
+        return run
+
     def run_data(self, run_id: str) -> RunData | None:
         """The Snapshot and account this Run's Data stage kept; None before it finished."""
         values = self.graph.get_state({"configurable": {"thread_id": run_id}}).values

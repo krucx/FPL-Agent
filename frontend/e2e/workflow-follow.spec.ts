@@ -27,7 +27,7 @@ test("completing Swipes follows Plan generation across a reload", async ({ page,
   await page.goto("/?stage=swipes");
   await stage(page, "Swipes").getByRole("button", { name: "Continue to Plan" }).click();
   await expect(stage(page, "Plan").getByText("Preparing the Plan…")).toBeVisible();
-  await expect(stageMap(page).getByRole("link", { name: "Plan Current" })).toHaveAttribute("aria-current", "step");
+  await expect(stageMap(page).getByRole("link", { name: "Plan In progress" })).toHaveAttribute("aria-current", "step");
   await page.reload();
   await expect(stage(page, "Plan").getByText("Preparing the Plan…")).toBeVisible();
   latest = { ...latest, status: "done", plan: saved.plan, stages: { ...completed, plan: "done" } };
@@ -56,7 +56,7 @@ test("Approval that finishes after reload moves the Workflow to Apply", async ({
   } }));
 
   await page.goto("/?stage=approval");
-  await expect(stageMap(page).getByRole("link", { name: "Approval Current" })).toHaveAttribute("aria-current", "step");
+  await expect(stageMap(page).getByRole("link", { name: "Approval Waiting for you" })).toHaveAttribute("aria-current", "step");
   const confirming = page.waitForRequest("**/api/plans/*/approve");
   try {
     await stage(page, "Approval").getByRole("button", { name: "Confirm approval" }).click();
@@ -68,7 +68,7 @@ test("Approval that finishes after reload moves the Workflow to Apply", async ({
     finishApproval();
   }
   await expect(stage(page, "Apply").getByText("Approved · not applied yet")).toBeVisible();
-  await expect(stageMap(page).getByRole("link", { name: "Apply Current" })).toHaveAttribute("aria-current", "step");
+  await expect(stageMap(page).getByRole("link", { name: "Apply Waiting for you" })).toHaveAttribute("aria-current", "step");
 });
 
 test("a background change prompts the owner while keeping their earlier stage open", async ({ page, request }) => {
@@ -92,7 +92,7 @@ test("a background change prompts the owner while keeping their earlier stage op
   await expect(message).toBeVisible();
   await page.reload();
   await expect(stage(page, "Data")).toBeVisible();
-  await expect(stageMap(page).getByRole("link", { name: "Swipes Current" })).toHaveAttribute("aria-current", "step");
+  await expect(stageMap(page).getByRole("link", { name: "Swipes Waiting for you" })).toHaveAttribute("aria-current", "step");
   await expect(message).toBeVisible();
 
   const shots = process.env.FPL_FOLLOW_SCREENSHOTS;

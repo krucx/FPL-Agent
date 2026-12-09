@@ -18,6 +18,7 @@ from fpl_agent.api import create_app
 from fpl_agent.applier import FplAccountReader, MissingCredentials
 from fpl_agent.shadow import DisabledOddsSource
 from fpl_agent.snapshot import SnapshotStore
+from fpl_agent.workflow import graph
 from fpl_agent.workflow.service import WorkflowService, team_file
 from plan_helpers import OWNED_IDS, TAKEN, owned_players, player, snapshot, universe
 
@@ -25,6 +26,16 @@ E2E_EXPLANATION = {
     "summary": "Bring in the strongest projected midfielder for this Gameweek.",
     "risks": ["He carries a knock."],
 }
+
+
+def accept_the_star() -> None:
+    with_reactions = graph._with_reactions
+
+    def accepted(snap, state, prefs):
+        rules = with_reactions(snap, state, prefs)
+        return {**rules, "accepted": sorted({*rules.get("accepted", []), 99})}
+
+    graph._with_reactions = accepted
 
 
 def main(data_dir: Path, dist: Path, port: int, *, final_prior: bool = False) -> None:
@@ -38,6 +49,9 @@ def main(data_dir: Path, dist: Path, port: int, *, final_prior: bool = False) ->
         "players": [{"id": i, "selling_price": by_id[i]["now_cost"]} for i in OWNED_IDS],
     }
     (data_dir / "team.json").write_text(json.dumps(team))
+    # Only players the owner Accepted or super-liked can be bought (#196): the owner has
+    # accepted the outstanding forward, so every Run in this server's data may buy him.
+    accept_the_star()
     now = lambda: TAKEN.replace(hour=12)  # noqa: E731
     # The Plan exists only after a Run: finish one for this Gameweek before serving.
     seed = WorkflowService(

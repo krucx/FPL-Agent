@@ -18,6 +18,7 @@ from retro_support import (
 )
 
 from fpl_agent.api import create_app
+from fpl_agent.applier import MissingCredentials
 from fpl_agent.llm.backends import BackendResult
 from fpl_agent.llm.router import NodeConfig, ProviderChoice, Router, RouterConfig
 from fpl_agent.retro import RETRO_NODE, RetrospectiveService
@@ -86,6 +87,24 @@ def test_season_actuals_include_final_gameweeks_without_a_plan(api, routes):
         {"gameweek": 1, "actual_points": 0},
         {"gameweek": GW, "actual_points": 52},
     ]
+
+
+def test_saved_reports_are_readable_when_season_actuals_need_sign_in(
+    api, service, make_client, routes, tmp_path
+):
+    final_gameweek(routes)
+    save_run(tmp_path)
+    service.run(GW)
+
+    def missing_sign_in():
+        raise MissingCredentials("Sign in to FPL.")
+
+    api.app.state.retrospectives = RetrospectiveService(
+        tmp_path, client=make_client(), entry_id_provider=missing_sign_in
+    )
+
+    assert api.get("/api/retrospectives/season-actuals").status_code == 502
+    assert report(api)["actual_points"] == 52
 
 
 def test_a_plan_that_was_never_approved_is_still_reviewed(api, service, routes, tmp_path):

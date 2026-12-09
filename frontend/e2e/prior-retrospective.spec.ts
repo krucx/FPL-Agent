@@ -36,7 +36,7 @@ test("review the same prior Retrospective from both Gameweeks and acknowledge By
 
   const reports = async () => (await (await request.get("/api/retrospectives")).json()).retrospectives;
   const original = await reports();
-  const body = page.locator("#section-content-retro-gameweek-13");
+  const body = page.getByRole("group", { name: "Gameweek reviews" });
   await expect(body.getByText("Review notes")).toBeVisible();
   const shownAtGate = await body.innerText();
   await page.getByRole("combobox", { name: "Gameweek", exact: true }).selectOption("13");

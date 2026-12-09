@@ -1965,6 +1965,8 @@ def _pre_run_team(doc: dict[str, Any] | None) -> dict[str, Any] | None:
         "free_transfers": doc["free_transfers"],
         "transfers_made": doc["transfers_made"],
         "hit_points_per_transfer": doc["hit_points_per_transfer"],
+        "bank": doc["bank"],
+        "selling_prices": {str(player["id"]): player["selling_price"] for player in doc["players"]},
     }
 
 

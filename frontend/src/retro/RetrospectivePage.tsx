@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { Fragment, useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { ApiError, api } from "../api";
 import { afterMutation, setQueryData, useQuery } from "../data/query";
@@ -7,13 +7,14 @@ import { ProgressIndicator, type ProgressInfo } from "../ui/ProgressIndicator";
 import { LoadError } from "../ui/LoadError";
 import { BaselineComparison, type BaselineDoc } from "./BaselineComparison";
 import { Decisions, type DecisionDoc } from "./Decisions";
+import { Notes, Trends, YourTeam, type ReviewNotes, type TeamDoc, type TrendsDoc } from "./TeamAndTrends";
 import type { Lesson, LessonListing } from "./lessons";
 import "./retro.css";
 import { BusyButton } from "../ui/ActionProgress";
 
 type SeasonActual = { gameweek: number; actual_points: number };
 type TrendRow = SeasonActual & { projected_points: number | null; projection_delta: number | null };
-type Review = TrendRow & { bench_points: number; captain: { chosen: number | null; best: number | null; points_lost: number | null; chosen_name?: string | null; best_name?: string | null }; hit: { cost: number; gain: number | null }; chip: { name: string; points: number | null; team_points: number; vs_projection: number | null } | null; decisions?: DecisionDoc; baseline_comparison?: BaselineDoc; reviewed_at?: string | null; lessons?: Lesson[]; swipe_summary?: Record<string, number>; narrative: { went_well: string[]; went_wrong: string[]; improve: string[]; source: string } };
+type Review = TrendRow & { bench_points: number; captain: { chosen: number | null; best: number | null; points_lost: number | null; chosen_name?: string | null; best_name?: string | null }; hit: { cost: number; gain: number | null }; chip: { name: string; points: number | null; team_points: number; vs_projection: number | null } | null; decisions?: DecisionDoc; baseline_comparison?: BaselineDoc; reviewed_at?: string | null; lessons?: Lesson[]; swipe_summary?: Record<string, number>; team?: TeamDoc; trends?: TrendsDoc; narrative: ReviewNotes };
 type State = "done" | "review" | "generating" | "ready" | "not_final" | "not_eligible";
 type Status = { state: State; job_id: string | null };
 const STATUS_POLL_MS = 2000;
@@ -139,7 +140,7 @@ export function RetrospectivePage({ gameweek, onChanged }: { gameweek: number | 
       <dl className="retro-metrics"><div><dt>Actual</dt><dd>{actualOnly.actual_points}</dd></div></dl>
     </CollapsibleSection>}
     <div className="retro-reviews" role="group" aria-label="Gameweek reviews">
-      {reviews.filter((x) => x.gameweek === gameweek).map((x) => <CollapsibleSection id={`retro-gameweek-${x.gameweek}`} title={`Gameweek ${x.gameweek} · Points and decisions`} summary={`${x.actual_points} actual points`} key={x.gameweek}>
+      {reviews.filter((x) => x.gameweek === gameweek).map((x) => <Fragment key={x.gameweek}><CollapsibleSection id={`retro-gameweek-${x.gameweek}`} title={`Gameweek ${x.gameweek} · Points and decisions`} summary={`${x.actual_points} actual points`}>
         <dl className="retro-metrics">
           {x.projected_points !== null && <div><dt>Projected</dt><dd>{x.projected_points}</dd></div>}
           <div><dt>Actual</dt><dd>{x.actual_points}</dd></div>
@@ -153,10 +154,11 @@ export function RetrospectivePage({ gameweek, onChanged }: { gameweek: number | 
           {x.decisions ? <Decisions decisions={x.decisions} /> : <p>Decision comparison is not available for this Gameweek.</p>}
           {x.swipe_summary && <p>Shortlist reactions: {Object.entries(x.swipe_summary).map(([decision, count]) => `${decision} ${count}`).join(", ") || "none"}.</p>}
         </section>
-        <section className="retro-narrative"><h3>Review notes</h3><p className="narrative-source">Source: {x.narrative.source}</p>
-          {x.narrative.went_well.map((line, i) => <p key={`well-${i}`}><strong>Went well</strong> {line}</p>)}{x.narrative.went_wrong.map((line, i) => <p key={`wrong-${i}`}><strong>Went wrong</strong> {line}</p>)}{x.narrative.improve.map((line, i) => <p key={`improve-${i}`}><strong>To improve</strong> {line}</p>)}
-        </section>
-      </CollapsibleSection>)}
+      </CollapsibleSection>
+      {x.team && <YourTeam team={x.team} />}
+      {x.trends && <Trends trends={x.trends} />}
+      <Notes notes={x.narrative} team={x.team} trends={x.trends} />
+      </Fragment>)}
     </div>
     <CollapsibleSection id="retro-lessons" title="Lessons" summary={`${shownLessons.length} Lesson${shownLessons.length === 1 ? "" : "s"}`}>
       <p className="retro-lessons-setting">Lessons are {lessonsOn ? "on: they adjust later Plans without individual approval." : "off: they do not change later Plans."} <Link to="/settings/ai">Change in Settings</Link></p>

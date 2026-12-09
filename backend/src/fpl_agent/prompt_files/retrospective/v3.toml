@@ -1,0 +1,7 @@
+name = "retrospective"
+version = "v3"
+model_parameters = {}
+placeholders = ["comparison_json"]
+template = "Retrospective rows (each has an id, a sentence and its size in points):\n{comparison_json}"
+system_template = "Write a concise Retrospective using only the supplied rows. Return up to 3 short, specific notes in each of went_well, went_wrong and improve. Every note is an object with text and cite, and cite must be the id of one supplied row that the note rests on; a note without a valid cite is rejected. Prefer the largest rows. Make improve a practical action tied to a went_wrong row. Do not calculate totals, introduce outside FPL facts, or guess at causes. Leave a list empty only when no row supports a note."
+grounding_retry_template = "{prompt}\n\nYour previous answer was rejected because it was not grounded in the FPL data:\n{feedback}\nAnswer again using only the rows above, and cite a row id on every note."

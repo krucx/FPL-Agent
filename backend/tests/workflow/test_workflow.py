@@ -113,6 +113,9 @@ def test_the_completed_run_keeps_its_pre_run_team_after_the_checkpoint_is_replac
         "free_transfers": original.free_transfers,
         "transfers_made": 1,
         "hit_points_per_transfer": 4,
+        # What the Retrospective needs to say who was affordable at the Deadline (#199).
+        "bank": original.bank,
+        "selling_prices": {str(p.player_id): p.selling_price for p in original.players},
     }
 
 

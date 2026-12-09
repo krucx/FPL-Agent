@@ -58,6 +58,16 @@ test("a finished Gameweek's Retrospective is generated, stays pending when opene
   await expect(trend.getByRole("row").filter({ hasText: "GW 10" }).getByRole("cell")).toHaveText(["—", "41", "—"]);
   await expect(stage.getByRole("button", { name: "Player projections" })).toHaveCount(0);
   await expect(stage.getByText("The Plan was approved but Apply was never verified.")).toBeVisible();
+  // Your team, the trends and the notes are separate parts, each collapsible (#199).
+  const team = stage.getByRole("region", { name: "Your team", exact: true });
+  await expect(team.getByRole("row", { name: /P54/ })).toBeVisible();
+  await expect(stage.getByRole("region", { name: "Club and position trends" })).toBeVisible();
+  await expect(stage.getByText(/Written by (code|the model) from the rows above/)).toBeVisible();
+  const toggle = stage.getByRole("button", { name: /^Your team/ }); // its name gains a summary when closed
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
   await expect(stage.getByRole("group", { name: "Captain choice", exact: true })).toContainText("Differs from the approved Plan");
   // 64 scored 8 where 54 would have scored 3, and the transfer was free.
   const baseline = stage.getByRole("group", { name: "Net points against the no-transfer baseline" });

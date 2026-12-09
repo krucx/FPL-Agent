@@ -427,7 +427,8 @@ def test_the_narrative_is_stored_with_what_it_was_asked_and_never_asked_again(
     class Narrator:
         def complete(self, prompt, *, system, schema, model):
             asked.append(prompt)
-            return BackendResult(json.dumps({"went_well": [], "went_wrong": [], "improve": []}))
+            note = {"text": "The headline held.", "cite": "headline"}
+            return BackendResult(json.dumps({"went_well": [note], "went_wrong": [], "improve": []}))
 
     config = RouterConfig({RETRO_NODE: NodeConfig((ProviderChoice("fake"),))})
     service = RetrospectiveService(
@@ -457,5 +458,5 @@ def test_the_narrative_is_stored_with_what_it_was_asked_and_never_asked_again(
 
     assert len(asked) == 1
     assert narrative["source"] == "llm"
-    assert narrative["prompt_version"] == "retrospective-v1"
+    assert narrative["prompt_version"] == "retrospective-v3"
     assert len(narrative["inputs_hash"]) == 64

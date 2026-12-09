@@ -31,16 +31,34 @@ from fpl_agent.retro_choices import (
     recommended_choices,
 )
 from fpl_agent.retro_lesson_history import LessonHistory
+from fpl_agent.retro_review import (
+    DEFAULT_TEAM_LIMIT,
+    NOTE_KINDS,
+    check_notes,
+    club_position_trends,
+    code_notes,
+    review_rows,
+    team_review,
+)
 from fpl_agent.rules import is_final
 from fpl_agent.shortlist.store import list_swipes
-from fpl_agent.snapshot import Snapshot
-from fpl_agent.workflow.lessons import LIFETIME_GWS, Lesson, LessonEvidence, derive_lessons
+from fpl_agent.snapshot import Snapshot, SnapshotStore
+from fpl_agent.workflow.lessons import (
+    EVIDENCE_WINDOW,
+    LIFETIME_GWS,
+    Lesson,
+    LessonEvidence,
+    derive_lessons,
+)
 
 if TYPE_CHECKING:
     from fpl_agent.workflow.store import AgentStore
 
 RETRO_NODE = "retrospective"
-REPORT_VERSION = 1
+# Notes that cite a row of the review (spec T3). The evaluated default (v1) predates citations
+# and stays what the offline evals compare, so the Retrospective names v3 itself.
+NOTES_PROMPT_VERSION = "v3"
+REPORT_VERSION = 2  # 2: team, trends and cited notes (#199)
 RETRO_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -50,6 +68,17 @@ RETRO_SCHEMA: dict[str, Any] = {
     },
     "required": ["went_well", "went_wrong", "improve"],
     "additionalProperties": False,
+}
+_NOTE: dict[str, Any] = {
+    "type": "object",
+    "properties": {"text": {"type": "string"}, "cite": {"type": "string"}},
+    "required": ["text", "cite"],
+    "additionalProperties": False,
+}
+# The Retrospective's own notes: each cites a row of the review (spec T3).
+NOTES_SCHEMA: dict[str, Any] = {
+    **RETRO_SCHEMA,
+    "properties": {kind: {"type": "array", "items": _NOTE, "maxItems": 3} for kind in NOTE_KINDS},
 }
 
 
@@ -162,7 +191,7 @@ def compare_gameweek(
             captain_id,
             transfers or [],
         ),
-        "narrative": {"went_well": [], "went_wrong": [], "improve": [], "source": "deterministic"},
+        "narrative": {"went_well": [], "went_wrong": [], "improve": [], "source": "code"},
     }
 
 
@@ -289,9 +318,8 @@ class RetrospectiveService:
         self.entry_id = entry_id
         self.entry_id_provider = entry_id_provider
         self.router_factory = router_factory
-        if prompt_version is not None:
-            load_prompt("retrospective", prompt_version)
-        self.prompt_version = prompt_version
+        self.prompt_version = prompt_version or NOTES_PROMPT_VERSION
+        load_prompt("retrospective", self.prompt_version)
         self.swipe_source = swipe_source or ShortlistSwipeSource(self.data_dir / "agent.db")
         self._auto_stop = threading.Event()
         self._auto_thread: threading.Thread | None = None
@@ -653,42 +681,11 @@ class RetrospectiveService:
             and not doc["decisions"]["changed"]["actual"]
             else None,
         )
+        doc["team"], doc["trends"] = self._parts(gameweek, boot, picks, live, gw_transfers, run)
         complete("compare")
         stage("explain")
-        if self.router_factory is not None:
-            try:
-                fixtures = self.client.get("/fixtures/").body
-                stamp = self.client.get("/bootstrap-static/").fetched_at
-                snap = Snapshot(
-                    gameweek,
-                    stamp,
-                    {
-                        "/bootstrap-static/": FplResponse("/bootstrap-static/", stamp, boot),
-                        "/fixtures/": FplResponse("/fixtures/", stamp, fixtures),
-                    },
-                )
-                allowed = [float(x) for x in re.findall(r"\d+(?:\.\d+)?", json.dumps(doc))]
-                prompt = load_prompt("retrospective", self.prompt_version)
-                user_prompt, system_prompt = prompt.render({"comparison_json": json.dumps(doc)})
-                version = f"{prompt.name}-{prompt.version}"
-                result = self.router_factory().call(
-                    RETRO_NODE,
-                    user_prompt,
-                    prompt_version=version,
-                    prompt_name=prompt.name,
-                    grounding_retry_template=prompt.grounding_retry_template,
-                    system=system_prompt,
-                    schema=RETRO_SCHEMA,
-                    validator=lambda out: check_grounding(out, snap, allowed_numbers=allowed),
-                )
-                doc["narrative"] = {
-                    **result.data,
-                    "source": "llm",
-                    "prompt_version": version,
-                    "inputs_hash": result.inputs_hash,
-                }
-            except Exception:
-                pass  # deterministic comparison remains available without a narrative
+        rows = review_rows(doc)
+        doc["narrative"] = self._notes(gameweek, boot, doc, rows)
         complete("explain")
         stage("save lessons")
         with contextlib.suppress(FplApiError):
@@ -705,6 +702,117 @@ class RetrospectiveService:
             self._write(docs)
         complete("save lessons")
         return cast("dict[str, Any]", json.loads(json.dumps(doc)))  # exactly as saved
+
+    def _parts(
+        self,
+        gameweek: int,
+        boot: dict[str, Any],
+        picks: dict[str, Any],
+        live: dict[str, Any],
+        gw_transfers: builtins.list[dict[str, Any]],
+        run: dict[str, Any] | None,
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """ "Your team" and "Club and position trends" (spec T1), from final data and saved Runs."""
+        from fpl_agent.workflow.store import AgentStore
+
+        stats = {int(p["id"]): p["stats"] for p in live.get("elements", [])}
+        projections = {
+            int(pid): float(value["by_gameweek"][str(gameweek)])
+            for pid, value in ((run or {}).get("projections") or {}).items()
+            if str(gameweek) in value.get("by_gameweek", {})
+        }
+        paths = SnapshotStore(self.data_dir).paths(gameweek)
+        deadline = SnapshotStore.load(paths[-1]).bootstrap if paths else None
+        limit = (boot.get("game_settings") or {}).get("squad_team_limit", DEFAULT_TEAM_LIMIT)
+        team = team_review(
+            gameweek=gameweek,
+            bootstrap=boot,
+            deadline_bootstrap=deadline,
+            picks=picks,
+            live={
+                pid: {**row, "total_points": row.get("total_points", 0)}
+                for pid, row in stats.items()
+            },
+            transfers=gw_transfers,
+            projections=projections,
+            pre_run_team=(run or {}).get("pre_run_team"),
+            team_limit=int(limit),
+        )
+        # The trends need this Gameweek's evidence, which the history normally records last.
+        with contextlib.suppress(FplApiError):
+            self.lesson_history.update(boot, incremental=True)
+        evidence = AgentStore(self.data_dir / "agent.db").load_lesson_evidence()
+        window = sorted(gw for gw in evidence if gw <= gameweek)[-EVIDENCE_WINDOW:]
+        final_stats = {gameweek: stats}
+        for gw in window:
+            if gw not in final_stats:
+                with contextlib.suppress(FplApiError):
+                    body = self.client.get(f"/event/{gw}/live/").body
+                    final_stats[gw] = {int(p["id"]): p["stats"] for p in body.get("elements", [])}
+        kinds = {int(p["id"]): (int(p["team"]), int(p["element_type"])) for p in boot["elements"]}
+        owned = {
+            kinds[int(p["element"])] for p in picks.get("picks", []) if int(p["element"]) in kinds
+        }
+        trends = club_position_trends(
+            gameweek=gameweek, evidence=evidence, stats=final_stats, bootstrap=boot, owned=owned
+        )
+        return team, trends
+
+    def _notes(
+        self,
+        gameweek: int,
+        boot: dict[str, Any],
+        doc: dict[str, Any],
+        rows: builtins.list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """The LLM's cited notes, or code's three largest findings when it fails (spec T3)."""
+        if self.router_factory is None:
+            return code_notes(rows)
+        try:
+            fixtures = self.client.get("/fixtures/").body
+            stamp = self.client.get("/bootstrap-static/").fetched_at
+            snap = Snapshot(
+                gameweek,
+                stamp,
+                {
+                    "/bootstrap-static/": FplResponse("/bootstrap-static/", stamp, boot),
+                    "/fixtures/": FplResponse("/fixtures/", stamp, fixtures),
+                },
+            )
+            shown = json.dumps(rows)
+            allowed = [float(x) for x in re.findall(r"\d+(?:\.\d+)?", shown + json.dumps(doc))]
+            prompt = load_prompt("retrospective", self.prompt_version)
+            user_prompt, system_prompt = prompt.render({"comparison_json": shown})
+            version = f"{prompt.name}-{prompt.version}"
+
+            def validate(out: dict[str, Any]) -> builtins.list[str]:
+                # A citation is an id, not a claim: ground the sentences and check ids apart.
+                sentences = {
+                    kind: [i.get("text") for i in out.get(kind, []) if isinstance(i, dict)]
+                    for kind in NOTE_KINDS
+                }
+                return check_notes(out, rows) + check_grounding(
+                    sentences, snap, allowed_numbers=allowed
+                )
+
+            result = self.router_factory().call(
+                RETRO_NODE,
+                user_prompt,
+                prompt_version=version,
+                prompt_name=prompt.name,
+                grounding_retry_template=prompt.grounding_retry_template,
+                system=system_prompt,
+                schema=NOTES_SCHEMA,
+                validator=validate,
+            )
+            return {
+                **result.data,
+                "source": "llm",
+                "prompt_version": version,
+                "inputs_hash": result.inputs_hash,
+            }
+        except Exception:
+            return code_notes(rows)
 
     def _entry(self) -> int:
         if self.entry_id is not None:

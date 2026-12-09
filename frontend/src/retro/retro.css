@@ -69,3 +69,8 @@
   .lesson-card { align-items: start; flex-direction: column; }
   .lesson-toggle { align-self: end; }
 }
+.retro-list { margin: .4rem 0; padding: 0; list-style: none; display: grid; gap: .5rem; }
+.retro-list li { overflow-wrap: anywhere; }
+.trend-card { display: grid; gap: .2rem; padding: .8rem; border-radius: .65rem; background: var(--background); }
+.retro-negative { color: var(--danger); font-weight: 700; }
+.retro-page .collapsible-section h3 { margin: 1rem 0 .4rem; font-size: .96rem; }

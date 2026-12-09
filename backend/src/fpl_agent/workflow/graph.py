@@ -58,6 +58,8 @@ from fpl_agent.rules import gameweek_window
 from fpl_agent.run_data import Account, RunData
 from fpl_agent.shadow import DisabledOddsSource, OddsSource, ShadowLog, make_run_records
 from fpl_agent.shortlist import Reaction, apply_reactions, build_shortlist, reason_cards
+from fpl_agent.shortlist.dataset import PlayerDataset, build_player_dataset
+from fpl_agent.shortlist.store import list_swipes
 from fpl_agent.snapshot import (
     GameweekNotOpenError,
     Snapshot,
@@ -78,7 +80,7 @@ from fpl_agent.workflow.checkpoint import (
 )
 from fpl_agent.workflow.explain import explain_plan
 from fpl_agent.workflow.interpret import LastGood, interpret_preferences
-from fpl_agent.workflow.lessons import apply_lessons
+from fpl_agent.workflow.lessons import Lesson, apply_lessons
 from fpl_agent.workflow.preferences import (
     HIT_EVIDENCE_DEFAULT_ON,
     HIT_EVIDENCE_SETTING,
@@ -1340,16 +1342,17 @@ class RecommendationWorkflow:
         proj, _ = self.ahead.take(self._projection_job(s, to_plan_rules(s["rules"])))
         return {"projections": _proj_doc(proj)}
 
+    def _lesson_list(self, s: State) -> list[Lesson]:
+        if not self.store.get_setting("lessons_enabled", True):
+            return []
+        if self._retrospectives is not None and s.get("exclude_prior_retrospective"):
+            return list(self._retrospectives.lessons_excluding(self.store, s["gameweek"] - 1))
+        return self.store.load_lessons()
+
     def _lessons(self, s: State) -> State:
-        lessons = []
-        if self.store.get_setting("lessons_enabled", True):
-            if self._retrospectives is not None and s.get("exclude_prior_retrospective"):
-                lessons = self._retrospectives.lessons_excluding(self.store, s["gameweek"] - 1)
-            else:
-                lessons = self.store.load_lessons()
         proj, used = apply_lessons(
             _proj_from(s["projections"]),
-            lessons,
+            self._lesson_list(s),
             self._snap(s),
         )
         return {"projections": _proj_doc(proj), "lessons_applied": used}
@@ -1400,16 +1403,46 @@ class RecommendationWorkflow:
         )
 
     def _shortlist_job(self, s: State) -> Job:
+        """The Player dataset and code's Shortlist cards picked from it."""
         snap = self._snap(s)
         team = _team_from(s["team"])
-        points = {
-            pid: p.by_gameweek.get(snap.gameweek, 0.0)
-            for pid, p in _proj_from(s["projections"]).items()
-        }
+        projections = s["projections"]
+        rules = s.get("rules") or {}
+        applied = set(s.get("lessons_applied", []))
+        lessons = [le for le in self._lesson_list(s) if le.id in applied]
+        rejected = sorted(
+            {
+                swipe.player_id
+                for swipe in list_swipes(snap.gameweek, db_path=self.store.path)
+                if swipe.decision == "reject" and swipe.run_id != s["run_id"]
+            }
+        )
+        bans, locks = sorted(rules.get("bans", [])), sorted(rules.get("locks", []))
+
+        def compute() -> tuple[PlayerDataset, list[dict[str, object]]]:
+            data = build_player_dataset(
+                snap,
+                team,
+                _proj_from(projections),
+                bans=bans,
+                rejected=rejected,
+                locks=locks,
+                lessons=lessons,
+            )
+            return data, build_shortlist(snap, data)
+
         return Job(
             "shortlist",
-            (s["snapshot_path"], s["team"], points),
-            lambda: build_shortlist(snap, team, projected_points=points),
+            (
+                s["snapshot_path"],
+                s["team"],
+                projections,
+                bans,
+                rejected,
+                locks,
+                [asdict(le) for le in lessons],
+            ),
+            compute,
         )
 
     def _plan_job(self, s: State, rules: dict[str, Any]) -> Job:
@@ -1470,7 +1503,7 @@ class RecommendationWorkflow:
             prefs = with_strategy(self.store.load_preferences(), values.get("strategy_override"))
             rules = merge_rules(prefs, {}, values["gameweek"])
             proj = self.ahead.prepare(self._projection_job(values, to_plan_rules(rules)))
-            adjusted: State = {**values, "projections": _proj_doc(proj)}
+            adjusted: State = {**values, "projections": _proj_doc(proj), "rules": rules}
             adjusted.update(self._lessons(adjusted))
             self.ahead.prepare(self._shortlist_job(adjusted))
             return ["shortlist"]
@@ -1480,7 +1513,8 @@ class RecommendationWorkflow:
         router = self._router(s)
         before = _calls(router)
         snap = self._snap(s)
-        prepared, _ = self.ahead.take(self._shortlist_job(s))
+        (dataset, prepared), _ = self.ahead.take(self._shortlist_job(s))
+        self.store.save_player_dataset(s["run_id"], dataset.to_doc())
         cards = [dict(card) for card in prepared]
         notice = None
         if self._review_swipes:

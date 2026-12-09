@@ -167,6 +167,27 @@ def test_a_run_on_demand_returns_the_explained_plan(tmp_path: Path) -> None:
     assert client.get("/api/runs/latest").json() == run
 
 
+def test_the_runs_player_dataset_is_stored_with_it_for_audit(tmp_path: Path) -> None:
+    client = client_for(tmp_path, [reply({**NO_OPINION}), reply(GOOD_EXPLANATION)])
+    run_id = client.post("/api/runs").json()["run_id"]
+
+    run = client.get(f"/api/runs/{run_id}").json()
+    audit = client.get(f"/api/runs/{run_id}/player-dataset")
+
+    assert audit.status_code == 200
+    body = audit.json()
+    assert body["run_id"] == run_id and body["gameweek"] == 14
+    names = [c["name"] for c in body["columns"]]
+    assert {"player_id", "projected_gain", "in_pool", "excluded_reason"} <= set(names)
+    assert all(c["description"] for c in body["columns"])
+    rows = [dict(zip(names, values, strict=True)) for values in body["rows"]]
+    assert len(rows) == len(league_snapshot().bootstrap["elements"])
+    assert {c["player_id"] for c in run["shortlist"]} <= {r["player_id"] for r in rows}
+    assert all(card["label"] == "Picked by code" for card in run["shortlist"])
+    assert "player_dataset" not in run  # the app's Run view stays small
+    assert client.get("/api/runs/unknown/player-dataset").status_code == 404
+
+
 def test_run_history_lists_past_plans_and_links_to_traces(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setenv("FPL_GRAFANA_URL", "http://localhost:3001")
     client = client_for(tmp_path, [reply(GOOD_EXPLANATION)])

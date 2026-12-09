@@ -12,6 +12,7 @@
 .swipe-player > div { flex: 1; min-width: 0; }
 .swipe-player h2 { margin: 0; overflow-wrap: anywhere; }
 .swipe-player > strong { white-space: nowrap; }
+.swipe-label { position: absolute; top: 1.2rem; left: 1.25rem; border: 1px solid var(--border); border-radius: 999px; padding: .2rem .6rem; background: var(--accent); color: var(--foreground); font-size: .75rem; font-weight: 650; }
 .swipe-stamp { position: absolute; z-index: 2; top: 1.2rem; right: 1rem; transform: rotate(8deg); border: 3px solid currentColor; border-radius: .5rem; padding: .3rem .65rem; background: var(--surface); font-weight: 850; font-size: 1.2rem; text-transform: uppercase; }
 .stamp-accept, .stamp-start { color: var(--success); }.stamp-reject, .stamp-no_preference { color: var(--danger); }.stamp-skip { color: var(--muted); }.stamp-lock { color: var(--primary); }
 .swipe-card.reaction-accept, .swipe-card.reaction-start { border-color: var(--success); }.swipe-card.reaction-reject, .swipe-card.reaction-no_preference { border-color: var(--danger); }.swipe-card.reaction-skip { border-color: var(--muted); }.swipe-card.reaction-lock { border-color: var(--primary); }

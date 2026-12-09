@@ -247,6 +247,15 @@ def run_metrics(request: Request) -> dict[str, Any]:
     return _svc(request).metrics_summary()
 
 
+@workflow_router.get("/runs/{run_id}/player-dataset")
+def get_player_dataset(run_id: str, request: Request) -> dict[str, Any]:
+    """The Player dataset the Run's Shortlist was chosen from, for audit."""
+    doc = _svc(request).store.load_player_dataset(run_id)
+    if doc is None:
+        raise HTTPException(404, "no Player dataset for this Run")
+    return {"run_id": run_id, **doc}
+
+
 @workflow_router.get("/runs/{run_id}")
 def get_run(run_id: str, request: Request) -> dict[str, Any]:
     run = _svc(request).get_run(run_id)

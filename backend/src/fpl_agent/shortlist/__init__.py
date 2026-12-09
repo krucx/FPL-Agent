@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from fpl_agent.llm.grounding import check_grounding
 from fpl_agent.llm.prompts import load_prompt
 from fpl_agent.llm.router import TIME_BUDGET_NOTICE, LlmUnavailable, Router
 from fpl_agent.plan import Team
+from fpl_agent.shortlist.dataset import PlayerDataset, fit_to_play
 from fpl_agent.shortlist.store import Swipe as Swipe
 from fpl_agent.shortlist.store import list_swipes as list_swipes
 from fpl_agent.snapshot import Snapshot
@@ -19,6 +20,9 @@ if TYPE_CHECKING:
 
 ReactionKind = Literal["accept", "reject", "skip", "lock", "start", "no_preference"]
 REASON_NODE = "shortlist_reasons"
+MAX_CARDS = 10  # spec C1, bench cards included (A2)
+CODE_TARGETS = 8  # spec R4: code's top transfer targets by projected gain
+PICKED_BY_CODE = "Picked by code"
 REASON_SCHEMA: dict[str, object] = {
     "type": "object",
     "properties": {"reasons": {"type": "array", "items": {"type": "string"}, "maxItems": 22}},
@@ -35,63 +39,37 @@ class Reaction:
 
 def build_shortlist(
     snap: Snapshot,
-    team: Team,
+    dataset: PlayerDataset,
     reasoner: Callable[[dict[str, object]], str] | None = None,
-    *,
-    projected_points: dict[int, float] | None = None,
 ) -> list[dict[str, object]]:
-    boot = snap.bootstrap
-    owned = {p.player_id for p in team.players}
-    teams = {t["id"]: t for t in boot["teams"]}
-    pos_limits = {t["id"]: (3 if t["id"] == 1 else 5) for t in boot["element_types"]}
+    """Code's own Shortlist (spec R4): the top transfer targets in the Candidate pool by
+    projected gain, then owned bench players worth starting, at most `MAX_CARDS` in all. No
+    position is guaranteed a card, and fewer than five are shown rather than padding the list.
+    Locked players are already in the Plan, so they are never cards."""
+    elements = {int(p["id"]): p for p in snap.bootstrap["elements"]}
+    teams = {t["id"]: t for t in snap.bootstrap["teams"]}
+    targets = sorted(
+        (r for r in dataset.pool() if (r["projected_gain"] or 0) > 0),
+        key=lambda r: (-r["projected_gain"], r["player_id"]),
+    )[:CODE_TARGETS]
+    bench = sorted(
+        (r for r in dataset.rows if _worth_starting(r)),
+        key=lambda r: (-r["proj_gw_1"], r["player_id"]),
+    )
+    horizon = sum(1 for c in dataset.columns if c.name.startswith("proj_gw_"))
     cards: list[dict[str, object]] = []
-    for pos, limit in pos_limits.items():
-        players = [p for p in boot["elements"] if p["element_type"] == pos and p["id"] not in owned]
-        players.sort(
-            key=lambda p: (-float(p.get("form") or 0), -int(p.get("total_points") or 0), p["id"])
-        )
-        for p in players[:limit]:
-            fixtures = []
-            for f in snap.fixtures:
-                if f.get("event") != snap.gameweek or p["team"] not in (f["team_h"], f["team_a"]):
-                    continue
-                home = p["team"] == f["team_h"]
-                opponent = teams[f["team_a"] if home else f["team_h"]]
-                fixtures.append(
-                    {
-                        "opponent": opponent["short_name"],
-                        "difficulty": f["team_h_difficulty"] if home else f["team_a_difficulty"],
-                        "home": home,
-                    }
-                )
-            form = float(p.get("form") or 0)
-            reason = f"form {form:g}; {p.get('status') or 'available'} status."
-            card: dict[str, object] = {
-                "player_id": p["id"],
-                "name": p["web_name"],
-                "team": teams[p["team"]]["short_name"],
-                "position": pos,
-                "price": p["now_cost"] / 10,
-                "form": form,
-                "xgi": float(p.get("expected_goal_involvements") or 0),
-                "availability": p.get("news")
-                or ("Available" if p.get("status") == "a" else p.get("status", "Unknown")),
-                "fixtures": fixtures,
-                "reason": reason,
-                "category": "transfer",
-            }
-            card["reason"] = _reason(snap, card, reason, reasoner)
-            cards.append(card)
-    own_players = [p for p in boot["elements"] if p["id"] in owned]
-    own_players.sort(key=lambda p: (projected_points or {}).get(p["id"], float(p.get("form") or 0)))
-    bench_ids = set(p["id"] for p in own_players[:4])
-    if projected_points is not None:
-        bench_ids = _current_bench_ids(snap, own_players, projected_points)
-    for p in own_players:
-        if p["id"] not in bench_ids:
-            continue
+    for row in [*targets, *bench][:MAX_CARDS]:
+        p = elements[int(row["player_id"])]
+        category = "bench" if row["owned"] else "transfer"
         form = float(p.get("form") or 0)
-        card = {
+        if category == "transfer":
+            reason = (
+                f"Projected {row['projected_gain']:+g} points over {row['replaces_name']} "
+                f"across the next {horizon} Gameweeks."
+            )
+        else:
+            reason = f"Projected {row['proj_gw_1']:g} points next Gameweek; consider starting him."
+        card: dict[str, object] = {
             "player_id": p["id"],
             "name": p["web_name"],
             "team": teams[p["team"]]["short_name"],
@@ -101,42 +79,48 @@ def build_shortlist(
             "xgi": float(p.get("expected_goal_involvements") or 0),
             "availability": p.get("news")
             or ("Available" if p.get("status") == "a" else p.get("status", "Unknown")),
-            "fixtures": [],
-            "reason": f"form {form:g}; consider starting him.",
-            "category": "bench",
+            "fixtures": _next_fixtures(snap, p, teams) if category == "transfer" else [],
+            "projected_gain": row["projected_gain"],
+            "replaces_id": row["replaces_id"],
+            "replaces_name": row["replaces_name"],
+            "reason": reason,
+            "category": category,
+            "picked_by": "code",
+            "label": PICKED_BY_CODE,
         }
-        card["reason"] = _reason(snap, card, str(card["reason"]), reasoner)
+        card["reason"] = _reason(snap, card, reason, reasoner)
         cards.append(card)
     return cards
 
 
-def _current_bench_ids(
-    snap: Snapshot, players: list[dict[str, object]], projected: dict[int, float]
-) -> set[int]:
-    """Use the Snapshot's formation bounds to estimate the current XI and its four bench players."""
-    positions = {p["id"]: p for p in snap.bootstrap["element_types"]}
-    ranked = sorted(
-        players,
-        key=lambda p: (-projected.get(int(str(p["id"])), 0), int(str(p["id"]))),
+def _worth_starting(row: dict[str, Any]) -> bool:
+    """An owned bench player who is fit to play and projected to score next Gameweek."""
+    return (
+        row["owned"] is True
+        and row["in_starting_xi"] is False
+        and not row["locked"]
+        and fit_to_play(row["status"], row["chance_of_playing"])
+        and row["proj_gw_1"] > 0
     )
-    starting: set[int] = set()
-    for pos, bounds in positions.items():
-        required = int(bounds["squad_min_play"])
-        eligible = [p for p in ranked if p["element_type"] == pos]
-        starting.update(int(str(p["id"])) for p in eligible[:required])
-    limits = {pos: int(bounds["squad_max_play"]) for pos, bounds in positions.items()}
-    counts = {
-        pos: sum(p["element_type"] == pos for p in ranked if p["id"] in starting)
-        for pos in positions
-    }
-    for p in ranked:
-        pid, pos = int(str(p["id"])), int(str(p["element_type"]))
-        if len(starting) >= snap.rules.squad_play:
-            break
-        if pid not in starting and counts[pos] < limits[pos]:
-            starting.add(pid)
-            counts[pos] += 1
-    return {int(str(p["id"])) for p in players} - starting
+
+
+def _next_fixtures(
+    snap: Snapshot, p: dict[str, object], teams: dict[object, dict[str, object]]
+) -> list[dict[str, object]]:
+    fixtures = []
+    for f in snap.fixtures:
+        if f.get("event") != snap.gameweek or p["team"] not in (f["team_h"], f["team_a"]):
+            continue
+        home = p["team"] == f["team_h"]
+        opponent = teams[f["team_a"] if home else f["team_h"]]
+        fixtures.append(
+            {
+                "opponent": opponent["short_name"],
+                "difficulty": f["team_h_difficulty"] if home else f["team_a_difficulty"],
+                "home": home,
+            }
+        )
+    return fixtures
 
 
 def _reason(

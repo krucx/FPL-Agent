@@ -4,8 +4,8 @@ import { expectNoSeriousA11yIssues } from "./accessibility";
 
 const run = {
   run_id: "swipe-e2e", status: "paused", plan: null, swipes: [], shortlist: [
-    { player_id: 901, name: "Alexandria Very Long Player Name", team: "ARS", position: 3, price: 15.0, form: 5.1, xgi: 3.2, availability: "Available", reason: "Strong form; favourable fixtures.", category: "transfer", photo_url: null, badge_url: null, fixtures: [{ opponent: "CHE", difficulty: 3, home: true }, { opponent: "BUR", difficulty: 2, home: false }] },
-    { player_id: 902, name: "Ben Bench", team: "LIV", position: 2, price: 5, form: 1, xgi: 0.2, availability: "Available", reason: "Consider starting him.", category: "bench", fixtures: [] },
+    { player_id: 901, name: "Alexandria Very Long Player Name", team: "ARS", position: 3, price: 15.0, form: 5.1, xgi: 3.2, availability: "Available", reason: "Strong form; favourable fixtures.", category: "transfer", label: "Picked by code", photo_url: null, badge_url: null, fixtures: [{ opponent: "CHE", difficulty: 3, home: true }, { opponent: "BUR", difficulty: 2, home: false }] },
+    { player_id: 902, name: "Ben Bench", team: "LIV", position: 2, price: 5, form: 1, xgi: 0.2, availability: "Available", reason: "Consider starting him.", category: "bench", label: "Picked by code", fixtures: [] },
   ],
 };
 
@@ -29,6 +29,7 @@ test("swipe is keyboard accessible, checkpointed, responsive, and captures P7 sc
   await expect(page.getByRole("heading", { name: "Paused at Swipes" })).toBeVisible();
   await expect(page.getByText("£15.0m")).toBeVisible();
   await expect(page.locator(".swipe-stamp")).toHaveCount(0);
+  await expect(page.locator(".swipe-card").getByText("Picked by code")).toBeVisible();
   const card = page.locator(".swipe-card");
   await card.scrollIntoViewIfNeeded();
   const cardHeightBefore = await card.evaluate((element) => (element as HTMLElement).offsetHeight);

@@ -1,24 +1,86 @@
 from __future__ import annotations
 
-from fpl_agent.llm.grounding import check_grounding
+from typing import Any
+
+from fpl_agent.plan import project
 from fpl_agent.shortlist import Reaction, apply_reactions, build_shortlist
+from fpl_agent.shortlist.dataset import build_player_dataset
 from fpl_agent.workflow.preferences import Preferences
-from plan_helpers import team
-from workflow.wf_support import league_snapshot
+from plan_helpers import MID, OWNED_IDS, team
+from workflow.wf_support import league, league_snapshot
 
 
-def test_shortlist_cards_are_limited_per_position_and_grounded() -> None:
-    snap = league_snapshot()
+def shortlist(
+    changes: dict[int, dict[str, Any]] | None = None, reasoner: Any = None, **kw: Any
+) -> list[dict[str, Any]]:
+    players = [dict(p, **(changes or {}).get(p["id"], {})) for p in league()]
+    snap = league_snapshot(players)
+    data = build_player_dataset(snap, team(), project(snap, 5), **kw)
+    return build_shortlist(snap, data, reasoner)
 
-    cards = build_shortlist(snap, team())
 
-    assert len(cards) <= 22
+def boosted(ids: list[int]) -> dict[int, dict[str, Any]]:
+    """Make these players better than the owner's, each a little more than the one before."""
+    return {pid: {"form": str(5 + i), "points_per_game": str(5 + i)} for i, pid in enumerate(ids)}
+
+
+TARGETS = [12, 25, 36, 42, 55, 65, 72, 82, 85, 26]  # ten outfield players from clubs 1-8
+
+
+def test_cards_are_the_top_eight_targets_by_gain_then_bench_players_at_most_ten() -> None:
+    cards = shortlist(boosted(TARGETS))
+
     transfers = [c for c in cards if c["category"] == "transfer"]
+    bench = [c for c in cards if c["category"] == "bench"]
+    assert len(cards) <= 10
+    assert len(transfers) == 8
+    gains = [c["projected_gain"] for c in transfers]
+    assert gains == sorted(gains, reverse=True) and all(g > 0 for g in gains)
     assert {c["player_id"] for c in transfers}.isdisjoint({p.player_id for p in team().players})
-    assert all(c["reason"] for c in cards)
-    assert all(c["price"] > 0 and c["form"] >= 0 and "fixtures" in c for c in cards)
-    assert all(not check_grounding(c["reason"], snap, allowed_numbers=[c["form"]]) for c in cards)
-    assert len([c for c in cards if c["category"] == "bench"]) == 4
+    assert cards[: len(transfers)] == transfers  # transfer targets first, then bench cards
+    assert len(bench) == len(cards) - 8
+    assert all(c["player_id"] in OWNED_IDS for c in bench)
+    assert all(c["reason"] and "fixtures" in c and c["price"] > 0 for c in cards)
+
+
+def test_every_card_is_labelled_picked_by_code() -> None:
+    cards = shortlist(boosted(TARGETS))
+
+    assert cards and all(c["label"] == "Picked by code" for c in cards)
+    assert all(c["picked_by"] == "code" for c in cards)
+
+
+def test_no_position_is_guaranteed_a_card() -> None:
+    midfielders = [15, 16, 25, 26, 35, 36, 45, 46, 55]
+    cards = shortlist(boosted(midfielders))
+
+    assert {c["position"] for c in cards if c["category"] == "transfer"} == {MID}
+
+
+def test_fewer_than_five_cards_are_shown_rather_than_padding() -> None:
+    # Nobody beats the owner's players, so only the four bench players qualify.
+    cards = shortlist()
+
+    assert [c for c in cards if c["category"] == "transfer"] == []
+    assert 0 < len(cards) < 5
+    assert [c["player_id"] for c in shortlist(boosted([12])) if c["category"] == "transfer"] == [12]
+
+
+def test_locked_players_never_appear_as_cards() -> None:
+    bench = [c["player_id"] for c in shortlist() if c["category"] == "bench"]
+    assert bench
+
+    cards = shortlist(boosted(TARGETS), locks={TARGETS[-1], bench[0]})
+
+    assert {TARGETS[-1], bench[0]}.isdisjoint({c["player_id"] for c in cards})
+
+
+def test_unavailable_players_are_not_bench_cards() -> None:
+    bench = [c["player_id"] for c in shortlist() if c["category"] == "bench"]
+
+    cards = shortlist({bench[0]: {"status": "i"}})
+
+    assert bench[0] not in {c["player_id"] for c in cards}
 
 
 def test_reactions_map_to_transfer_rules_and_owned_lock_preferences() -> None:
@@ -59,11 +121,10 @@ def test_bench_start_swipe_is_a_soft_plan_preference() -> None:
 
 
 def test_ungrounded_or_failed_reasoner_uses_deterministic_fallback() -> None:
-    snap = league_snapshot()
-    fallback = build_shortlist(snap, team())[0]["reason"]
+    fallback = shortlist(boosted(TARGETS))[0]["reason"]
 
-    ungrounded = build_shortlist(snap, team(), lambda _card: "form 99; amazing value.")[0]["reason"]
-    failed = build_shortlist(snap, team(), lambda _card: 1 / 0)[0]["reason"]
+    ungrounded = shortlist(boosted(TARGETS), lambda _card: "form 99; amazing value.")[0]["reason"]
+    failed = shortlist(boosted(TARGETS), lambda _card: 1 / 0)[0]["reason"]
 
     assert ungrounded == fallback
     assert failed == fallback

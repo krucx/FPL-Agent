@@ -7,7 +7,7 @@ import { clubAccents } from "../ui/clubs";
 import { BusyButton } from "../ui/ActionProgress";
 import "./swipe.css";
 
-type Card = { player_id: number; name: string; team: string; position: number; price: number; form: number; xgi: number; availability: string; reason: string; category?: "transfer" | "bench"; photo_url?: string | null; badge_url?: string | null; fixtures: { opponent: string; difficulty: number; home: boolean }[] };
+type Card = { player_id: number; name: string; team: string; position: number; price: number; form: number; xgi: number; availability: string; reason: string; category?: "transfer" | "bench"; label?: string; photo_url?: string | null; badge_url?: string | null; fixtures: { opponent: string; difficulty: number; home: boolean }[] };
 type Run = { run_id: string; status: string; plan: unknown; approved?: boolean; apply_outcome?: { phase: string } | null; shortlist: Card[]; swipes?: Swipe[] };
 type Swipe = { player_id: number; kind: "accept" | "reject" | "skip" | "lock" | "start" | "no_preference" };
 type Direction = Swipe["kind"];
@@ -161,6 +161,7 @@ export function SwipePage({ onRunChange, onOpenPlan }: { onRunChange?: () => voi
     <p>Card {index + 1} of {run.shortlist.length} · {positions[card.position]}</p>
     <nav className="swipe-overview" aria-label="Shortlist overview">{run.shortlist.map((item, i) => { const current = swipes.find(x => x.player_id === item.player_id); return <button key={item.player_id} aria-current={i === index ? "step" : undefined} onClick={() => setIndex(i)}>{i + 1}<span>{current ? stamp[current.kind] : "Not reviewed"}</span></button>; })}</nav>
     <article className={`swipe-card ${visibleStamp ? `reaction-${visibleStamp}` : ""}`} aria-label={`${card.name} ${card.category === "bench" ? "bench player" : "transfer target"}`} style={{ "--club-accent": accent, transform: `translate(${drag.delta.x}px, ${drag.delta.y}px) rotate(${drag.delta.x / 18}deg)` } as React.CSSProperties} onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerUp} onPointerCancel={pointerUp}>
+      {card.label && <span className="swipe-label">{card.label}</span>}
       {visibleStamp && <span className={`swipe-stamp stamp-${visibleStamp}`} aria-hidden="true">{stamp[visibleStamp]}</span>}
       <div className="swipe-player"><Avatar player={playerFor(card, players)} /><div><h3>{card.name}</h3><small>{card.team} · {positions[card.position]}</small></div><strong>£{card.price.toFixed(1)}m</strong></div>
       <p>Form {card.form} · xGI {card.xgi.toFixed(2)}</p><p>{card.availability}</p>

@@ -38,25 +38,29 @@ def _cap(x: float) -> float:
     return max(-MAX_ADJUSTMENT, min(MAX_ADJUSTMENT, x))
 
 
+def lesson_effects(lessons: list[Lesson], snap: Snapshot) -> dict[int, tuple[float, list[Lesson]]]:
+    """Each affected player's Projection multiplier and the active Lessons behind it."""
+    active = [le for le in lessons if le.applies(snap.gameweek)]
+    key = {"player": "id", "team": "team", "position": "element_type"}
+    out: dict[int, tuple[float, list[Lesson]]] = {}
+    for p in snap.bootstrap["elements"]:
+        hits = [le for le in active if p[key[le.scope]] == le.target]
+        if hits:
+            out[p["id"]] = (1.0 + _cap(sum(_cap(le.factor) for le in hits)), hits)
+    return out
+
+
 def apply_lessons(
     projections: dict[int, Projection], lessons: list[Lesson], snap: Snapshot
 ) -> tuple[dict[int, Projection], list[str]]:
     """Adjusted Projections and the ids of the Lessons that applied."""
-    active = [le for le in lessons if le.applies(snap.gameweek)]
-    if not active:
+    effects = lesson_effects(lessons, snap)
+    if not effects:
         return projections, []
-    key = {"player": "id", "team": "team", "position": "element_type"}
-    factor: dict[int, float] = {}
-    used: set[str] = set()
-    for p in snap.bootstrap["elements"]:
-        for le in active:
-            if p[key[le.scope]] == le.target:
-                factor[p["id"]] = factor.get(p["id"], 0.0) + _cap(le.factor)
-                used.add(le.id)
+    used = {le.id for _, hits in effects.values() for le in hits}
     out = dict(projections)
-    for pid, f in factor.items():
+    for pid, (m, _) in effects.items():
         if pid in out:
-            m = 1.0 + _cap(f)
             pr = out[pid]
             out[pid] = replace(pr, by_gameweek={g: v * m for g, v in pr.by_gameweek.items()})
     return out, sorted(used)

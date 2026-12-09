@@ -117,7 +117,7 @@ def test_a_swipe_changed_hours_later_recomputes_the_plan_on_the_runs_snapshot(
 
     response = client.put(
         f"/api/runs/{run['run_id']}/swipes",
-        json={"reactions": [{"player_id": card, "kind": "reject"}]},
+        json={"reactions": [{"player_id": card, "kind": "skip"}]},
     )
 
     assert response.status_code == 200, response.text

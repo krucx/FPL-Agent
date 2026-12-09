@@ -14,7 +14,14 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from test_sign_in import NOW, FakeFpl
-from wf_support import GOOD_EXPLANATION, NO_OPINION, league_snapshot, reply, router_factory
+from wf_support import (
+    GOOD_EXPLANATION,
+    NO_OPINION,
+    league_snapshot,
+    league_with_targets,
+    reply,
+    router_factory,
+)
 
 from fpl_agent.api import create_app
 from fpl_agent.applier import FplAccountReader
@@ -33,7 +40,7 @@ class App:
         self.llm = router_factory([reply(NO_OPINION), reply(GOOD_EXPLANATION)] * 3)
         self.spans = InMemorySpanExporter()
         provider = setup_tracing(enabled=True, exporter=self.spans)
-        snap = league_snapshot()
+        snap = league_snapshot(league_with_targets())
         reader = FplAccountReader(
             self.fpl,
             authority="https://issuer.test",

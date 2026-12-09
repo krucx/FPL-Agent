@@ -125,6 +125,12 @@ def test_owned_banned_rejected_and_locked_players_are_not_in_the_pool() -> None:
     }
 
 
+def test_a_target_is_out_when_every_owned_player_in_his_position_is_locked() -> None:
+    row = dataset(locks={67, 77, 87}).row(68)  # the owner's three forwards
+
+    assert row["in_pool"] is False and row["excluded_reason"] == "no_sale"
+
+
 def test_projected_gain_is_over_the_best_replaceable_owned_player_in_the_position() -> None:
     snap = league_snapshot(with_changes({35: {"form": "9", "points_per_game": "9"}}))
     proj = project(snap, 5)

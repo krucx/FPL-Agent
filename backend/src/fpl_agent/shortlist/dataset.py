@@ -62,6 +62,11 @@ class PlayerDataset:
     def __post_init__(self) -> None:
         object.__setattr__(self, "_by_id", {int(r["player_id"]): r for r in self.rows})
 
+    @property
+    def horizon(self) -> int:
+        """How many Horizon Gameweeks the projection columns cover."""
+        return sum(1 for c in self.columns if c.name.startswith("proj_gw_"))
+
     def row(self, player_id: int) -> dict[str, Any]:
         return self._by_id[player_id]
 
@@ -214,7 +219,7 @@ def build_player_dataset(
         row["in_pool"] = reason is None
         row["excluded_reason"] = reason
         rows.append(row)
-    return PlayerDataset(snap.gameweek, _columns(gameweeks, recent), tuple(rows))
+    return PlayerDataset(snap.gameweek, _columns(gameweeks, recent, positions), tuple(rows))
 
 
 def _excluded_reason(
@@ -266,6 +271,8 @@ def _best_replacement(
     Returns (replaced id, gain, why none can be) ."""
     club = int(p["team"])
     same_position = [o for o in sellable if elements[o]["element_type"] == p["element_type"]]
+    if not same_position:
+        return None, None, "no_sale"
     affordable = [o for o in same_position if int(p["now_cost"]) <= bank + selling[o]]
     if not affordable:
         return None, None, "unaffordable"
@@ -396,7 +403,9 @@ def _float(value: Any) -> float:
         return 0.0
 
 
-def _columns(gameweeks: list[int], recent: list[int]) -> tuple[Column, ...]:
+def _columns(
+    gameweeks: list[int], recent: list[int], positions: Mapping[int, str]
+) -> tuple[Column, ...]:
     def recent_label(i: int) -> str:
         if i <= len(recent):
             return f"GW{recent[i - 1]}"
@@ -406,7 +415,7 @@ def _columns(gameweeks: list[int], recent: list[int]) -> tuple[Column, ...]:
         Column("player_id", "FPL player id"),
         Column("name", "the player's FPL short name"),
         Column("club", "club short name, for example ARS"),
-        Column("position", "FPL position: GKP, DEF, MID or FWD"),
+        Column("position", "FPL position: " + ", ".join(positions[k] for k in sorted(positions))),
         Column("price", "current price in £m"),
         Column("ownership_pct", "percentage of FPL managers who own him"),
         Column("price_change_gw", "price change this Gameweek in £m"),
@@ -471,7 +480,8 @@ def _columns(gameweeks: list[int], recent: list[int]) -> tuple[Column, ...]:
                "null for others"),
         Column("in_pool", "1 when he is in the Candidate pool: could be bought this Gameweek"),
         Column("excluded_reason", "why he is not in the Candidate pool: owned, locked, banned, "
-               "rejected, unavailable, doubtful, unaffordable or club_limit; null when in it"),
+               "rejected, unavailable, doubtful, no_sale (every owned player in his position is "
+               "locked), unaffordable or club_limit; null when in it"),
     ]  # fmt: skip
     return tuple(cols)
 

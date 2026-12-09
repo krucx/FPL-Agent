@@ -56,7 +56,6 @@ def build_shortlist(
         (r for r in dataset.rows if _worth_starting(r)),
         key=lambda r: (-r["proj_gw_1"], r["player_id"]),
     )
-    horizon = sum(1 for c in dataset.columns if c.name.startswith("proj_gw_"))
     cards: list[dict[str, object]] = []
     for row in [*targets, *bench][:MAX_CARDS]:
         p = elements[int(row["player_id"])]
@@ -65,7 +64,7 @@ def build_shortlist(
         if category == "transfer":
             reason = (
                 f"Projected {row['projected_gain']:+g} points over {row['replaces_name']} "
-                f"across the next {horizon} Gameweeks."
+                f"across the next {dataset.horizon} Gameweeks."
             )
         else:
             reason = f"Projected {row['proj_gw_1']:g} points next Gameweek; consider starting him."

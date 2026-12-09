@@ -4,10 +4,9 @@ import type { Stage, StageId, StageState } from "./stages";
 import "./stage-flow.css";
 
 // How a node looks. The state is also written out under it, never shown by colour alone.
-const LOOK: Record<StageState, string> = {
+const LOOK: Partial<Record<StageState, string>> = {
   Done: "done", Saved: "done", Bypassed: "done",
-  "In progress": "running", "Waiting for you": "waiting", "Waiting for results": "waiting", "To review": "review",
-  Upcoming: "upcoming", Pending: "upcoming", Empty: "upcoming",
+  "In progress": "active", "Waiting for you": "active", "Waiting for results": "active",
   Stale: "stale", Failed: "failed",
 };
 
@@ -21,6 +20,7 @@ function Node({ stage }: { stage: Stage }) {
     {glyph
       ? <svg focusable="false" viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round"><path d={glyph} /></svg>
       : <StageIcon stage={stage.id} />}
+    {stage.state === "In progress" && <span className="spinner" />}
   </i>;
 }
 
@@ -34,7 +34,7 @@ export function StageMap({ stages, selected, href }: { stages: Stage[]; selected
         <Link to={href(stage.id)} aria-current={stage.current ? "step" : stage.id === selected ? "page" : undefined} data-selected={stage.id === selected || undefined}
           state={index < currentIndex && (stage.state === "Done" || stage.state === "Bypassed") ? { viewedFrom: stages[currentIndex].id } : undefined}>
           <Node stage={stage} />
-          <span><b>{stage.label}</b> <span>{stage.state}</span></span>
+          <span><b>{stage.label}</b> {stage.state}</span>
         </Link>
       </li>)}
     </ol>

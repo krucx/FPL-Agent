@@ -92,6 +92,17 @@ def choose_strategy(run_id: str, body: StrategyBody, request: Request) -> dict[s
     return run
 
 
+@workflow_router.post("/runs/{run_id}/expert-views/refresh", status_code=202)
+def refresh_expert_views(run_id: str, request: Request) -> dict[str, Any]:
+    """Search for expert advice again and rebuild the Shortlist (spec A1)."""
+    try:
+        run = _svc(request).refresh_expert_views(run_id)
+    except (ValueError, RunInProgress) as e:
+        raise HTTPException(409, str(e)) from e
+    _invalidate_review(request)
+    return run
+
+
 def _invalidate_review(request: Request) -> None:
     review = getattr(request.app.state, "review", None)
     if review is not None:

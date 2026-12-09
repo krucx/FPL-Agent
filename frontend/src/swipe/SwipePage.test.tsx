@@ -174,3 +174,56 @@ test("a revisit shows the saved Shortlist at once and keeps the card in view", a
   render(<SwipePage />);
   expect(screen.getByText("Should he start?")).toBeTruthy();
 });
+
+const sources = [
+  { expert: "Ann", publisher: "FPL Weekly", link: "https://ann.example/gw15", date: "2026-12-08" },
+  { expert: "Bob", publisher: "Pitch Notes", link: "https://bob.example/gw15", date: "2026-12-07" },
+];
+
+test("a card names its expert sources with links, or says No expert input", async () => {
+  const user = userEvent.setup();
+  server = { ...run, shortlist: [{ ...run.shortlist[0], experts: sources }, { ...run.shortlist[1], experts: [] }] };
+  render(<SwipePage />);
+  await screen.findByText(/£7.2m/);
+  const links = screen.getAllByRole("link", { name: /Ann|Bob/ }) as HTMLAnchorElement[];
+  expect(links.map((a) => [a.textContent, a.href])).toEqual([
+    ["Ann · FPL Weekly", "https://ann.example/gw15"],
+    ["Bob · Pitch Notes", "https://bob.example/gw15"],
+  ]);
+  expect(links[0].rel).toContain("noopener");
+  expect(screen.queryByText("No expert input")).toBeNull();
+  await user.click(screen.getByRole("button", { name: /Accept/ }));
+  await screen.findByText("Should he start?");
+  expect(screen.getByText("No expert input")).toBeTruthy();
+});
+
+test("a card from a Run without research says No expert input", async () => {
+  render(<SwipePage />);
+  expect(await screen.findByText("No expert input")).toBeTruthy();
+});
+
+test("Refresh expert views reruns research, then shows the new cards from the first", async () => {
+  const user = userEvent.setup();
+  const fetch = globalThis.fetch;
+  let posted = 0;
+  const fresh = { ...run, status: "paused", swipes: [], shortlist: [{ ...run.shortlist[0], player_id: 103, name: "Fresh", experts: sources }, run.shortlist[1]] };
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === "/api/runs/run-1/expert-views/refresh" && init?.method === "POST") {
+      posted += 1;
+      server = { ...run, status: "running" };
+      return new Response(JSON.stringify(server), { status: 202 });
+    }
+    if (url === "/api/runs/latest" && posted) {
+      server = fresh;
+      return new Response(JSON.stringify(server));
+    }
+    return fetch(url, init);
+  }));
+  render(<SwipePage />);
+  await screen.findByText(/£7.2m/);
+  await user.click(screen.getByRole("button", { name: "Refresh expert views" }));
+  expect(await screen.findByText("Fresh", { selector: "h3" }, { timeout: 4000 })).toBeTruthy();
+  expect(posted).toBe(1);
+  expect(screen.getByText("Card 1 of 2", { exact: false })).toBeTruthy();
+  expect(screen.getByRole("link", { name: /Ann/ })).toBeTruthy();
+});

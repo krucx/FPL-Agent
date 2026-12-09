@@ -260,3 +260,19 @@ def test_a_router_without_stored_answers_asks_every_time(
         r.call("explain", "hi", prompt_version="v1", schema=SCHEMA)
 
     assert len(a.calls) == 2
+
+
+def test_only_the_research_node_gets_web_search(fake: Callable[..., FakeBackend]) -> None:
+    a = fake("claude", [ok({"n": 1}), ok({"n": 2}), ok({"n": 3})])
+    cfg = RouterConfig(
+        nodes={
+            "explain": NodeConfig((ProviderChoice("claude"),)),
+            "research_experts": NodeConfig((ProviderChoice("claude"),)),
+            "curate_shortlist": NodeConfig((ProviderChoice("claude"),)),
+        }
+    )
+    r = Router({"claude": a}, cfg)
+    r.call("explain", "a", prompt_version="v1", schema=SCHEMA)
+    r.call("research_experts", "b", prompt_version="v1", schema=SCHEMA)
+    r.call("curate_shortlist", "c", prompt_version="v1", schema=SCHEMA)
+    assert [c.get("web_search", False) for c in a.calls] == [False, True, False]

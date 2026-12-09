@@ -31,7 +31,7 @@ def planned(approval_run, tmp_path):  # noqa: F811
         return made
 
     _, plan, _ = _recompute_plan(client, run_id)
-    assert calls() == ["interpret", "query", "curate", "explain"]
+    assert calls() == ["interpret", "research", "query", "curate", "explain"]
     return client, run_id, mode, calls, plan
 
 

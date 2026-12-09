@@ -76,6 +76,7 @@ class Backend(Protocol):
         system: str | None,
         schema: dict[str, Any] | None,
         model: str | None,
+        web_search: bool = False,
     ) -> BackendResult: ...
 
 
@@ -169,9 +170,13 @@ class ClaudeCodeBackend:
         system: str | None,
         schema: dict[str, Any] | None,
         model: str | None,
+        web_search: bool = False,
     ) -> BackendResult:
         argv = [self._bin, "-p", "--output-format", "json", "--no-session-persistence"]
-        argv += ["--tools", "", "--strict-mcp-config"]
+        # Web search is the only tool any call can have, and only the research node asks.
+        argv += ["--tools", "WebSearch" if web_search else "", "--strict-mcp-config"]
+        if web_search:
+            argv += ["--allowedTools", "WebSearch"]
         if model:
             argv += ["--model", model]
         if system:
@@ -208,6 +213,7 @@ class CodexBackend:
         system: str | None,
         schema: dict[str, Any] | None,
         model: str | None,
+        web_search: bool = False,
     ) -> BackendResult:
         subscription_only = os.environ.get("FPL_CODEX_SUBSCRIPTION_ONLY") == "1"
         codex_home = os.environ.get("CODEX_HOME")
@@ -226,7 +232,7 @@ class CodexBackend:
                 "-s",
                 "read-only",
                 "-c",
-                'web_search="disabled"',
+                'web_search="live"' if web_search else 'web_search="disabled"',
                 "--disable",
                 "shell_tool",
                 "--disable",
@@ -282,7 +288,10 @@ class OpenAICompatBackend:
         system: str | None,
         schema: dict[str, Any] | None,
         model: str | None,
+        web_search: bool = False,
     ) -> BackendResult:
+        if web_search:
+            raise BackendError(f"{self.name} cannot search the web")
         messages = ([{"role": "system", "content": system}] if system else []) + [
             {"role": "user", "content": prompt}
         ]

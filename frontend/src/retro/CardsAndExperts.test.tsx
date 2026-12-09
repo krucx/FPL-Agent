@@ -11,7 +11,7 @@ const cards: CardsDoc = {
     { cite: "cards:reject", decision: "reject", label: "Rejected", cards: [card(6, "Fay", 4, 9)], actual: 9, projected: 4, average: 9 },
   ],
   comparison: {
-    cite: "curation", available: true, both: 1, code_targets: 8,
+    cite: "curation", available: true, both: 1,
     curated: { players: [{ id: 4, name: "Dan", rank: 1, actual: 12 }, { id: 6, name: "Fay", rank: 2, actual: 9 }], actual: 21, average: 10.5 },
     code: { players: [{ id: 5, name: "Eve", rank: 1, actual: 2 }, { id: 4, name: "Dan", rank: 2, actual: 12 }], actual: 14, average: 7 },
   },

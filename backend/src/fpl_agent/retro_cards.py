@@ -124,7 +124,6 @@ def curation_comparison(
         "available": True,
         "curated": curated,
         "code": code,
-        "code_targets": CODE_TARGETS,
         "both": len(both),
     }
 

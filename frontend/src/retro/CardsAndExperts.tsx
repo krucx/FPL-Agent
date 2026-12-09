@@ -8,7 +8,7 @@ export type CardGroup = { cite: string; decision: string; label: string; cards: 
 type Ranked = { id: number; name: string; rank: number; actual: number };
 type Side = { players: Ranked[]; actual: number; average: number | null };
 export type Comparison =
-  | { cite: string; available: true; curated: Side; code: Side; code_targets: number; both: number }
+  | { cite: string; available: true; curated: Side; code: Side; both: number }
   | { cite: string; available: false; reason: string };
 export type CardsDoc = { groups: CardGroup[]; comparison: Comparison };
 export type ExpertPick = { gameweek: number; expert: string; publisher: string | null; link: string | null; player_id: number | null; name: string; kept: boolean; why: string | null; actual: number | null };
@@ -19,7 +19,7 @@ export type ExpertsDoc = { notice: string | null; picks: ExpertPick[]; records: 
 const count = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 const tally = (t: Tally) => (t.picks === 0 ? "—" : `${count(t.picks, "pick")}${t.average === null ? "" : ` · ${t.average} a pick`}${t.unscored ? ` · ${t.unscored} unscored` : ""}`);
 
-function Side({ title, side }: { title: string; side: Side }) {
+function SideMetric({ title, side }: { title: string; side: Side }) {
   return <div>
     <dt>{title}</dt>
     <dd>{side.average === null ? "—" : `${side.average} points a card`}<span className="metric-detail"> {count(side.players.length, "card")} · {side.players.map((p) => `${p.name} ${p.actual}`).join(", ") || "none"}</span></dd>
@@ -42,8 +42,8 @@ export default function CardsAndExperts({ cards, experts }: { cards: CardsDoc; e
       <h3>Curated cards against code&apos;s top 8</h3>
       {comparison.available ? <>
         <dl className="retro-metrics cards-sides">
-          <Side title="Curated cards" side={comparison.curated} />
-          <Side title="Code's top 8" side={comparison.code} />
+          <SideMetric title="Curated cards" side={comparison.curated} />
+          <SideMetric title="Code's top 8" side={comparison.code} />
         </dl>
         <p className="metric-detail">{count(comparison.both, "player")} in both. Bench cards are left out: code&apos;s top 8 are transfer targets only.</p>
       </> : <p className="retro-empty">{comparison.reason}</p>}

@@ -6,7 +6,9 @@ from collections import defaultdict
 from statistics import mean
 from typing import Any
 
-PROMPTS = ("explain", "interpret", "shortlist-curation", "retrospective")
+from fpl_evals.runner import JUDGE_PROMPTS
+
+PROMPTS = tuple(JUDGE_PROMPTS)
 DIMENSIONS = ("faithfulness", "clarity", "tone", "strategy")
 
 

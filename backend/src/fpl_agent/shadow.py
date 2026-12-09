@@ -52,10 +52,15 @@ def make_run_records(
     fixture_odds: Mapping[int, Mapping[str, float]] | None = None,
     odds_usage: Mapping[str, int | None] | None = None,
     clean_sheet_projection_terms: Mapping[int, float] | None = None,
+    curated_ids: Sequence[int] = (),
+    code_ids: Sequence[int] = (),
 ) -> list[dict[str, Any]]:
-    """Create one row per owned or shortlisted player, retaining the full Run Horizon."""
+    """Create one row per owned or shortlisted player, including the code comparison."""
     by_id = {int(player["id"]): player for player in elements}
-    selected = sorted((team_ids | candidate_ids) & by_id.keys())
+    curated_ranks = {pid: rank for rank, pid in enumerate(curated_ids, 1)}
+    code_ranks = {pid: rank for rank, pid in enumerate(code_ids, 1)}
+    shortlisted_ids = candidate_ids | curated_ranks.keys() | code_ranks.keys()
+    selected = sorted((team_ids | shortlisted_ids) & by_id.keys())
     fixture_odds = fixture_odds or {}
     rows = []
     for player_id in selected:
@@ -67,6 +72,8 @@ def make_run_records(
                 "gameweek": gameweek,
                 "started_at": started_at,
                 "player_id": player_id,
+                "curated_rank": curated_ranks.get(player_id),
+                "code_rank": code_ranks.get(player_id),
                 "projection": _finite(projection.get(gameweek)),
                 "clean_sheet_projection_term": _finite(
                     (clean_sheet_projection_terms or {}).get(player_id)

@@ -148,3 +148,13 @@ def test_malformed_placeholders_and_obvious_secrets_are_rejected(tmp_path) -> No
     for prompt_file in prompt_root.rglob("*.toml"):
         content = prompt_file.read_text().lower()
         assert not any(pattern.lower() in content for pattern in secret_patterns), prompt_file
+
+
+def test_shortlist_curation_is_a_versioned_prompt_selected_by_default() -> None:
+    prompt = load_prompt("shortlist-curation")
+    values = {k: k.upper() for k in ("columns", "strategy", "bets", "lessons", "task", "results")}
+    user, system = prompt.render(values)
+
+    assert prompt.version == "v1"
+    assert all(v in user for v in values.values())
+    assert "no tools" in system and "already in the numbers" in system

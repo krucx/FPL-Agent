@@ -35,7 +35,8 @@ from fpl_agent.retro import RETRO_NODE, RetrospectiveService
 from fpl_agent.rules import gameweek_window
 from fpl_agent.run_data import Account, RunData, read_signed_account
 from fpl_agent.shadow import OddsSource
-from fpl_agent.shortlist import REASON_NODE, Reaction
+from fpl_agent.shortlist import Reaction
+from fpl_agent.shortlist.curation import NODE as CURATION_NODE
 from fpl_agent.snapshot import Snapshot, SnapshotStore
 from fpl_agent.workflow.checkpoint import ApplyCheckpoint
 from fpl_agent.workflow.explain import NODE as EXPLAIN_NODE
@@ -64,7 +65,7 @@ DEFAULT_CHAIN = [{"provider": "claude"}, {"provider": "codex"}]
 DEFAULT_LLM_CONFIG: dict[str, Any] = {
     "nodes": {
         INTERPRET_NODE: DEFAULT_CHAIN,
-        REASON_NODE: DEFAULT_CHAIN,
+        CURATION_NODE: DEFAULT_CHAIN,
         EXPLAIN_NODE: DEFAULT_CHAIN,
         RETRO_NODE: DEFAULT_CHAIN,
     },
@@ -83,7 +84,9 @@ def default_router_factory(data_dir: Path, *, tracer: Tracer | None = None) -> C
 
     def create() -> Router:
         raw = json.loads(path.read_text()) if path.exists() else DEFAULT_LLM_CONFIG
-        raw.setdefault("nodes", {}).setdefault(RETRO_NODE, DEFAULT_CHAIN)
+        nodes = raw.setdefault("nodes", {})
+        nodes.setdefault(RETRO_NODE, DEFAULT_CHAIN)
+        nodes.setdefault(CURATION_NODE, nodes.get("shortlist_reasons", DEFAULT_CHAIN))
         raw.pop("backend_order", None)
         return Router(backends, config_from_dict(raw), tracer=tracer)
 

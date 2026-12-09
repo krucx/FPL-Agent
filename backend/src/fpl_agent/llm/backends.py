@@ -171,7 +171,7 @@ class ClaudeCodeBackend:
         model: str | None,
     ) -> BackendResult:
         argv = [self._bin, "-p", "--output-format", "json", "--no-session-persistence"]
-        argv += ["--tools", ""]
+        argv += ["--tools", "", "--strict-mcp-config"]
         if model:
             argv += ["--model", model]
         if system:
@@ -215,22 +215,31 @@ class CodexBackend:
             raise NotLoggedInError("Codex ChatGPT sign-in file is missing")
         with tempfile.TemporaryDirectory(prefix="fpl-codex-") as d:
             out = Path(d) / "last.txt"
-            argv = [self._bin, "exec", "--skip-git-repo-check", "--ephemeral", "-s", "read-only"]
+            argv = [
+                self._bin,
+                "exec",
+                "--skip-git-repo-check",
+                "--ephemeral",
+                "--ignore-user-config",
+                "--cd",
+                d,
+                "-s",
+                "read-only",
+                "-c",
+                'web_search="disabled"',
+                "--disable",
+                "shell_tool",
+                "--disable",
+                "unified_exec",
+                "--disable",
+                "apps",
+            ]
             if subscription_only:
                 argv += [
-                    "--ignore-user-config",
                     "-c",
                     'cli_auth_credentials_store="file"',
                     "-c",
                     'forced_login_method="chatgpt"',
-                    "-c",
-                    'web_search="disabled"',
-                    "--disable",
-                    "shell_tool",
-                    "--disable",
-                    "unified_exec",
-                    "--disable",
-                    "apps",
                 ]
             if model:
                 argv += ["-m", model]

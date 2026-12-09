@@ -177,9 +177,9 @@ test("compact pitch badges stay separate at desktop, tablet and phone widths", a
       expect(heights[0]).toBeLessThanOrEqual(76);
       const contentGeometry = await cards.evaluateAll((elements) => elements.map((card) => {
         const cardRect = card.getBoundingClientRect();
-        const content = [...card.querySelectorAll<HTMLElement>(".player-avatar, .player-title strong, .card-key-info, .bench-order")];
+        const content = [...card.querySelectorAll<HTMLElement>(".player-avatar, .player-title strong, .card-key-info")];
         const contentRects = content.map((element) => element.getBoundingClientRect());
-        const contentTop = Math.min(...contentRects.map((rect) => rect.top));
+        const contentTop = Math.min(card.querySelector(".card-highlights")!.getBoundingClientRect().top, ...contentRects.map((rect) => rect.top));
         const contentBottom = Math.max(...contentRects.map((rect) => rect.bottom));
         const icons = [...card.querySelectorAll<HTMLElement>(".card-corner-icon")].map((element) => {
           const rect = element.getBoundingClientRect();
@@ -207,17 +207,12 @@ test("compact pitch badges stay separate at desktop, tablet and phone widths", a
           const overlaps = icon.x < piece.right && icon.right > piece.x && icon.y < piece.bottom && icon.bottom > piece.y;
           expect(overlaps, JSON.stringify({ icon, piece, card })).toBe(false);
         }
+        // Highlights sit inside the card (issue #211), never overhanging a neighbour.
         for (const icon of icons) {
-          if (["In", "Out", "From bench"].includes(icon.name ?? "")) {
-            expect(icon.x).toBeLessThan(card.x);
-            expect(icon.y).toBeLessThan(card.y);
-          } else if (["Captain", "Vice-captain"].includes(icon.name ?? "")) {
-            expect(icon.right).toBeGreaterThan(card.right);
-            expect(icon.y).toBeLessThan(card.y);
-          } else {
-            expect(icon.right).toBeGreaterThan(card.right);
-            expect(icon.bottom).toBeGreaterThan(card.bottom);
-          }
+          expect(icon.x).toBeGreaterThanOrEqual(card.x - 0.5);
+          expect(icon.right).toBeLessThanOrEqual(card.right + 0.5);
+          expect(icon.y).toBeGreaterThanOrEqual(card.y - 0.5);
+          expect(icon.bottom).toBeLessThanOrEqual(card.bottom + 0.5);
         }
       }
       const captainBox = await captainCard.boundingBox();
@@ -225,12 +220,10 @@ test("compact pitch badges stay separate at desktop, tablet and phone widths", a
       const warning = captainCard.getByRole("img", { name: "Doubtful, 75% chance of playing" });
       const warningBox = await warning.boundingBox();
       expect(captainBox && captainBadgeBox && warningBox).toBeTruthy();
-      expect(captainBadgeBox!.x + captainBadgeBox!.width).toBeGreaterThan(captainBox!.x + captainBox!.width - 8);
-      expect(captainBadgeBox!.x + captainBadgeBox!.width).toBeGreaterThan(captainBox!.x + captainBox!.width);
+      expect(captainBadgeBox!.x).toBeGreaterThanOrEqual(captainBox!.x);
+      expect(captainBadgeBox!.x + captainBadgeBox!.width).toBeLessThanOrEqual(captainBox!.x + captainBox!.width);
       expect(captainBadgeBox!.y).toBeLessThan(captainBox!.y + 8);
-      expect(captainBadgeBox!.y).toBeLessThan(warningBox!.y);
-      expect(warningBox!.x + warningBox!.width).toBeGreaterThan(captainBox!.x + captainBox!.width);
-      expect(warningBox!.y + warningBox!.height).toBeGreaterThan(captainBox!.y + captainBox!.height);
+      expect(warningBox!.x).toBeGreaterThanOrEqual(captainBadgeBox!.x + captainBadgeBox!.width);
       const markers = await proposed.locator(".card-corner-icon").evaluateAll((elements) => elements.map((element) => {
         const { x, y, width: w, height: h } = element.getBoundingClientRect();
         return { x, y, right: x + w, bottom: y + h, card: element.closest(".card")!.getBoundingClientRect().toJSON() };

@@ -59,20 +59,20 @@ function Card({ p, captain, vice, players, benchOrder, change, editable, instruc
         data-edit-target={editable ? "true" : undefined} data-player-position={p.position} aria-grabbed={isSource || undefined}
         tabIndex={editable ? 0 : undefined} title={dropDecision && !dropDecision.legal ? dropDecision.reason : undefined}
         onKeyDown={onCardKeyDown} onFocus={editable ? () => onTargetFocus?.(p) : undefined}>
-      {benchOrder && <span className="bench-order" title={benchOrder} aria-label={benchOrder}>{benchOrder.replace("Bench ", "")}</span>}
       <div className="card-details" title={`${visual.full_name} · ${p.club} · ${money(p.price)}${p.news ? ` · ${p.news}` : ""}`}>
         <span className="player-title"><Avatar player={visual} size="small" initialsCount={1} /><strong>{visual.web_name}</strong></span>
       </div>
       <span className="card-key-info">{pts(p.projected_points)} pts</span>
       </div>
-      <span className="card-labels">
+      <span className="card-highlights">
+        {benchOrder && <span className="bench-order" title={benchOrder} aria-label={benchOrder}>{benchOrder.replace("Bench ", "")}</span>}
+        {changeMarker && <span className={`change-label change-marker card-corner-icon ${changeMarker.className}`} title={changeMarker.label} aria-label={changeMarker.label} role="img">{changeMarker.glyph}</span>}
         {editable ? <>
           {captain && <button type="button" title="Captain" draggable className="role-label card-corner-icon label-captain role-drag-source" aria-label="Pick up captain badge" onClick={(event) => { event.stopPropagation(); pickupRole("captain"); }} onDragStart={(event) => { event.stopPropagation(); event.dataTransfer.effectAllowed = "move"; event.dataTransfer.setData("text/plain", "captain"); pickupRole("captain"); }} onDragEnd={onDragEnd} onKeyDown={(event) => { if (event.key === " " || event.key === "Enter") { event.preventDefault(); event.stopPropagation(); pickupRole("captain"); } }}>C</button>}
           {vice && <button type="button" title="Vice-captain" draggable className="role-label card-corner-icon label-vice role-drag-source" aria-label="Pick up vice-captain badge" onClick={(event) => { event.stopPropagation(); pickupRole("vice_captain"); }} onDragStart={(event) => { event.stopPropagation(); event.dataTransfer.effectAllowed = "move"; event.dataTransfer.setData("text/plain", "vice_captain"); pickupRole("vice_captain"); }} onDragEnd={onDragEnd} onKeyDown={(event) => { if (event.key === " " || event.key === "Enter") { event.preventDefault(); event.stopPropagation(); pickupRole("vice_captain"); } }}>V</button>}
         </> : <>{captain && <abbr className="role-label card-corner-icon label-captain" title="Captain" aria-label="Captain" role="img">C</abbr>}{vice && <abbr className="role-label card-corner-icon label-vice" title="Vice-captain" aria-label="Vice-captain" role="img">V</abbr>}</>}
+        {flag && <span className={`flag-icon card-corner-icon ${warningClass}`} title={warningName} aria-label={warningName} role="img">!</span>}
       </span>
-      {changeMarker && <span className={`change-label change-marker card-corner-icon ${changeMarker.className}`} title={changeMarker.label} aria-label={changeMarker.label} role="img">{changeMarker.glyph}</span>}
-      {flag && <span className={`flag-icon card-corner-icon ${warningClass}`} title={warningName} aria-label={warningName} role="img">!</span>}
       <span className="sr-only">{isXi ? "Starting XI" : "Bench"}{dropDecision && !dropDecision.legal ? `. Cannot drop here: ${dropDecision.reason}` : ""}</span>
     </li>
   );

@@ -9,7 +9,14 @@ from typing import Any
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from wf_support import GOOD_EXPLANATION, NO_OPINION, league_snapshot, reply, router_factory
+from wf_support import (
+    GOOD_EXPLANATION,
+    NO_OPINION,
+    league_snapshot,
+    league_with_targets,
+    reply,
+    router_factory,
+)
 
 from fpl_agent.llm.backends import BackendError, NotLoggedInError
 from fpl_agent.workflow.api import WorkflowService, workflow_router
@@ -20,7 +27,7 @@ NOW = datetime(2026, 12, 4, 12, tzinfo=UTC)
 
 
 def stage_client(tmp_path: Path, script: list[object] | None = None, **kw: Any) -> TestClient:
-    snap = league_snapshot()
+    snap = kw.pop("snap", None) or league_snapshot()
     opts: dict[str, Any] = {
         "fetch_snapshot": lambda: snap,
         "fetch_team": lambda _s: team(),
@@ -66,7 +73,7 @@ def test_a_started_run_fetches_data_then_waits_at_strategy(tmp_path: Path) -> No
 def test_continuing_strategy_unchanged_uses_the_saved_default_and_waits_at_swipes(
     tmp_path: Path,
 ) -> None:
-    client = stage_client(tmp_path)
+    client = stage_client(tmp_path, snap=league_snapshot(league_with_targets()))
     client.put("/api/preferences", json={"strategy": "play it safe", "horizon": 4})
     run = start(client)
 

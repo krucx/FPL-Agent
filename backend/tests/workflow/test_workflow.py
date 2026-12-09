@@ -10,7 +10,14 @@ from typing import Any
 
 import httpx
 import pytest
-from wf_support import GOOD_EXPLANATION, NO_OPINION, league_snapshot, reply, router_factory
+from wf_support import (
+    GOOD_EXPLANATION,
+    NO_OPINION,
+    league_snapshot,
+    league_with_targets,
+    reply,
+    router_factory,
+)
 
 from fpl_agent.fpl_client import FplClient
 from fpl_agent.llm.backends import BackendError
@@ -349,16 +356,18 @@ def test_a_paused_run_survives_a_restart(tmp_path: Path) -> None:
 def test_swipe_pause_resumes_with_reactions_after_restart(tmp_path: Path) -> None:
     from fpl_agent.shortlist import Reaction
 
-    first = make_workflow(tmp_path, [], review_swipes=True)
+    snap = league_snapshot(league_with_targets())
+    first = make_workflow(tmp_path, [], review_swipes=True, snap=snap)
     paused = first.run()
     assert paused.status == "paused" and paused.shortlist
+    target = next(c["player_id"] for c in paused.shortlist if c["category"] == "transfer")
     first.close()
-    second = make_workflow(tmp_path, [reply(GOOD_EXPLANATION)])
-    completed = second.submit_swipes(paused.run_id, [Reaction(18, "reject")])
+    second = make_workflow(tmp_path, [reply(GOOD_EXPLANATION)], snap=snap)
+    completed = second.submit_swipes(paused.run_id, [Reaction(target, "reject")])
     assert completed.status == "done"
-    assert 18 in completed.rules["bans"]
+    assert target in completed.rules["bans"]
     assert completed.plan is not None
-    assert 18 not in completed.plan["starting_xi"] + completed.plan["bench"]
+    assert target not in completed.plan["starting_xi"] + completed.plan["bench"]
     from fpl_agent.shortlist.store import list_swipes
 
     assert [(s.kind, s.decision) for s in list_swipes(14, db_path=second.store.path)] == [

@@ -106,6 +106,7 @@ CREATE TABLE IF NOT EXISTS run_notifications (
 );
 CREATE INDEX IF NOT EXISTS runs_by_start ON runs(started_at);
 CREATE TABLE IF NOT EXISTS lessons (id TEXT PRIMARY KEY, doc TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS run_player_datasets (run_id TEXT PRIMARY KEY, doc TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS swipes (
   run_id TEXT NOT NULL,
   gameweek INTEGER NOT NULL,
@@ -199,6 +200,22 @@ class AgentStore:
         from fpl_agent.shortlist.store import save_swipes
 
         save_swipes(self.path, run_id, gameweek, cards, reactions, now=now)
+
+    # ---- Player datasets (one per Run, kept apart from the Run so its views stay small) --
+
+    def save_player_dataset(self, run_id: str, doc: dict[str, Any]) -> None:
+        with self._db() as db:
+            db.execute(
+                "INSERT OR REPLACE INTO run_player_datasets VALUES (?, ?)",
+                (run_id, json.dumps(doc)),
+            )
+
+    def load_player_dataset(self, run_id: str) -> dict[str, Any] | None:
+        with self._db() as db:
+            row = db.execute(
+                "SELECT doc FROM run_player_datasets WHERE run_id = ?", (run_id,)
+            ).fetchone()
+        return None if row is None else dict(json.loads(row[0]))
 
     # ---- Runs ---------------------------------------------------------------------------
 

@@ -9,7 +9,7 @@ const run = {
   plan: null,
   swipes: [],
   shortlist: [
-    { player_id: 101, name: "Target", team: "ARS", position: 3, price: 7.2, form: 5.1, xgi: 3.2, availability: "Available", reason: "form 5.1; available status.", category: "transfer", fixtures: [{ opponent: "CHE", difficulty: 3, home: true }] },
+    { player_id: 101, name: "Target", team: "ARS", position: 3, price: 7.2, form: 5.1, xgi: 3.2, availability: "Available", reason: "form 5.1; available status.", category: "transfer", label: "Picked by code", fixtures: [{ opponent: "CHE", difficulty: 3, home: true }] },
     { player_id: 102, name: "Bench", team: "LIV", position: 2, price: 5.0, form: 1, xgi: 0.2, availability: "Available", reason: "form 1; consider starting him.", category: "bench", fixtures: [] },
   ],
 };
@@ -48,6 +48,12 @@ test("buttons and keyboard save transfer and bench Swipes before Continue", asyn
   ]);
   await user.click(screen.getByRole("button", { name: "Continue to Plan" }));
   expect(await screen.findByRole("link", { name: "Return to Plan" })).toBeTruthy();
+});
+
+test("a card shows who picked it", async () => {
+  render(<SwipePage />);
+  await screen.findByText(/£7.2m/);
+  expect(screen.getByText("Picked by code").className).toContain("swipe-label");
 });
 
 test("Shortlist cards use photos from the complete local players index", async () => {

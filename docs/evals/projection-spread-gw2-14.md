@@ -89,7 +89,7 @@ GW9 to GW14. Each Projection is banded by itself, so no player is in a band beca
 Two things are not fixed:
 
 - **Projections under 2 are still about 0.45 too low.** These are mostly substitutes and doubts, where minutes matter more than form.
-- **With the prior on, the few Projections of 5 or more are still about 1.1 too high.** Half as many players are there now. Much of the rest is the prior itself: see "Also found".
+- **With the prior on, the few Projections of 5 or more are still about 1.1 too high.** Half as many players are there now. About half of what is left is the prior itself: see "What depends on the prior".
 
 ## Effect on decisions
 
@@ -130,9 +130,21 @@ A price band needs three players. The average of a thinner band was the whole po
 - **On the GW15 Snapshot the new code would choose a different Plan:** Haaland as captain instead of Wirtz, and De Cuyper for Guéhi instead of Verbruggen for Raya. Rogers to Wirtz stays. GW15 is applied, so nothing follows from this. The Plan page recalculates points, so it would show the approved team about 9 points lower over the two-Gameweek Horizon.
 - **Lesson evidence** already saved is not rewritten, and leaves the five-Gameweek window after GW18. New Gameweeks are measured against the new Projections. Rebuilt from GW2, the same three Avoid Lessons come out before and after: Newcastle forwards, Spurs forwards and Arsenal goalkeepers (the last one weaker, -13% → -9%). Lessons are still no better than no Lessons (RMSE for affected players -0.7%, t -0.3). The owner has them switched off.
 
-## Also found
+## What depends on the prior
 
-**The prior trusts a few minutes last season completely.** Akpom's prior is 18 points per 90, from 30 minutes in 2014/15. With the prior on, 26 of the 147 Projections of 5 or more belong to players whose last season was under 900 minutes, and those are 3.2 too high; the other 121 are 0.65 too high. This matters now that live Runs are about to load the prior. Not changed here.
+PR #218 loads the prior in live Runs and is changing how it counts. Every "prior on" number here uses the prior as it was on 10 December 2026, so rerun the commands above once both changes are in. The "prior off" numbers do not depend on it. All 13 Gameweeks, RMSE before → after:
+
+| Prior used | RMSE |
+|---|---|
+| None | 2.871 → 2.730 |
+| As it is | 2.790 → 2.736 |
+| Only from 900 minutes or more last season | 2.796 → 2.716 |
+
+- **The pull helps in all three,** so the decision does not rest on the prior.
+- **The prior trusts a few minutes last season completely.** Akpom's prior is 18 points per 90, from 30 minutes in 2014/15. With the prior on, 26 of the 147 Projections of 5 or more belong to players whose last season was under 900 minutes, and those are 3.2 too high; the other 121 are 0.65 too high. As it is, the prior adds nothing once the pull is on. Without those players it does.
+- **A player new to the league is pulled twice,** because his prior is the same average. It does no harm (RMSE 2.736, or 2.735 without it), but that prior is no longer needed and can go when #218 is settled.
+
+The 900-minute row and the last point were checked after the decision, with a one-off script.
 
 ## Limits
 

@@ -228,3 +228,58 @@ def test_run_finalized_retries_after_its_own_work(tmp_path, make_client, routes)
     service.run_finalized()
 
     assert saved(tmp_path)[0]["narrative"]["source"] == "llm"
+
+
+def notes(text, cite):
+    return {"went_well": [], "went_wrong": [{"text": text, "cite": cite}], "improve": []}
+
+
+CARDS = [{"player_id": 16, "name": "PlayerQ", "category": "transfer"}]
+
+
+def test_notes_may_repeat_the_capitalised_words_of_the_reviews_own_rows(
+    tmp_path, make_client, routes
+):
+    service, model, _ = setup(tmp_path, make_client, routes)
+    save_run(tmp_path, shortlist=CARDS)
+    routes[f"/api/event/{GW}/live/"]["elements"][3]["stats"]["total_points"] = 9
+    model.mode = {
+        "went_well": [{"text": "The 1 'Not swiped' card scored 2.", "cite": "cards:none"}],
+        "went_wrong": [{"text": "The best of your starting XI was missed.", "cite": "captain"}],
+        "improve": [],
+    }
+
+    report = service.run(GW)
+
+    assert report["narrative"]["source"] == "llm"
+
+
+def test_a_name_or_number_missing_from_the_rows_is_still_rejected_and_the_reason_saved(
+    tmp_path, make_client, routes
+):
+    service, model, clock = setup(tmp_path, make_client, routes)
+    save_run(tmp_path, shortlist=CARDS)
+    model.mode = notes("The 1 'Not swiped' card was Zidane with 987 points.", "cards:none")
+
+    report = service.run(GW)
+
+    assert report["narrative"]["source"] == "code"
+    rejected = report["narrative"]["retry"]["rejected"]
+    assert len(rejected) == 2  # both replies of this try
+    assert any("Zidane" in p for p in rejected[0]) and any("987" in p for p in rejected[0])
+    assert not any("Not" in p.split() or "'Not'" in p for p in rejected[0])
+
+
+def test_saved_rejection_reasons_are_bounded_and_hold_no_secrets(tmp_path, make_client, routes):
+    service, model, _ = setup(tmp_path, make_client, routes)
+    secret = "sk-abcdefghijklmnop"
+    model.mode = {
+        kind: [{"text": f"The key {secret} " + "Zidane " * 80, "cite": "nowhere"}] * 3
+        for kind in ("went_well", "went_wrong", "improve")
+    }
+
+    service.run(GW)
+
+    rejected = saved(tmp_path)[0]["narrative"]["retry"]["rejected"]
+    assert all(len(reply) <= 10 and all(len(p) <= 200 for p in reply) for reply in rejected)
+    assert secret not in json.dumps(rejected)

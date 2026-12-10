@@ -8,6 +8,7 @@ saved with the Run so every card can be audited, and the curation step queries a
 
 from __future__ import annotations
 
+import re
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -34,6 +35,7 @@ RECENT_STATS = (
     ("xgc", "expected_goals_conceded", "expected goals conceded while he played"),
 )
 
+_GAMEWEEK_LABEL = re.compile(r"\bGW(\d+)\b")  # how `_columns` names a column's Gameweek
 COUNTED_STATS = frozenset({"points", "minutes", "starts", "goals_conceded"})
 
 
@@ -66,6 +68,11 @@ class PlayerDataset:
     def horizon(self) -> int:
         """How many Horizon Gameweeks the projection columns cover."""
         return sum(1 for c in self.columns if c.name.startswith("proj_gw_"))
+
+    def gameweek_columns(self) -> dict[str, int]:
+        """The columns that hold one Gameweek's figures, with that Gameweek."""
+        labels = {c.name: _GAMEWEEK_LABEL.search(c.description) for c in self.columns}
+        return {name: int(label.group(1)) for name, label in labels.items() if label}
 
     def row(self, player_id: int) -> dict[str, Any]:
         return self._by_id[player_id]

@@ -4,15 +4,16 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
+from fpl_agent.llm.grounding import Problem, saved_problems
 from fpl_agent.llm.prompts import load_prompt
 from fpl_agent.llm.router import TIME_BUDGET_NOTICE, LlmUnavailable, Router
 from fpl_agent.shortlist import MAX_CARDS, cards_from_rows, worth_starting
-from fpl_agent.shortlist.dataset import LESSON_MARK, PlayerDataset
+from fpl_agent.shortlist.dataset import LESSON_MARK, RECENT_GAMEWEEKS, PlayerDataset
 from fpl_agent.shortlist.query import QueryRejected, run_query
 from fpl_agent.snapshot import Snapshot
 
@@ -26,6 +27,22 @@ MAX_ROUNDS = 3
 _MIN_CARDS = 5
 _MAX_REASON_LENGTH = 180
 _NUMBER = re.compile(r"[+\-−]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|[+\-−]?\.\d+")
+# "GW15", "GW15-16" or "GWs 15 and 16". "and" needs the plural: "GW15 and 16 points" is a claim,
+# and so is a number with a unit after it: "next Gameweek 15 points".
+_GAMEWEEKS = re.compile(
+    r"\b(?:(?:GWs|Gameweeks)\s?(\d+)\s?(?:to|and|&|-|–)\s?(\d+)"
+    r"|(?:GW|Gameweek)s?\s?(\d+)(?:[-–](\d+))?)\b"
+    r"(?!\.\d|\s?%|\s+(?:projected|points?|pts|goals?|assists?|minutes|starts?|xG|xA)\b)",
+    re.IGNORECASE,
+)
+# "last 5 GWs" or "next 2 Gameweeks": the length of a window the dataset's columns cover.
+_WINDOW = re.compile(r"\b(last|next)\s(\d+)\s(?:GWs|Gameweeks)\b", re.IGNORECASE)
+# "7.16 points in GW15": a figure the reason gives to one Gameweek.
+_GAMEWEEK_FIGURE = re.compile(
+    rf"({_NUMBER.pattern})(?:\s+(?:projected|points?|pts|gain|xG|xA|minutes))*"
+    r"\s+(?:in|for)\s+(?:GW|Gameweek)\s?(\d+)\b",
+    re.IGNORECASE,
+)
 
 _QUERY_SCHEMA = {
     "type": "object",
@@ -66,6 +83,7 @@ class Curation:
     queries: list[dict[str, Any]] = field(default_factory=list)
     cards: list[dict[str, object]] | None = None
     notice: str | None = None
+    rejected: list[list[str]] = field(default_factory=list)  # why each refused reply failed
 
 
 def curate_shortlist(
@@ -117,7 +135,7 @@ def curate_shortlist(
                 {
                     **context,
                     "task": task,
-                    "results": json.dumps(curation.queries),
+                    "results": json.dumps(_numbered(curation.queries)),
                 }
             )
             return router.call(
@@ -154,7 +172,10 @@ def curate_shortlist(
                 break
 
         def validate(data: dict[str, Any]) -> list[str]:
-            return _card_problems(data["cards"], eligible, curation.queries)
+            problems = _card_problems(data["cards"], eligible, curation.queries, dataset)
+            if problems:
+                curation.rejected.append(saved_problems(problems))
+            return problems
 
         picks = ask(
             "Select and rank the Shortlist cards using the query results.",
@@ -178,40 +199,111 @@ def curate_shortlist(
     return curation
 
 
+def _numbered(queries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The results with each round and row numbered, so a citation is read and never counted."""
+    return [
+        {
+            "round": round_number,
+            **query,
+            "columns": ["row", *query["columns"]],
+            "rows": [[i, *row] for i, row in enumerate(query["rows"], 1)],
+        }
+        for round_number, query in enumerate(queries, 1)
+    ]
+
+
 def _card_problems(
     picks: list[dict[str, Any]],
     eligible: set[int],
     queries: list[dict[str, Any]],
+    dataset: PlayerDataset,
 ) -> list[str]:
+    """Every problem at once: the model gets one retry to fix them all."""
+    problems: list[str] = []
     if not min(_MIN_CARDS, len(eligible)) <= len(picks) <= MAX_CARDS:
-        return ["Return 5 to 10 cards, or all eligible players if there are fewer than 5."]
+        problems.append(
+            Problem(
+                "card_count",
+                "Return 5 to 10 cards, or all eligible players if there are fewer than 5.",
+            )
+        )
     ids = [pick["player_id"] for pick in picks]
     if len(set(ids)) != len(ids) or not set(ids) <= eligible:
-        return ["Use distinct players from the Candidate pool or eligible bench."]
+        problems.append(
+            Problem(
+                "ineligible_player",
+                "Use distinct players from the Candidate pool or eligible bench.",
+            )
+        )
     for pick in picks:
-        pid = pick["player_id"]
-        values = []
-        has_player_row = False
-        for citation in pick["citations"]:
-            round_number, row_number = int(citation["round"]), int(citation["row"])
-            if not 1 <= round_number <= len(queries):
-                return [f"Player {pid} cites a query round that did not run."]
-            query = queries[round_number - 1]
-            if not 1 <= row_number <= len(query["rows"]):
-                return [f"Player {pid} cites a row that was not returned."]
-            row = query["rows"][row_number - 1]
-            values.extend(row)
-            if "player_id" in query["columns"] and row[query["columns"].index("player_id")] == pid:
-                has_player_row = True
-        if not has_player_row:
-            return [f"Player {pid} must cite a row whose player_id identifies him."]
-        reason = pick["reason"].strip()
-        if not reason or len(reason) > _MAX_REASON_LENGTH:
-            return [f"Player {pid} needs a short reason."]
-        numbers = {n for value in values for n in _numbers(str(value))}
-        if not _numbers(reason) <= numbers:
-            return [f"Player {pid}'s reason uses numbers missing from the cited rows."]
-    return []
+        problems.extend(_pick_problems(pick, queries, dataset))
+    return problems
+
+
+def _pick_problems(
+    pick: dict[str, Any], queries: list[dict[str, Any]], dataset: PlayerDataset
+) -> list[str]:
+    pid = pick["player_id"]
+    gameweeks = dataset.gameweek_columns()
+    windows = {"last": RECENT_GAMEWEEKS, "next": dataset.horizon}
+    problems: list[str] = []
+    numbers: set[Decimal] = set()
+    by_gameweek: dict[int, set[Decimal]] = {}
+    cited: list[str] = []
+    has_player_row = False
+    for citation in pick["citations"]:
+        round_number, row_number = int(citation["round"]), int(citation["row"])
+        if not 1 <= round_number <= len(queries):
+            message = f"Player {pid} cites a query round that did not run."
+            problems.append(Problem("unknown_round", message))
+            continue
+        query = queries[round_number - 1]
+        if not 1 <= row_number <= len(query["rows"]):
+            message = f"Player {pid} cites a row that was not returned."
+            problems.append(Problem("unknown_row", message))
+            continue
+        row = query["rows"][row_number - 1]
+        for column, value in zip(query["columns"], row, strict=True):
+            found = _numbers(str(value))
+            numbers |= found
+            if column in gameweeks:
+                by_gameweek.setdefault(gameweeks[column], set()).update(found)
+            if column == "player_id":
+                has_player_row |= value == pid
+                cited.append(f"round {round_number} row {row_number} is {value}")
+    if not has_player_row:
+        where = f"; {', '.join(cited)}" if cited else ""
+        message = f"Player {pid} must cite a row with his player_id{where}."
+        problems.append(Problem("wrong_player_row", message))
+    reason = pick["reason"].strip()
+    if not reason or len(reason) > _MAX_REASON_LENGTH:
+        message = f"Player {pid} needs a short reason of at most {_MAX_REASON_LENGTH} characters."
+        problems.append(Problem("reason_length", message))
+    named = {int(n) for match in _GAMEWEEKS.findall(reason) for n in match if n}
+    if unknown := sorted(named - by_gameweek.keys()):
+        message = f"Player {pid}'s reason names Gameweeks with no cited column: {_listed(unknown)}."
+        problems.append(Problem("gameweek_not_cited", message))
+    for figure, gameweek in _GAMEWEEK_FIGURE.findall(reason):
+        if int(gameweek) in by_gameweek and not _numbers(figure) <= by_gameweek[int(gameweek)]:
+            message = (
+                f"Player {pid}'s reason gives {figure} to GW{gameweek}, which is not its value."
+            )
+            problems.append(Problem("wrong_gameweek_figure", message))
+    claims = _GAMEWEEKS.sub(" ", reason)
+    claims = _WINDOW.sub(
+        lambda m: " " if int(m[2]) == windows[m[1].lower()] else m[0],
+        claims,
+    )
+    if missing := sorted(_numbers(claims) - numbers):
+        message = (
+            f"Player {pid}'s reason uses numbers missing from the cited rows: {_listed(missing)}."
+        )
+        problems.append(Problem("number_not_cited", message))
+    return problems
+
+
+def _listed(values: Sequence[object]) -> str:
+    return ", ".join(str(value) for value in values)
 
 
 def _numbers(text: str) -> set[Decimal]:

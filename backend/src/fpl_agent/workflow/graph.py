@@ -1607,7 +1607,11 @@ class RecommendationWorkflow:
             s["run_id"],
             {
                 **dataset.to_doc(),
-                "curation": {"queries": curation.queries, "cards": cards},
+                "curation": {
+                    "queries": curation.queries,
+                    "cards": cards,
+                    "rejected": curation.rejected,
+                },
                 "experts": experts.to_doc(),
             },
         )

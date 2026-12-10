@@ -7,6 +7,7 @@ import pytest
 from support import FakeBackend, fake, snap  # noqa: F401
 
 from fpl_agent.llm.backends import BackendError, BackendResult, UsageLimitError
+from fpl_agent.llm.grounding import Problem
 from fpl_agent.llm.router import (
     AllProvidersFailed,
     CallCapReached,
@@ -90,6 +91,40 @@ def test_llm_call_is_inside_its_trace_span(fake: Callable[..., FakeBackend]) -> 
     assert span.attributes["llm.model"] == "model"
     assert "llm.latency_s" in span.attributes and "llm.cost" in span.attributes
     assert "private prompt" not in repr(span.attributes)
+    provider.shutdown()
+
+
+def test_a_rejected_reply_puts_the_broken_rules_on_its_span_without_the_reply(
+    fake: Callable[..., FakeBackend],
+) -> None:
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    config = RouterConfig({"explain": NodeConfig((ProviderChoice("claude"),))})
+    router = Router(
+        {"claude": fake("claude", [ok({"n": 1}), ok({"n": 2})])},
+        config,
+        tracer=provider.get_tracer("test"),
+    )
+    found = [Problem("number_not_cited", "Raya costs 99.7"), "Saka is both Locked and Banned"]
+
+    router.call(
+        "explain",
+        "p",
+        prompt_version="v1",
+        schema=SCHEMA,
+        validator=lambda data: found * 30 if data["n"] == 1 else [],
+    )
+
+    spans = [s for s in exporter.get_finished_spans() if s.name == "grounding.validate"]
+    assert spans[0].attributes["grounding.rules"] == ("number_not_cited", "other")
+    assert spans[0].attributes["grounding.problem_count"] == 60
+    assert "grounding.rules" not in spans[1].attributes
+    assert not any(word in repr(spans[0].attributes) for word in ("Raya", "99.7", "Saka"))
     provider.shutdown()
 
 

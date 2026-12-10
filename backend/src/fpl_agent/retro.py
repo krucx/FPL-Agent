@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
 
 from fpl_agent.applier import LOGIN_HINT, InvalidGrant
 from fpl_agent.fpl_client import FplApiError, FplClient, FplResponse
-from fpl_agent.llm.grounding import check_grounding
+from fpl_agent.llm.grounding import capitalised_words, check_grounding, saved_problems
 from fpl_agent.llm.prompts import load_prompt
 from fpl_agent.llm.router import (
     AllProvidersFailed,
@@ -904,13 +904,18 @@ class RetrospectiveService:
 
         A fallback says why in `retry`, so the notes are asked for again later: `providers` when no
         provider could answer (not signed in, usage limit, outage), `invalid` when a model answered
-        but its notes failed the checks. `attempts` counts the answers that failed.
+        but its notes failed the checks. `attempts` counts the answers that failed, and `rejected`
+        holds the problems of each reply refused in this try.
         """
         if self.router_factory is None:
             return code_notes(rows)
 
+        rejected: builtins.list[builtins.list[str]] = []
+
         def fallback(reason: str, failed: int) -> dict[str, Any]:
             retry = {"reason": reason, "attempts": failed, "last_at": self._now().isoformat()}
+            if rejected:
+                retry["rejected"] = rejected
             return {**code_notes(rows), "retry": retry}
 
         if self._providers_are_down():
@@ -928,6 +933,8 @@ class RetrospectiveService:
             )
             shown = json.dumps(rows)
             allowed = [float(x) for x in re.findall(r"\d+(?:\.\d+)?", shown + json.dumps(doc))]
+            # Code wrote the rows, so a note may repeat their labels ("Not swiped", "starting XI").
+            terms = capitalised_words("\n".join(row["text"] for row in rows))
             prompt = load_prompt("retrospective", self.prompt_version)
             user_prompt, system_prompt = prompt.render({"comparison_json": shown})
             version = f"{prompt.name}-{prompt.version}"
@@ -938,9 +945,12 @@ class RetrospectiveService:
                     kind: [i.get("text") for i in out.get(kind, []) if isinstance(i, dict)]
                     for kind in NOTE_KINDS
                 }
-                return check_notes(out, rows) + check_grounding(
-                    sentences, snap, allowed_numbers=allowed
+                problems = check_notes(out, rows) + check_grounding(
+                    sentences, snap, allowed_numbers=allowed, allowed_names=terms
                 )
+                if problems:
+                    rejected.append(saved_problems(problems))
+                return problems
 
             result = self.router_factory().call(
                 RETRO_NODE,

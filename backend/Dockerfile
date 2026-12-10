@@ -13,7 +13,7 @@ FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0
 WORKDIR /app
 COPY backend/pyproject.toml backend/uv.lock ./
 COPY backend/src ./src
-RUN pip install --no-cache-dir uv==0.7.12 && uv sync --frozen --no-dev
+RUN pip install --no-cache-dir uv==0.7.12 && UV_HTTP_TIMEOUT=300 uv sync --frozen --no-dev
 
 FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 ENV PATH="/app/.venv/bin:$PATH" PYTHONUNBUFFERED=1 FPL_FRONTEND_DIST=/app/frontend-dist

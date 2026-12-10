@@ -20,6 +20,8 @@ def _check(backend: Backend) -> ProviderStatus:
     return ProviderStatus.AVAILABLE if result.text.strip() == "OK" else ProviderStatus.UNAVAILABLE
 
 
+AVAILABLE = ProviderStatus.AVAILABLE
+USAGE_LIMIT = ProviderStatus.USAGE_LIMIT
 LABELS = {"claude": "Claude Code", "codex": "Codex"}
 
 
@@ -40,11 +42,35 @@ def subscription_status(
         )
 
 
+def summary(statuses: dict[str, ProviderStatus]) -> tuple[str, int]:
+    """Plain words and an exit code. One provider at its usage limit does not fail the check.
+
+    The check passes when a provider answers and every other one is only out of quota: its
+    sign-in is saved and works again when the limit resets. A missing or rejected sign-in, or no
+    provider answering, fails.
+    """
+    working = [LABELS.get(name, name) for name, status in statuses.items() if status == AVAILABLE]
+    limited = [LABELS.get(name, name) for name, status in statuses.items() if status == USAGE_LIMIT]
+    broken = [name for name, status in statuses.items() if status not in {AVAILABLE, USAGE_LIMIT}]
+    if not working or broken:
+        return "", 1
+    if not limited:
+        return f"{' and '.join(working)} work.", 0
+    return (
+        f"{' and '.join(working)} works. {' and '.join(limited)} is saved but at its usage "
+        "limit; it works again when the limit resets.",
+        0,
+    )
+
+
 def main() -> int:
     statuses = subscription_status()
     for name, status in statuses.items():
         print(f"{name}: {status}")
-    return int(any(status != ProviderStatus.AVAILABLE for status in statuses.values()))
+    message, code = summary(statuses)
+    if message:
+        print(message)
+    return code
 
 
 if __name__ == "__main__":

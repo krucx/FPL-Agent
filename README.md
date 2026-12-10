@@ -57,7 +57,9 @@ Run `make llm-login` in a private terminal. It starts `claude setup-token` and a
 authorize it in your browser, then paste the resulting token at a hidden prompt. It saves the
 Claude token and seeds a separate Codex home from `~/.codex/auth.json`. The files live under
 the external `FPL_CREDENTIAL_DIR` from your Compose configuration (usually
-`~/.config/fpl-agent`), with mode 0600. Codex refreshes its app copy in place. If a copied Codex
+`~/.config/fpl-agent`), with mode 0600. The final check passes when at least one provider answers and the other is
+only at its usage limit (its sign-in is saved and works again after the reset); it fails when
+no provider answers or a sign-in is missing or rejected. Codex refreshes its app copy in place. If a copied Codex
 session fails to refresh because its token was already rotated, sign in directly to the app
 home on the host using your actual credential directory:
 

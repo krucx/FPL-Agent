@@ -35,20 +35,31 @@ It reads FPL's `/bootstrap-static/`, `/entry/{entry}/event/{gw}/picks/`, `/entry
 
 **Lessons** compare final points and the Projection for every player grouped by club and FPL position. The comparison uses the latest saved Run's values for that Gameweek where available. For other players and Gameweeks, the deterministic history replay builds Projections with the information available before each Deadline. On startup the backend fills missing final Gameweeks, including GW1 to GW14 in the rollout and Gameweeks that had no owner choices or Plan. It records the league evidence independently of which reports the owner can review.
 
-A club and position needs three Gameweeks within the last five where the points move in the same direction against the Projection and the underlying numbers agree. For midfielders and forwards, xG plus xA is compared with their pre-Deadline rates over the minutes played. For keepers and defenders, both goals conceded and expected goals conceded must move in the same direction against the group's pre-Deadline expected rate. The adjustment is the combined points difference relative to the Projection for the qualifying Gameweeks, capped at ±15%. It expires six Gameweeks after the latest supporting one, unless fresh evidence renews it.
+After each final Gameweek, code builds the whole active set again from that evidence, and it replaces the previous set. Lessons that are contradicted, outranked or out of date are gone, so the list never piles up:
 
-The Retrospective lists Lessons earned or renewed in the Gameweek with their evidence. Settings lists the saved Lessons and controls their use as a group. Each Lesson has its own switch in the Retrospective, and renewal keeps that choice. Lessons apply without individual approval. The upgrade removes legacy position-only Lessons.
+1. **Enough support.** Within the last five Gameweeks, at least four must move in the same direction against the Projection, with the underlying numbers agreeing. For midfielders and forwards, xG plus xA is compared with their pre-Deadline rates over the minutes played. For keepers and defenders, both goals conceded and expected goals conceded must move in the same direction against the group's pre-Deadline expected rate.
+2. **One Lesson per message.** A club's keepers and defenders that qualify in the same direction become one defence Lesson; midfielders and forwards become one attack Lesson.
+3. **A material effect.** The effect is the points difference over every Gameweek in the window, divided by the projected points plus 50. The extra 50 projected points pull thin evidence towards no effect. An effect under 5% makes no Lesson.
+4. **At most eight.** Lessons rank by that effect before any cap, so size still separates strong from weak. Fewer than eight, or none, is normal.
+
+The Projection moves by the effect, capped at ±15%. If no newer Gameweek replaces the set, it stops applying six Gameweeks later. The thresholds come from a replay of GW6 to GW14, which did not find that Lessons make Projections more accurate: see [the accuracy report](../evals/lessons-gw6-14.md).
+
+**Using or ignoring a Lesson.** The Retrospective of the Gameweek the set was built from shows one card per Lesson under **Favour** and **Avoid**, with Lessons that touch the owner's squad first. That squad is the newest Run's Plan once Apply is verified, otherwise the team the Run read. Each card says in words whether it is used in the projections, with one button: **Ignore this Lesson** or **Use this Lesson**. An ignored card moves to a collapsed **Ignored** group, with an immediate Undo. The choice affects Projections from the next Run, not a Plan already made. Other Gameweeks link to the current set. Settings shows a short summary and the control for all Lessons; when all are ignored, the Retrospective says that no Lesson is being used.
+
+A choice to ignore is saved by club, position and direction for the season. It survives renewal, an absence and a merge: a merged Lesson is ignored when any position in it was ignored in that direction. Opposite advice about the same players is a new Lesson. An ignored Lesson keeps its place among the eight, so ignoring one never lets a weaker one in. Lessons apply without individual approval.
+
+Each Run keeps the Lessons it used, so a later change to the set never alters what that Run says about its own Projections. The upgrade removes the individually saved Lessons of earlier versions, keeps the ones that were off as ignored, and leaves the evidence, Runs and reports alone.
 
 ## 3. Memory and reasoning
 
-**Deterministic code** decides eligibility and computes points, projection differences, choices, captain outcome, bench points, Chip outcome, the no-transfer baseline and attribution signals. **The LLM** adds grounded review notes during generation or recalculation. The report saves the prompt version and a hash of the input. Reading a saved report never calls the LLM; only generation and the automatic retry do. Reports and review status live in `retrospectives.json`. Lessons, their evidence and their setting live in `agent.db`.
+**Deterministic code** decides eligibility and computes points, projection differences, choices, captain outcome, bench points, Chip outcome, the no-transfer baseline and attribution signals. **The LLM** adds grounded review notes during generation or recalculation. The report saves the prompt version and a hash of the input. Reading a saved report never calls the LLM; only generation and the automatic retry do. Reports and review status live in `retrospectives.json`. The Lesson evidence, the ignored Lessons and the setting for all Lessons live in `agent.db`; the active set is derived from them.
 
 ```mermaid
 flowchart LR
   A[Final results and recorded choices] --> B[Deterministic comparison and choices]
   B --> C[Optional grounded narrative]
   C --> D[Save one report, to review]
-  J[Final FPL results for all players] --> E[Save club and position Lessons]
+  J[Final FPL results for all players] --> E[Save evidence and replace the Lessons]
   D --> F[Owner selects Done]
   E --> G[Next Recommendation lessons node]
 ```

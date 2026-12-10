@@ -1,6 +1,15 @@
 """Learn from the final results even when there is no owner Retrospective to review."""
 
+import json
+import sqlite3
+from contextlib import closing
+from dataclasses import asdict
+
+from fastapi.testclient import TestClient
+
+from fpl_agent.api import create_app
 from fpl_agent.retro import RetrospectiveService
+from fpl_agent.workflow.lessons import LessonEvidence
 from fpl_agent.workflow.store import AgentStore
 
 
@@ -65,7 +74,7 @@ def test_backfills_all_players_and_luck_alone_creates_no_lesson(make_client, rou
 
     assert service.run_finalized() == []
     [lesson] = store.load_lessons()
-    assert (lesson.team, lesson.position, lesson.factor, lesson.expires_gw) == (1, 3, 0.15, 20)
+    assert (lesson.team, lesson.positions, lesson.factor, lesson.expires_gw) == (1, [3], 0.15, 20)
     assert lesson.note == (
         "Bournemouth MID +15%: above projection in 4 of the last 5 Gameweeks, xG + xA agrees"
     )
@@ -90,7 +99,7 @@ def test_clean_sheets_need_the_expected_goals_conceded_to_improve_too(
     RetrospectiveService(tmp_path, client=make_client()).run_finalized()
 
     [lesson] = store.load_lessons()
-    assert (lesson.team, lesson.position) == (1, 2)
+    assert (lesson.team, lesson.positions) == (1, [2])
     assert lesson.note.endswith("goals conceded against xGC agrees")
 
 
@@ -117,47 +126,76 @@ def test_uses_a_saved_run_projection_in_place_of_replayed_points(make_client, ro
     assert store.load_lessons() == []
 
 
-def test_a_lesson_expires_from_its_last_supporting_week():
-    from fpl_agent.workflow.lessons import LessonEvidence, derive_lessons
-
-    def evidence(points, underlying):
-        return [LessonEvidence(1, "Bournemouth", 3, 10, points, underlying)]
-
-    history = {
-        6: evidence(12, 0.5),
-        7: evidence(11, 0.3),
-        8: evidence(10, 0.1),
-        9: evidence(11, 0.9),
-        # Points go up again, but underlying xG + xA no longer agrees.
-        10: evidence(15, -0.5),
-        11: evidence(18, 0.0),
-    }
-    [lesson] = derive_lessons(history)
-    assert lesson.factor == 4 / 30
-    assert lesson.expires_gw == 15
-    assert lesson.applies(15)
-    assert not lesson.applies(16)
-    assert derive_lessons({6: history[6], 7: history[7], 11: evidence(11, 0.3)}) == []
+def record(store, gameweeks, positions=(2,), actual=10, team=2):
+    side = 1.0 if actual > 20 else -1.0
+    for gw in gameweeks:
+        store.save_lesson_evidence(
+            gw, [LessonEvidence(team, "Arsenal", pos, 20, actual, side) for pos in positions]
+        )
 
 
-def test_a_switch_stays_off_when_the_same_group_renews(tmp_path):
-    from fpl_agent.workflow.lessons import LessonEvidence
+def active(store):
+    return [(lesson.positions, lesson.enabled) for lesson in store.load_lessons()]
 
+
+def test_an_ignored_lesson_stays_ignored_when_renewed(tmp_path):
     store = AgentStore(tmp_path / "agent.db")
-    for gw in (10, 11, 12):
-        store.save_lesson_evidence(gw, [LessonEvidence(2, "Arsenal", 2, 10, 6, -0.5)])
-    [lesson] = store.load_lessons()
-    updated = store.set_lesson_enabled(lesson.id, False)
+    record(store, range(8, 13))
+    updated = store.set_lesson_enabled("lesson-2-2-below", False)
     assert updated is not None and updated.enabled is False
 
-    store.save_lesson_evidence(13, [LessonEvidence(2, "Arsenal", 2, 10, 7, -0.5)])
+    record(store, [13])
 
     [renewed] = store.load_lessons()
-    assert renewed.enabled is False
-    assert renewed.factor == -0.15
     assert renewed.expires_gw == 19
-    assert renewed.note.startswith("Arsenal DEF -15%: below projection in 4")
     assert not renewed.applies(14)
+    assert store.set_lesson_enabled("lesson-2-2-below", True).applies(14)
+    assert store.load_lessons()[0].applies(14)
+
+
+def test_an_ignored_lesson_returns_ignored_after_a_short_absence(tmp_path):
+    store = AgentStore(tmp_path / "agent.db")
+    record(store, range(1, 6))
+    store.set_lesson_enabled("lesson-2-2-below", False)
+    record(store, [6, 7], actual=22)
+    assert active(store) == []
+    record(store, range(8, 12))
+    assert active(store) == [([2], False)]
+
+
+def test_ignoring_advice_does_not_ignore_the_opposite(tmp_path):
+    store = AgentStore(tmp_path / "agent.db")
+    record(store, range(1, 6))
+    store.set_lesson_enabled("lesson-2-2-below", False)
+    record(store, range(6, 11), actual=40)
+    assert active(store) == [([2], True)]
+
+
+def test_a_merge_or_split_never_brings_back_what_the_owner_ignored(tmp_path):
+    store = AgentStore(tmp_path / "agent.db")
+    record(store, range(1, 6))
+    store.set_lesson_enabled("lesson-2-2-below", False)
+    record(store, range(6, 11), positions=(1, 2))
+    assert active(store) == [([1, 2], False)]
+
+    # Using the merged Lesson brings back both halves, and ignoring it ignores both.
+    store.set_lesson_enabled("lesson-2-1-2-below", True)
+    assert active(store) == [([1, 2], True)]
+    store.set_lesson_enabled("lesson-2-1-2-below", False)
+    record(store, range(11, 16), positions=(1,))
+    assert active(store) == [([1], False)]
+
+
+def test_an_ignored_lesson_keeps_its_place(tmp_path):
+    store = AgentStore(tmp_path / "agent.db")
+    for gw in range(1, 6):
+        store.save_lesson_evidence(
+            gw,
+            [LessonEvidence(team, f"Club{team}", 3, 20, 40 + team, 1.0) for team in range(1, 10)],
+        )
+    before = [lesson.team for lesson in store.load_lessons()]
+    store.set_lesson_enabled("lesson-9-3-above", False)
+    assert [lesson.team for lesson in store.load_lessons()] == before == [9, 8, 7, 6, 5, 4, 3, 2]
 
 
 def test_new_season_clears_previous_season_lessons_before_any_results(
@@ -178,27 +216,47 @@ def test_new_season_clears_previous_season_lessons_before_any_results(
     assert store.load_lessons() == []
 
 
-def test_upgrade_removes_position_only_lessons_from_both_lists(tmp_path):
-    import json
-    import sqlite3
-    from contextlib import closing
+def test_upgrade_replaces_the_piled_up_lessons_and_keeps_what_was_off(tmp_path):
+    def saved(team, position, factor, enabled, **extra):
+        doc = {"team": team, "position": position, "factor": factor, "enabled": enabled, **extra}
+        return f"retro-club-position-{team}-{position}", json.dumps(doc)
 
-    from fastapi.testclient import TestClient
-
-    from fpl_agent.api import create_app
-
-    legacy = {"id": "retro-position-3", "scope": "position", "target": 3, "factor": -0.1}
     db_path = tmp_path / "agent.db"
+    evidence = [
+        asdict(LessonEvidence(2, "Arsenal", 1, 20, 10, -1.0)),
+        asdict(LessonEvidence(2, "Arsenal", 2, 20, 10, -1.0)),
+        asdict(LessonEvidence(3, "Chelsea", 3, 20, 30, 1.0)),
+    ]
     with closing(sqlite3.connect(db_path)) as db, db:
         db.execute("CREATE TABLE lessons (id TEXT PRIMARY KEY, doc TEXT NOT NULL)")
-        db.execute("INSERT INTO lessons VALUES (?, ?)", (legacy["id"], json.dumps(legacy)))
+        db.execute("CREATE TABLE lesson_evidence (gameweek INTEGER PRIMARY KEY, doc TEXT NOT NULL)")
+        db.executemany(
+            "INSERT INTO lesson_evidence VALUES (?, ?)",
+            [(gw, json.dumps(evidence)) for gw in range(10, 15)],
+        )
+        db.executemany(
+            "INSERT INTO lessons VALUES (?, ?)",
+            [
+                saved(2, 2, -0.15, False),
+                saved(3, 3, 0.15, True),
+                *(saved(team, 4, -0.15, True) for team in range(4, 20)),
+                ("retro-position-3", json.dumps({"scope": "position", "enabled": False})),
+            ],
+        )
+    report = {"gameweek": 13, "reviewed_at": "yesterday", "narrative": {"source": "llm"}}
     (tmp_path / "retrospectives.json").write_text(
-        json.dumps([{"gameweek": 13, "lessons": [legacy], "reviewed_at": "yesterday"}])
+        json.dumps([{**report, "lessons": [{"id": "old"}]}])
     )
 
-    api = TestClient(create_app(tmp_path, frontend_dist=None), base_url="http://localhost")
-    result = api.get("/api/retrospectives").json()
-
-    assert result["lessons"] == []
-    assert result["retrospectives"] == [{"gameweek": 13, "lessons": [], "reviewed_at": "yesterday"}]
-    assert api.put("/api/lessons/retro-position-3", json={"enabled": False}).status_code == 404
+    for _ in range(2):  # a second start changes nothing
+        api = TestClient(create_app(tmp_path, frontend_dist=None), base_url="http://localhost")
+        result = api.get("/api/retrospectives").json()
+        assert [(x["id"], x["enabled"]) for x in result["lessons"]] == [
+            ("lesson-2-1-2-below", False),
+            ("lesson-3-3-above", True),
+        ]
+        assert result["lessons_gameweek"] == 14
+        assert result["retrospectives"] == [report]
+    assert sorted(AgentStore(db_path).load_lesson_evidence()) == [10, 11, 12, 13, 14]
+    stale = api.put("/api/lessons/retro-club-position-2-2", json={"enabled": True})
+    assert stale.status_code == 404

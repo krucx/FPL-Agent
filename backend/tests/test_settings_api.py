@@ -7,7 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from fpl_agent.api import create_app
-from fpl_agent.workflow.lessons import Lesson
+from fpl_agent.workflow.lessons import LessonEvidence
 from plan_helpers import snapshot
 
 
@@ -109,9 +109,15 @@ def test_settings_are_readable_and_persisted_to_existing_stores(tmp_path):
 def test_the_master_lesson_switch_preserves_individual_choices(tmp_path):
     client = settings_client(tmp_path)
     store = client.app.state.workflow.store
-    store.save_lesson(Lesson("bournemouth-mid", 1, 3, 0.1, 3, 20))
-    store.save_lesson(Lesson("arsenal-def", 2, 2, 0.1, 3, 20))
-    client.put("/api/lessons/bournemouth-mid", json={"enabled": False}).raise_for_status()
+    for gw in range(10, 15):
+        store.save_lesson_evidence(
+            gw,
+            [
+                LessonEvidence(1, "Bournemouth", 3, 20, 30, 1.0),
+                LessonEvidence(2, "Arsenal", 2, 20, 30, 1.0),
+            ],
+        )
+    client.put("/api/lessons/lesson-1-3-above", json={"enabled": False}).raise_for_status()
     settings = client.get("/api/settings").json()
     assert settings["lessons_enabled"] is True
 
@@ -120,8 +126,8 @@ def test_the_master_lesson_switch_preserves_individual_choices(tmp_path):
         assert response.json()["lessons_enabled"] is enabled
         lessons = client.get("/api/retrospectives").json()["lessons"]
         assert {lesson["id"]: lesson["enabled"] for lesson in lessons} == {
-            "bournemouth-mid": False,
-            "arsenal-def": True,
+            "lesson-1-3-above": False,
+            "lesson-2-2-above": True,
         }
 
 

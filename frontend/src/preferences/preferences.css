@@ -111,10 +111,8 @@
 .agent-setting-switch input:focus-visible + .switch-track { outline: 2px solid var(--primary); outline-offset: 3px; }
 .agent-setting-field { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
 .agent-setting-field input, .agent-setting-field select { max-width: 100%; }
+.lesson-setting { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; }
+.lesson-setting p { margin: .2rem 0 0; }
 .agent-status { display: grid; gap: .5rem; padding-top: .75rem; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
 @media (max-width: 520px) { .agent-setting-field { align-items: flex-start; flex-direction: column; } .agent-setting-field input, .agent-setting-field select { width: 100%; } }
 
-.settings-lessons { list-style: none; padding: 0; margin: .65rem 0 1.25rem; }
-.settings-lessons li { padding: .7rem 0; border-bottom: 1px solid var(--border); }
-.settings-lessons p { margin: 0 0 .25rem; }
-.settings-lessons small { color: var(--muted); }

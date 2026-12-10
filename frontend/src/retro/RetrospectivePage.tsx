@@ -1,7 +1,6 @@
 import { Fragment, Suspense, lazy, useCallback, useEffect, useState } from "react";
-import { Link } from "react-router-dom";
 import { ApiError, api } from "../api";
-import { afterMutation, setQueryData, useQuery } from "../data/query";
+import { afterMutation, useQuery } from "../data/query";
 import { CollapsibleSection } from "../ui/CollapsibleSection";
 import { ProgressIndicator, type ProgressInfo } from "../ui/ProgressIndicator";
 import { LoadError } from "../ui/LoadError";
@@ -9,16 +8,17 @@ import { BaselineComparison, type BaselineDoc } from "./BaselineComparison";
 import { Decisions, type DecisionDoc } from "./Decisions";
 import type { CardsDoc, ExpertsDoc } from "./CardsAndExperts";
 import { Notes, Trends, YourTeam, type ReviewNotes, type TeamDoc, type TrendsDoc } from "./TeamAndTrends";
-import type { Lesson, LessonListing } from "./lessons";
+import type { LessonListing } from "./lessons";
 
 // Loaded with the first report that has it, so the first page load stays within budget (#182).
 const CardsAndExperts = lazy(() => import("./CardsAndExperts"));
+const LessonCards = lazy(() => import("./LessonCards"));
 import "./retro.css";
 import { BusyButton } from "../ui/ActionProgress";
 
 type SeasonActual = { gameweek: number; actual_points: number };
 type TrendRow = SeasonActual & { projected_points: number | null; projection_delta: number | null };
-type Review = TrendRow & { bench_points: number; captain: { chosen: number | null; best: number | null; points_lost: number | null; chosen_name?: string | null; best_name?: string | null }; hit: { cost: number; gain: number | null }; chip: { name: string; points: number | null; team_points: number; vs_projection: number | null } | null; decisions?: DecisionDoc; baseline_comparison?: BaselineDoc; reviewed_at?: string | null; lessons?: Lesson[]; swipe_summary?: Record<string, number>; team?: TeamDoc; trends?: TrendsDoc; cards?: CardsDoc; experts?: ExpertsDoc; narrative: ReviewNotes };
+type Review = TrendRow & { bench_points: number; captain: { chosen: number | null; best: number | null; points_lost: number | null; chosen_name?: string | null; best_name?: string | null }; hit: { cost: number; gain: number | null }; chip: { name: string; points: number | null; team_points: number; vs_projection: number | null } | null; decisions?: DecisionDoc; baseline_comparison?: BaselineDoc; reviewed_at?: string | null; swipe_summary?: Record<string, number>; team?: TeamDoc; trends?: TrendsDoc; cards?: CardsDoc; experts?: ExpertsDoc; narrative: ReviewNotes };
 type State = "done" | "review" | "generating" | "ready" | "not_final" | "not_eligible";
 type Status = { state: State; job_id: string | null };
 const STATUS_POLL_MS = 2000;
@@ -29,8 +29,6 @@ export function RetrospectivePage({ gameweek, onChanged }: { gameweek: number | 
   const statusQuery = useQuery<Status>(gameweek === null ? null : `/retrospectives/${gameweek}`);
   const seasonActuals = useQuery<SeasonActual[]>("/retrospectives/season-actuals");
   const reviews = saved.data?.retrospectives ?? [];
-  const lessons = saved.data?.lessons ?? [];
-  const lessonsOn = saved.data?.lessons_enabled ?? true;
   const status = statusQuery.data ?? null;
   const loading = saved.data === undefined && saved.error === undefined;
   const [actionError, setError] = useState("");
@@ -101,15 +99,6 @@ export function RetrospectivePage({ gameweek, onChanged }: { gameweek: number | 
     } catch (e) { setError((e as Error).message); }
     finally { setBusy(false); }
   }
-  async function toggle(lesson: Lesson) {
-    try {
-      const updated = await api<Lesson>(`/lessons/${lesson.id}`, { method: "PUT", body: { enabled: !lesson.enabled } });
-      setQueryData<NonNullable<typeof saved.data>>("/retrospectives", (current) => {
-        if (!current) return current;
-        return { ...current, lessons: current.lessons.map((x) => x.id === lesson.id ? updated : x) };
-      });
-    } catch (e) { setError((e as Error).message); }
-  }
   const report = reviews.find((x) => x.gameweek === gameweek);
   const actualOnly = !report ? seasonActuals.data?.find((x) => x.gameweek === gameweek) : undefined;
   const trendByGameweek = new Map<number, TrendRow>();
@@ -118,8 +107,6 @@ export function RetrospectivePage({ gameweek, onChanged }: { gameweek: number | 
   }
   for (const review of reviews) trendByGameweek.set(review.gameweek, review);
   const trend = [...trendByGameweek.values()].sort((a, b) => a.gameweek - b.gameweek);
-  // A report lists the Lessons it generated; each switch shows that Lesson's current value.
-  const shownLessons = report?.lessons?.map((x) => ({ ...x, enabled: lessons.find((live) => live.id === x.id)?.enabled ?? x.enabled })) ?? lessons;
   return <section className="retro-page" aria-labelledby="retrospective-title">
     <header className="retro-heading">
       <div><p className="eyebrow">LEARN FROM THE SEASON</p><h2 id="retrospective-title">Retrospective</h2><p>See how each Gameweek compared with the projection and Plan.</p></div>
@@ -165,12 +152,6 @@ export function RetrospectivePage({ gameweek, onChanged }: { gameweek: number | 
       <Notes notes={x.narrative} team={x.team} trends={x.trends} cards={x.cards} />
       </Fragment>)}
     </div>
-    <CollapsibleSection id="retro-lessons" title="Lessons" summary={`${shownLessons.length} Lesson${shownLessons.length === 1 ? "" : "s"}`}>
-      <p className="retro-lessons-setting">Lessons are {lessonsOn ? "on: they adjust later Plans without individual approval." : "off: they do not change later Plans."} <Link to="/settings/ai">Change in Settings</Link></p>
-      {shownLessons.length === 0 ? <p className="retro-empty panel">{report ? "No Lessons were updated in this Gameweek." : "No Lessons have enough evidence yet."}</p> : <div className="lesson-list">{shownLessons.map((x) => <article className="lesson-card panel" key={x.id}>
-        <div className="lesson-copy"><p>{x.note}</p><small>Expires after Gameweek {x.expires_gw}</small></div>
-        <label className="lesson-toggle"><span>{x.enabled ? "On" : "Off"}</span><input type="checkbox" role="switch" aria-label={`Apply Lesson for ${x.note.split(":")[0]}`} checked={x.enabled} onChange={() => void toggle(x)} /><span className="switch-track" aria-hidden="true"><span /></span></label>
-      </article>)}</div>}
-    </CollapsibleSection>
+    {saved.data && <Suspense fallback={null}><LessonCards gameweek={gameweek} listing={saved.data} onStale={() => void refreshSaved().catch(() => undefined)} /></Suspense>}
   </section>;
 }

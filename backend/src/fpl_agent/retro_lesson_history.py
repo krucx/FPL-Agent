@@ -78,8 +78,8 @@ class LessonHistory:
                 snapshot = snapshots.load(paths[-1])
             else:
                 if history is None:
-                    history = self._replay_input(bootstrap, cache)
-                snapshot = _backfill_snapshot(gw, history)
+                    history = self.replay_input(bootstrap, cache)
+                snapshot = replay_snapshot(gw, history)
             points = {
                 pid: projection.by_gameweek[gw]
                 for pid, projection in project(
@@ -87,13 +87,13 @@ class LessonHistory:
                 ).items()
             }
             points.update(saved)
-            store.save_lesson_evidence(gw, _evidence(snapshot, live, clubs, points))
+            store.save_lesson_evidence(gw, gameweek_evidence(snapshot, live, clubs, points))
         if cache.exists():
             for path in cache.glob("*.json"):
                 path.unlink()
             cache.rmdir()
 
-    def _replay_input(self, bootstrap: dict[str, Any], cache: Path) -> dict[str, Any]:
+    def replay_input(self, bootstrap: dict[str, Any], cache: Path) -> dict[str, Any]:
         fixtures = self.client.get("/fixtures/").body
         history = {}
         past = {}
@@ -118,7 +118,7 @@ class LessonHistory:
         }
 
 
-def _backfill_snapshot(gw: int, history: dict[str, Any]) -> Snapshot:
+def replay_snapshot(gw: int, history: dict[str, Any]) -> Snapshot:
     # The entry/admission evidence is fixture membership. Keep debutants in the replay and use
     # the club they were registered with at that deadline, including after a club transfer.
     fixtures = {int(row["id"]): row for row in history["fixtures"]}
@@ -173,7 +173,7 @@ def _underlying(
     return rate * minutes / 90, xgc, conceded
 
 
-def _evidence(
+def gameweek_evidence(
     snapshot: Snapshot,
     live: dict[str, Any],
     clubs: dict[int, str],

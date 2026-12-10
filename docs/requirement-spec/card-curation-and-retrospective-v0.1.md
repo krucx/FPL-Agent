@@ -74,10 +74,23 @@ Locked players never appear as cards: they are already in the Plan.
 | # | Decision |
 |---|---|
 | T1 | The Retrospective has five parts. **Headline:** projected points for that Gameweek only (captain counted, chip rules applied) against actual, plus net points against the no-transfer baseline. **Your team:** each player's projected and actual points, captain and bench calls, transfers in against out, and the best affordable player in the same position that could have been bought instead. **Club and position trends:** for the last 5 Gameweeks, actual against projected, with goals, clean sheets and xG, flagging groups the owner holds that are cold and hot groups the owner lacks. **Cards and experts:** how accepted, rejected and skipped cards scored, and how expert picks did, dropped ones included. **Lessons:** new or updated ones in plain words. The table of every player's projection is removed. On a phone each part is a collapsible section. |
-| L1 | Lessons are learnt from all players, not only the owner's. After each final Gameweek, projected and actual points are compared per club and position. A Lesson exists only when the group beat, or missed, its projection in at least 3 of the last 5 Gameweeks **and** its underlying numbers agree (xG plus xA for MID and FWD; goals conceded against expected for GK and DEF), so luck alone does not make one. Each Lesson moves Projections by at most ±15%, expires 6 Gameweeks after its newest evidence unless renewed, has an on/off switch, and reads like "Bournemouth MID +10%: above projection in 4 of the last 5 Gameweeks, xG agrees". Residuals are measured against the Projection, which already includes form, so form is not counted twice. Lessons start from the GW1 to GW14 history. |
+| L1 | *(Selection and switches replaced by L2 to L5 below.)* Lessons are learnt from all players, not only the owner's. After each final Gameweek, projected and actual points are compared per club and position. A Lesson exists only when the group beat, or missed, its projection in at least 3 of the last 5 Gameweeks **and** its underlying numbers agree (xG plus xA for MID and FWD; goals conceded against expected for GK and DEF), so luck alone does not make one. Each Lesson moves Projections by at most ±15%, expires 6 Gameweeks after its newest evidence unless renewed, has an on/off switch, and reads like "Bournemouth MID +10%: above projection in 4 of the last 5 Gameweeks, xG agrees". Residuals are measured against the Projection, which already includes form, so form is not counted twice. Lessons start from the GW1 to GW14 history. |
 | T2 | When this ships, every saved Retrospective's numbers are recalculated and its notes rewritten. The owner's Done marks are kept. GW1 to GW13 had no Plan, so they show actual points and trends only. |
 | T3 | The LLM writes went well, went wrong and to improve, and every line cites a row from parts 1 to 4. If the LLM fails, code writes the 3 largest findings from those parts, so the notes are never empty. |
 | T4 | Expert track records are shown in part 4 only. They do not weight experts automatically. Revisit after about 10 Gameweeks of data. |
+
+### Fewer Lessons (2026-12-10, replaces the selection and on/off parts of L1)
+
+The first version saved 52 Lessons, most at the cap with 3 of 5 Gameweeks of evidence. The owner asked for a few essential takeaways that replace each other, and found the on/off switches unintuitive.
+
+| # | Decision |
+|---|---|
+| L2 | At least 4 of the last 5 Gameweeks, an effect of at least 5% after shrinking by 50 projected points, and at most 8 Lessons, ranked by the uncapped effect. A club's GK and DEF, or MID and FWD, that agree are one Lesson. |
+| L3 | Each final Gameweek replaces the whole set. Only the league evidence and the owner's ignored choices are saved. |
+| L4 | Cards under Favour and Avoid, the owner's players first. A card states in words whether it is used and has one button, "Ignore this Lesson" or "Use this Lesson". Ignored cards go to a collapsed group with Undo. There are no switches and no group control. The control for all Lessons stays in Settings, in the same words. This also replaces the Lessons on/off line in [decisions-ui-v0.1](decisions-ui-v0.1.md) and the 3-Gameweek minimum in [decisions-v0.2](decisions-v0.2.md). |
+| L5 | An ignored Lesson stays ignored through renewal, absence and merging, and keeps its place among the 8. |
+
+Open for the owner: the [accuracy replay](../evals/lessons-gw6-14.md) did not find that Lessons improve Projections.
 
 ## The player dataset (Q1)
 

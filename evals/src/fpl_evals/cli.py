@@ -29,6 +29,7 @@ from opentelemetry.trace import Tracer
 
 from fpl_evals.deterministic import evaluate_bundle
 from fpl_evals.history import HistoryReplaySource
+from fpl_evals.lessons import replay, report
 from fpl_evals.phoenix import PhoenixStore
 from fpl_evals.runner import DEFAULT_CALL_CAP, JUDGE_PROMPTS, RouterFactory, run_evaluation
 from fpl_evals.season import VARIANTS, compare, format_comparison, replay_from_fpl, variant
@@ -48,20 +49,22 @@ def main(
     ci = commands.add_parser("ci", help="run deterministic metrics from a cached JSON bundle")
     ci.add_argument("--input", type=Path, required=True)
     ci.add_argument("--output", type=Path, help="write JSON and a sibling .txt summary")
-    replay = commands.add_parser("replay", help="evaluate a completed current-season Gameweek")
-    replay.add_argument("--gameweek", type=int, required=True)
-    replay.add_argument("--prompt-name")
-    replay.add_argument("--prompt-version", required=True)
-    replay.add_argument("--model", required=True)
-    replay.add_argument("--call-cap", type=int, default=DEFAULT_CALL_CAP)
-    replay.add_argument("--judge", action="store_true", help="add the local-only LLM rubric judge")
-    replay.add_argument("--judge-model", help="optional separate model for the local judge")
-    replay.add_argument(
+    replay_cmd = commands.add_parser("replay", help="evaluate a completed current-season Gameweek")
+    replay_cmd.add_argument("--gameweek", type=int, required=True)
+    replay_cmd.add_argument("--prompt-name")
+    replay_cmd.add_argument("--prompt-version", required=True)
+    replay_cmd.add_argument("--model", required=True)
+    replay_cmd.add_argument("--call-cap", type=int, default=DEFAULT_CALL_CAP)
+    replay_cmd.add_argument(
+        "--judge", action="store_true", help="add the local-only LLM rubric judge"
+    )
+    replay_cmd.add_argument("--judge-model", help="optional separate model for the local judge")
+    replay_cmd.add_argument(
         "--estimated-cost-per-call",
         type=float,
         help="your estimated cost per LLM call in account currency (used for before/after estimate)",
     )
-    replay.add_argument("--data-dir", type=Path, default=argparse.SUPPRESS)
+    replay_cmd.add_argument("--data-dir", type=Path, default=argparse.SUPPRESS)
     names = sorted(VARIANTS)
     season = commands.add_parser(
         "season", help="replay finished Gameweeks with one variant, no LLM calls"
@@ -79,6 +82,10 @@ def main(
         )
         command.add_argument("--output", type=Path, help="write the JSON result here")
         command.add_argument("--data-dir", type=Path, default=argparse.SUPPRESS)
+    lessons = commands.add_parser(
+        "lessons", help="compare Projection accuracy with and without Lessons, no LLM calls"
+    )
+    lessons.add_argument("--data-dir", type=Path, default=argparse.SUPPRESS)
     batch = commands.add_parser(
         "judge-history", help="judge prompt outputs across a Gameweek range"
     )
@@ -94,6 +101,13 @@ def main(
     args = parser.parse_args(argv)
     if args.command in ("season", "compare"):
         return _season_command(args, client)
+    if args.command == "lessons":
+        try:
+            print(report(replay(client or FplClient(), args.data_dir / "lesson-eval-cache")))
+        except (FplApiError, OSError, ValueError) as error:
+            print(f"error: {error}", file=sys.stderr)
+            return 1
+        return 0
     if args.command == "ci":
         try:
             result = evaluate_bundle(json.loads(args.input.read_text()))

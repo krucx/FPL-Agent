@@ -158,7 +158,7 @@ export function RunDetails({ run, playerLabel, positions, showExplanation }: { r
         </div>
       )}
       {run.rules && <RulesView id={run.run_id} rules={run.rules} playerLabel={playerLabel} positions={positions} />}
-      {run.lessons_applied.length > 0 && <p className="hint">Lessons applied: {run.lessons_applied.join(", ")}</p>}
+      {run.lessons_applied.length > 0 && <p className="hint">{run.lessons_applied.length === 1 ? "1 Lesson" : `${run.lessons_applied.length} Lessons`} used in these projections.</p>}
     </div>
   );
 }

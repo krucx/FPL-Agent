@@ -8,28 +8,39 @@ from fpl_agent.plan import Projection
 from fpl_agent.snapshot import Snapshot
 
 MAX_ADJUSTMENT = 0.15
-MIN_EVIDENCE_GWS = 3
 EVIDENCE_WINDOW = 5
-LIFETIME_GWS = 6
+MIN_EVIDENCE_GWS = 3  # for a club and position trend in the Retrospective
+# The bar for a Lesson. Chosen from the replay in docs/evals/lessons-gw6-14.md.
+MIN_SUPPORTING_GWS = 4
+SHRINK_POINTS = 50.0  # projected points of "no effect" added to each group's evidence
+MIN_EFFECT = 0.05
+MAX_LESSONS = 8
+LIFETIME_GWS = 6  # the set normally changes every Gameweek; this bounds a set nobody rebuilt
 POSITIONS = {1: "GK", 2: "DEF", 3: "MID", 4: "FWD"}
 ATTACK_POSITIONS = {3, 4}
+UNITS: tuple[tuple[int, ...], ...] = ((1, 2), (3, 4))  # a club's defence and its attack
 
 
 @dataclass(frozen=True)
 class Lesson:
     id: str
     team: int
-    position: int
+    club: str
+    positions: list[int]
     factor: float
-    evidence_gws: int
+    evidence_gws: int  # supporting Gameweeks within the window
+    projected: float  # the group's points over the window
+    actual: int
     expires_gw: int  # last Gameweek the Lesson applies to
-    enabled: bool = True
+    enabled: bool = True  # False when the owner ignores it
     note: str = ""
 
+    @property
+    def direction(self) -> int:
+        return 1 if self.factor > 0 else -1
+
     def applies(self, gameweek: int) -> bool:
-        return (
-            self.enabled and self.evidence_gws >= MIN_EVIDENCE_GWS and gameweek <= self.expires_gw
-        )
+        return self.enabled and gameweek <= self.expires_gw
 
 
 @dataclass(frozen=True)
@@ -57,44 +68,58 @@ def _cap(change: float) -> float:
 
 
 def derive_lessons(history: dict[int, list[LessonEvidence]]) -> list[Lesson]:
-    """Replay the rolling window and renew only on new, corroborating evidence."""
-    lessons: dict[tuple[int, int], Lesson] = {}
-    indexed = {gw: {(row.team, row.position): row for row in rows} for gw, rows in history.items()}
-    for gw, groups in sorted(indexed.items()):
-        window = [indexed.get(week, {}) for week in range(max(1, gw - EVIDENCE_WINDOW + 1), gw + 1)]
-        for key, group in groups.items():
-            direction = group.direction
-            if direction == 0:
-                continue
-            matching = [
-                row
-                for week in window
-                if (row := week.get(key)) is not None and row.direction == direction
-            ]
-            count = len(matching)
-            if count < MIN_EVIDENCE_GWS:
-                continue
-            expected = sum(row.projected for row in matching)
-            if expected <= 0:
-                continue
-            change = _cap((sum(row.actual for row in matching) - expected) / expected)
-            comparison = "above" if direction > 0 else "below"
-            underlying = (
-                "xG + xA" if group.position in ATTACK_POSITIONS else "goals conceded against xGC"
-            )
-            note = (
-                f"{group.club} {POSITIONS[group.position]} {change:+.0%}: {comparison} projection "
-                f"in {count} of the last {EVIDENCE_WINDOW} Gameweeks, {underlying} agrees"
-            )
-            lessons[key] = Lesson(
-                f"retro-club-position-{group.team}-{group.position}",
-                *key,
-                change,
-                count,
-                gw + LIFETIME_GWS,
-                note=note,
-            )
-    return [lessons[key] for key in sorted(lessons)]
+    """The whole active set after the newest Gameweek in `history`, strongest first.
+
+    It is rebuilt from the evidence alone, so a later Gameweek replaces it and any earlier set
+    can be reproduced.
+    """
+    if not history:
+        return []
+    latest = max(history)
+    groups: dict[tuple[int, int], list[LessonEvidence]] = {}
+    for gw in range(latest - EVIDENCE_WINDOW + 1, latest + 1):
+        for row in history.get(gw, []):
+            groups.setdefault((row.team, row.position), []).append(row)
+
+    found: dict[tuple[int, tuple[int, ...], int], list[list[LessonEvidence]]] = {}
+    for (team, position), rows in sorted(groups.items()):
+        direction = 1 if sum(row.actual - row.projected for row in rows) > 0 else -1
+        if sum(row.direction == direction for row in rows) >= MIN_SUPPORTING_GWS:
+            unit = next(pair for pair in UNITS if position in pair)
+            found.setdefault((team, unit, direction), []).append(rows)
+
+    ranked = []
+    for (team, unit, direction), merged in found.items():
+        rows = [row for group in merged for row in group]
+        projected, actual = sum(row.projected for row in rows), sum(row.actual for row in rows)
+        effect = (actual - projected) / (projected + SHRINK_POINTS)
+        if abs(effect) < MIN_EFFECT:
+            continue
+        positions = [group[0].position for group in merged]
+        count = min(sum(row.direction == direction for row in group) for group in merged)
+        factor = _cap(effect)
+        club = rows[-1].club
+        names = " and ".join(POSITIONS[position] for position in positions)
+        comparison = "above" if direction > 0 else "below"
+        underlying = "xG + xA" if unit[0] in ATTACK_POSITIONS else "goals conceded against xGC"
+        lesson = Lesson(
+            id=f"lesson-{team}-{'-'.join(map(str, positions))}-{comparison}",
+            team=team,
+            club=club,
+            positions=positions,
+            factor=factor,
+            evidence_gws=count,
+            projected=round(projected, 1),
+            actual=actual,
+            expires_gw=latest + LIFETIME_GWS,
+            note=(
+                f"{club} {names} {factor:+.0%}: {comparison} projection in {count} of the last "
+                f"{EVIDENCE_WINDOW} Gameweeks, {underlying} agrees"
+            ),
+        )
+        ranked.append((abs(effect), lesson))
+    ranked.sort(key=lambda item: (-item[0], item[1].id))
+    return [lesson for _, lesson in ranked[:MAX_LESSONS]]
 
 
 def lesson_effects(lessons: list[Lesson], snap: Snapshot) -> dict[int, tuple[float, list[Lesson]]]:
@@ -102,7 +127,8 @@ def lesson_effects(lessons: list[Lesson], snap: Snapshot) -> dict[int, tuple[flo
     active: dict[tuple[int, int], list[Lesson]] = {}
     for lesson in lessons:
         if lesson.applies(snap.gameweek):
-            active.setdefault((lesson.team, lesson.position), []).append(lesson)
+            for position in lesson.positions:
+                active.setdefault((lesson.team, position), []).append(lesson)
     if not active:
         return {}
     effects = {}

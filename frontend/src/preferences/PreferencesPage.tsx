@@ -10,7 +10,7 @@ import { useServerAction } from "../ui/useServerAction";
 import { useThemeSetting, type Theme } from "../theme";
 import { Avatar, PlayerSearch } from "../players/PlayerSearch";
 import type { Player } from "../players/search";
-import type { LessonListing } from "../retro/lessons";
+import type { Lesson, LessonListing } from "../retro/lessons";
 import type { BetKind, Options, Preferences, Preset } from "./types";
 import "./preferences.css";
 
@@ -125,6 +125,14 @@ export function PreferencesPage() {
   </div>;
 }
 
+function lessonSummary(lessons: Lesson[]): string {
+  if (!lessons.length) return "No club trend is strong enough for a Lesson now.";
+  const used = lessons.filter((x) => x.enabled);
+  const favour = used.filter((x) => x.factor > 0).length;
+  const ignored = lessons.length - used.length;
+  return `${lessons.length} current ${lessons.length === 1 ? "Lesson" : "Lessons"}: ${favour} to favour, ${used.length - favour} to avoid${ignored ? `, ${ignored} you ignored` : ""}.`;
+}
+
 function AgentSettingsSection({ active }: { active: string }) {
   const lessonList = useQuery<LessonListing>(active === "ai" ? "/retrospectives" : null);
   const { theme, setTheme } = useThemeSetting();
@@ -174,9 +182,13 @@ function AgentSettingsSection({ active }: { active: string }) {
       <label className="agent-setting-field">Backend order <select aria-label="Backend order" value={settings.backend_order.join(",")} onChange={(e) => void save({ backend_order: e.target.value.split(",") })}><option value="claude,codex">Claude Code, then Codex</option><option value="codex,claude">Codex, then Claude Code</option></select></label>
       <label className="agent-setting-field">LLM calls per Run <input type="number" aria-label="LLM calls per Run" min={1} max={50} value={callCapDraft} onChange={(e) => setCallCapDraft(e.target.value)} onBlur={() => { const value = Number(callCapDraft); if (Number.isInteger(value) && value >= 1 && value <= 50) void save({ call_cap: value }); else setCallCapDraft(String(settings.call_cap)); }} /></label>
       <label className="agent-setting-field">Retry cap <input type="number" aria-label="Retry cap" min={0} max={10} value={retryCapDraft} onChange={(e) => setRetryCapDraft(e.target.value)} onBlur={() => { const value = Number(retryCapDraft); if (Number.isInteger(value) && value >= 0 && value <= 10) void save({ retry_cap: value }); else setRetryCapDraft(String(settings.retry_cap)); }} /></label>
-      {switchField("Apply Lessons", settings.lessons_enabled, (v) => void save({ lessons_enabled: v }))}<p className="hint">Controls whether Lessons adjust Projections from the next Run.</p>
+      <div className="lesson-setting" role="group" aria-labelledby="lesson-setting-title">
+        <div><strong id="lesson-setting-title">Lessons</strong><p role="status">{settings.lessons_enabled ? "Used in your projections" : "Ignored: no Lesson is being used"}</p></div>
+        <button type="button" className="button-secondary" onClick={() => void save({ lessons_enabled: !settings.lessons_enabled })}>{settings.lessons_enabled ? "Ignore all Lessons" : "Use Lessons"}</button>
+      </div>
+      <p className="hint">This changes projections from the next Run, not a Plan already made.</p>
       {lessonList.error && !lessonList.data ? <LoadError label="Lessons could not be loaded" message={lessonList.error.message} onRetry={() => void lessonList.refresh().catch(() => undefined)} />
-        : lessonList.data && (lessonList.data.lessons.length ? <ul className="settings-lessons" aria-label="Club and position Lessons">{lessonList.data.lessons.map((lesson) => <li key={lesson.id}><p>{lesson.note}</p><small>Expires after Gameweek {lesson.expires_gw}{(!lesson.enabled || !settings.lessons_enabled) && " · Off"}</small></li>)}</ul> : <p className="hint">No Lessons have enough evidence yet.</p>)}
+        : lessonList.data && <p className="hint">{lessonSummary(lessonList.data.lessons)} {lessonList.data.lessons.length > 0 && <Link className="underline" to={`/?gw=${lessonList.data.lessons_gameweek}&stage=retrospective`}>See the Lessons</Link>}</p>}
       {switchField("Use starts and substitute minutes", settings.projection_minutes_from_starts, (v) => void save({ projection_minutes_from_starts: v }))}<p className="hint">Estimates start and substitute appearances separately from recent Snapshot match history.</p>
       {switchField("Use club strength in fixture projections", settings.projection_team_strength, (v) => void save({ projection_team_strength: v }))}<p className="hint">Blends FPL attack and defence ratings with fixture difficulty for each fixture.</p>
       {settings.projection_team_strength && <label className="agent-setting-field">Club strength blend <input type="number" aria-label="Club strength blend" min={0} max={1} step={0.1} value={settings.projection_strength_blend_weight} onChange={(e) => { const value = Number(e.target.value); if (value >= 0 && value <= 1) void save({ projection_strength_blend_weight: value }); }} /></label>}

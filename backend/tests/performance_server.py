@@ -26,7 +26,7 @@ from fpl_agent.fpl_client import FplClient  # noqa: E402
 from fpl_agent.image_cache import ImageCache  # noqa: E402
 from fpl_agent.retro import RetrospectiveService  # noqa: E402
 from fpl_agent.snapshot import SnapshotStore  # noqa: E402
-from fpl_agent.workflow.lessons import Lesson  # noqa: E402
+from fpl_agent.workflow.lessons import LessonEvidence  # noqa: E402
 from fpl_agent.workflow.store import AgentStore  # noqa: E402
 
 
@@ -145,7 +145,10 @@ def serve(root: Path, dist: Path, port: int, nonce: str, *, final_prior: bool = 
     if final_prior and not runs.load_lessons():
         target = recorded.bootstrap["element_types"][0]["id"]
         club = recorded.bootstrap["elements"][0]["team"]
-        runs.save_lesson(Lesson("profile-fixture", club, target, 0, 3, recorded.gameweek))
+        for gw in range(recorded.gameweek - 5, recorded.gameweek):
+            runs.save_lesson_evidence(gw, [LessonEvidence(club, "Profile", target, 20, 10, -1.0)])
+        for lesson in runs.load_lessons():  # ignored, so the profiled Projections stay the same
+            runs.set_lesson_enabled(lesson.id, False)
 
     def fetch_snapshot():
         return store.load(snapshot_path)

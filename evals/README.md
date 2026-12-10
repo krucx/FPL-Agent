@@ -204,6 +204,17 @@ Replay variants (`fpl-eval compare <base> <other>`): `baseline`, `blind`, `prior
 margin, the product default). A variant may set AgentStore settings; `baseline`, `blind` and
 `prior` switch the evidence margin off so their numbers stay the round-4 reference.
 
+### Lesson accuracy (no LLM calls)
+
+Compares the error of replayed Projections with and without Lessons, deriving each Gameweek's
+Lessons from earlier Gameweeks only. It prints the Markdown table used in
+[the report](../docs/evals/lessons-gw6-14.md). The first run reads every player's public FPL
+history (about 12 minutes) and caches it under `lesson-eval-cache`:
+
+```sh
+cd evals && uv run fpl-eval --data-dir /path/to/copied/data lessons
+```
+
 Ticket #89 paid replays use the selected CLI model name `sonnet` (one session per Gameweek):
 
 ```sh

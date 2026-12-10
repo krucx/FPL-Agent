@@ -11,7 +11,7 @@ import json
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from typing import IO, Any, Literal, NotRequired, TypedDict
@@ -105,7 +105,10 @@ CREATE TABLE IF NOT EXISTS run_notifications (
   PRIMARY KEY(run_id, kind)
 );
 CREATE INDEX IF NOT EXISTS runs_by_start ON runs(started_at);
-CREATE TABLE IF NOT EXISTS lessons (id TEXT PRIMARY KEY, doc TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS ignored_lessons (
+  team INTEGER NOT NULL, position INTEGER NOT NULL, direction INTEGER NOT NULL,
+  PRIMARY KEY(team, position, direction)
+);
 CREATE TABLE IF NOT EXISTS run_player_datasets (run_id TEXT PRIMARY KEY, doc TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS lesson_evidence (gameweek INTEGER PRIMARY KEY, doc TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS swipes (
@@ -122,6 +125,11 @@ CREATE TABLE IF NOT EXISTS swipes (
 """
 
 
+def _choices(lesson: Lesson) -> list[tuple[int, int, int]]:
+    """The club, position and direction rows an owner's choice about this Lesson covers."""
+    return [(lesson.team, position, lesson.direction) for position in lesson.positions]
+
+
 def _doc(projections: bool) -> str:
     return "doc" if projections else "json_remove(doc, '$.projections')"
 
@@ -132,7 +140,27 @@ class AgentStore:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._db() as db:
             db.executescript(_SCHEMA)
-            db.execute("DELETE FROM lessons WHERE json_extract(doc, '$.scope') IS NOT NULL")
+            self._drop_saved_lessons(db)
+
+    @staticmethod
+    def _drop_saved_lessons(db: sqlite3.Connection) -> None:
+        """Earlier versions saved each Lesson, so they piled up. Keep only what was switched off.
+
+        The active set is now derived from the league evidence, which the upgrade leaves alone.
+        """
+        saved = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'lessons'"
+        if db.execute(saved).fetchone() is None:
+            return
+        db.execute("BEGIN IMMEDIATE")
+        if db.execute(saved).fetchone() is None:  # another process upgraded it meanwhile
+            return
+        db.execute(
+            """INSERT OR IGNORE INTO ignored_lessons
+            SELECT doc ->> '$.team', doc ->> '$.position',
+                CASE WHEN doc ->> '$.factor' > 0 THEN 1 ELSE -1 END
+            FROM lessons WHERE doc ->> '$.enabled' = 0 AND doc ->> '$.team' IS NOT NULL"""
+        )
+        db.execute("DROP TABLE lessons")
 
     @contextmanager
     def _db(self) -> Iterator[sqlite3.Connection]:
@@ -178,28 +206,36 @@ class AgentStore:
     def save_last_good(self, last: LastGood) -> None:
         self._put("last_good_interpretation", asdict(last))
 
-    # ---- Lessons (written by the Retrospective) -----------------------------------------
+    # ---- Lessons (derived from the league evidence) --------------------------------------
 
-    def load_lessons(self) -> list[Lesson]:
-        with self._db() as db:
-            rows = db.execute("SELECT doc FROM lessons ORDER BY id").fetchall()
-        return [Lesson(**json.loads(r[0])) for r in rows]
+    def load_lessons(self, *, before: int | None = None) -> list[Lesson]:
+        """The active set, or the one that stood `before` a Gameweek's results.
 
-    def save_lesson(self, lesson: Lesson) -> None:
+        A Lesson is ignored when the owner ignored any position in it, in the same direction:
+        a merge never brings back advice the owner turned down.
+        """
+        history = self.load_lesson_evidence()
+        if before is not None:
+            history = {gw: rows for gw, rows in history.items() if gw < before}
         with self._db() as db:
-            db.execute(
-                "INSERT OR REPLACE INTO lessons VALUES (?, ?)",
-                (lesson.id, json.dumps(asdict(lesson))),
-            )
+            ignored = set(db.execute("SELECT team, position, direction FROM ignored_lessons"))
+        return [
+            replace(lesson, enabled=ignored.isdisjoint(_choices(lesson)))
+            for lesson in derive_lessons(history)
+        ]
 
     def set_lesson_enabled(self, lesson_id: str, enabled: bool) -> Lesson | None:
+        lesson = next((le for le in self.load_lessons() if le.id == lesson_id), None)
+        if lesson is None:
+            return None
+        statement = (
+            "DELETE FROM ignored_lessons WHERE team = ? AND position = ? AND direction = ?"
+            if enabled
+            else "INSERT OR IGNORE INTO ignored_lessons VALUES (?, ?, ?)"
+        )
         with self._db() as db:
-            row = db.execute(
-                """UPDATE lessons SET doc = json_set(doc, '$.enabled', json(?))
-                WHERE id = ? RETURNING doc""",
-                (json.dumps(enabled), lesson_id),
-            ).fetchone()
-        return Lesson(**json.loads(row[0])) if row else None
+            db.executemany(statement, _choices(lesson))
+        return replace(lesson, enabled=enabled)
 
     def load_lesson_evidence(self) -> dict[int, list[LessonEvidence]]:
         with self._db() as db:
@@ -213,7 +249,7 @@ class AgentStore:
             if prior is not None and json.loads(prior[0]) == season:
                 return
             if prior is not None:
-                db.execute("DELETE FROM lessons")
+                db.execute("DELETE FROM ignored_lessons")
                 db.execute("DELETE FROM lesson_evidence")
             db.execute(
                 "INSERT OR REPLACE INTO kv VALUES ('lesson_season', ?)", (json.dumps(season),)
@@ -225,15 +261,6 @@ class AgentStore:
                 "INSERT OR IGNORE INTO lesson_evidence VALUES (?, ?)",
                 (gameweek, json.dumps([asdict(row) for row in evidence])),
             )
-            rows = db.execute("SELECT gameweek, doc FROM lesson_evidence").fetchall()
-            history = {gw: [LessonEvidence(**row) for row in json.loads(doc)] for gw, doc in rows}
-            for lesson in derive_lessons(history):
-                db.execute(
-                    """INSERT INTO lessons VALUES (?, ?) ON CONFLICT(id) DO UPDATE
-                    SET doc = json_set(excluded.doc, '$.enabled',
-                        json(lessons.doc -> '$.enabled'))""",
-                    (lesson.id, json.dumps(asdict(lesson))),
-                )
 
     def projections_for_lesson(self, gameweek: int) -> dict[int, float]:
         """Read the newest saved Run with actual Projection values for this Gameweek."""

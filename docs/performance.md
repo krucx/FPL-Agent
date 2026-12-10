@@ -216,7 +216,7 @@ together within 163,000 (162,184: each file is compressed on its own, so the spl
 ## Last season's history (the early-season prior)
 
 The Data stage of the first Run of a season reads about 100 players' histories from FPL at one
-request a second: 101.6 s measured for 102 players, under 0.1 s once cached. It happens once per
+request a second: 101.4 s measured for 102 players, under 0.1 s once cached. It happens once per
 player per season, in the Run and never on a page read, and counts towards the Run's time budget;
 the fetch gives up at 150 s. See [the measurement](evals/live-prior.md).
 

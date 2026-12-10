@@ -1,6 +1,7 @@
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
+import { expectNoSeriousA11yIssues } from "./accessibility";
 
 const SHOTS = "../docs/screenshots/ui/fpl-154";
 const scans: Record<string, { serious: number; critical: number }> = {};
@@ -119,40 +120,69 @@ test("a final Gameweek without a Plan shows actual points only", async ({ page }
   });
 });
 
-test("club and position Lessons are readable in Retrospective and Settings", async ({ page }) => {
+test("Lessons are cards to favour or avoid, and an ignored one can be brought back", async ({ page }) => {
   test.setTimeout(90_000);
-  const shots = "../docs/screenshots/ui/fpl-194";
-  const note = "Bournemouth MID +10%: above projection in 4 of the last 5 Gameweeks, xG + xA agrees";
-  const lesson = { id: "retro-club-position-1-3", team: 1, position: 3, factor: 0.1, evidence_gws: 4, expires_gw: 20, enabled: true, note };
+  const shots = "../docs/screenshots/ui/lesson-cards";
+  const make = (id: string, club: string, positions: number[], factor: number) => ({
+    id, team: 1, club, positions, factor, evidence_gws: 4, projected: 90.5, actual: factor > 0 ? 121 : 60, expires_gw: 20, enabled: true, note: "",
+  });
+  const lessons = [make("a", "Arsenal", [1, 2], -0.15), make("b", "Liverpool", [3], 0.12), make("c", "Spurs", [4], -0.15)];
+  let lessonsOn = true;
   await page.route("**/api/retrospectives", async (route) => {
     const response = await route.fetch();
-    const body = await response.json();
-    await route.fulfill({ response, json: { ...body, lessons: [lesson], lessons_enabled: true } });
+    await route.fulfill({ response, json: { ...await response.json(), lessons, lessons_enabled: lessonsOn, lessons_gameweek: 10 } });
   });
-  await page.route("**/api/lessons/retro-club-position-1-3", async (route) => {
+  await page.route("**/api/lessons/*", async (route) => {
+    const lesson = lessons.find((x) => route.request().url().endsWith(`/${x.id}`))!;
     lesson.enabled = route.request().postDataJSON().enabled;
     await route.fulfill({ json: lesson });
   });
   mkdirSync(shots, { recursive: true });
-
-  for (const theme of ["light", "dark"] as const) {
-    for (const [name, path] of [["retrospective", "/?gw=10&stage=retrospective"], ["settings", "/settings/ai"]]) {
-      await page.setViewportSize({ width: 1280, height: 900 });
-      await page.goto(path);
+  const check = async (name: string) => {
+    for (const theme of ["light", "dark"] as const) {
       await page.getByRole("combobox", { name: "Theme", exact: true }).selectOption(theme);
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-      const sentence = page.getByText(note, { exact: true });
-      await expect(sentence).toBeVisible();
-      if (name === "retrospective") {
-        const lessonSwitch = page.getByRole("switch", { name: /Apply Lesson for Bournemouth MID/ });
-        await expect(lessonSwitch).toBeChecked();
-        await lessonSwitch.click();
-        await expect(lessonSwitch).not.toBeChecked();
-        await lessonSwitch.click();
-        await expect(lessonSwitch).toBeChecked();
+      for (const width of [1280, 390]) {
+        await page.setViewportSize({ width, height: 900 });
+        expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+        await expectNoSeriousA11yIssues(page);
+        await page.screenshot({ path: `${shots}/${name}-${theme}-${width}.png`, fullPage: true });
       }
-      await sentence.scrollIntoViewIfNeeded();
-      await page.screenshot({ path: `${shots}/${name}-${theme}.png`, fullPage: true });
     }
-  }
+  };
+
+  await page.goto("/?gw=10&stage=retrospective");
+  const favour = page.getByRole("region", { name: "Favour" });
+  const avoid = page.getByRole("region", { name: "Avoid", exact: true });
+  await expect(favour.getByRole("article", { name: "Back Liverpool midfielders" })).toBeVisible();
+  await expect(avoid.getByRole("article")).toHaveCount(2);
+  await check("used");
+
+  const ignore = avoid.getByRole("button", { name: "Ignore this Lesson: Avoid Spurs forwards" });
+  await ignore.focus();
+  await page.keyboard.press("Enter");
+  const undo = page.getByRole("button", { name: "Undo" });
+  await expect(undo).toBeFocused();
+  await expect(avoid.getByRole("article")).toHaveCount(1);
+  await page.keyboard.press("Enter");
+  await expect(ignore).toBeFocused();
+  await page.keyboard.press("Enter");
+  await page.getByText("Ignored (1)").click();
+  await expect(page.getByRole("button", { name: "Use this Lesson: Avoid Spurs forwards" })).toBeVisible();
+  await check("ignored");
+
+  lessonsOn = false;
+  await page.reload();
+  await expect(page.getByText("No Lesson is being used.")).toBeVisible();
+  await expect(page.getByRole("button", { name: /this Lesson/ })).toHaveCount(0);
+  await check("all-off");
+
+  await page.goto("/?gw=11&stage=retrospective");
+  await page.getByRole("link", { name: "See the current Lessons in Gameweek 10" }).click();
+  await expect(page).toHaveURL(/gw=10&stage=retrospective/);
+
+  await page.goto("/settings/ai");
+  await expect(page.getByText("3 current Lessons: 1 to favour, 1 to avoid, 1 you ignored.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Ignore all Lessons" })).toBeVisible();
+  await check("settings");
 });

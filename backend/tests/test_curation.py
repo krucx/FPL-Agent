@@ -101,8 +101,12 @@ def test_curation_sees_columns_strategy_bets_and_lessons_already_in_the_numbers(
     snap: Snapshot, data: PlayerDataset
 ) -> None:
     backend = Scripted([query(), picks])
-    lesson = Lesson("ars-mid", 1, 3, 1.1, 3, snap.gameweek + 3, note="Arsenal MID +10%")
-    expired = Lesson("che-def", 2, 2, 0.9, 3, snap.gameweek - 1, note="Chelsea DEF -10%")
+    lesson = Lesson(
+        "ars-mid", 1, "Arsenal", [3], 0.1, 4, 50, 60, snap.gameweek + 3, note="Arsenal MID +10%"
+    )
+    expired = Lesson(
+        "che-def", 2, "Chelsea", [2], -0.1, 4, 50, 40, snap.gameweek - 1, note="Chelsea DEF -10%"
+    )
     prefs = Preferences(
         strategy="Favour differentials under 5% ownership",
         conviction_bets=(ConvictionBet(player_id=12, kind="ban"),),

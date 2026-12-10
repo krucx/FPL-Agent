@@ -1,12 +1,16 @@
 export type Lesson = {
   id: string;
   team: number;
-  position: number;
+  club: string;
+  positions: number[];
   factor: number;
   evidence_gws: number;
+  projected: number;
+  actual: number;
   expires_gw: number;
   enabled: boolean;
   note: string;
 };
 
-export type LessonListing = { lessons: Lesson[]; lessons_enabled?: boolean };
+// `lessons_gameweek` is the final Gameweek the set was built from; each new one replaces it.
+export type LessonListing = { lessons: Lesson[]; lessons_enabled?: boolean; lessons_gameweek?: number | null };

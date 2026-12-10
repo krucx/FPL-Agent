@@ -109,7 +109,7 @@ def test_review_gate_requires_an_explicit_done_or_acknowledged_bypass(
 @pytest.mark.parametrize("decision", ["reviewed", "bypass", "provisional"])
 def test_only_the_reviewed_prior_gameweek_informs_the_plan(decision, tmp_path, make_client, routes):
     api = planning_client(tmp_path, make_client, routes)
-    seed_lesson_evidence(api, tmp_path, routes, (11, 12))
+    seed_lesson_evidence(api, tmp_path, routes, (10, 11, 12))
     final_gameweek(routes, final=decision != "provisional")
     save_run(tmp_path)
     run = start_waiting_run(api)
@@ -124,7 +124,9 @@ def test_only_the_reviewed_prior_gameweek_informs_the_plan(decision, tmp_path, m
         assert api.post(f"/api/retrospectives/{GW}").status_code == 202
     record_lesson_evidence(tmp_path, GW)
     report = wait_for_report(api)
-    assert [lesson["id"] for lesson in report["lessons"]] == ["retro-club-position-1-3"]
+    current = api.get("/api/retrospectives").json()
+    assert [lesson["id"] for lesson in current["lessons"]] == ["lesson-1-3-below"]
+    assert current["lessons_gameweek"] == GW
     if decision == "reviewed":
         assert api.post(f"/api/retrospectives/{GW}/done").status_code == 200
     if decision != "provisional":
@@ -136,9 +138,7 @@ def test_only_the_reviewed_prior_gameweek_informs_the_plan(decision, tmp_path, m
         )
 
     plan = finish_plan(api, url)
-    assert plan["lessons_applied"] == (
-        ["retro-club-position-1-3"] if decision == "reviewed" else []
-    )
+    assert plan["lessons_applied"] == (["lesson-1-3-below"] if decision == "reviewed" else [])
     if decision == "bypass":
         proposed = api.get("/api/review").json()["plan"]
         assert api.post(f"/api/plans/{proposed['id']}/approve").status_code == 200
@@ -155,17 +155,14 @@ def test_an_already_reviewed_gameweek_does_not_reopen_the_gate(
     enabled, tmp_path, make_client, routes
 ):
     api = planning_client(tmp_path, make_client, routes)
-    seed_lesson_evidence(api, tmp_path, routes, (11, 12, GW))
+    seed_lesson_evidence(api, tmp_path, routes, (10, 11, 12, GW))
     if not enabled:
-        assert (
-            api.put("/api/lessons/retro-club-position-1-3", json={"enabled": False}).status_code
-            == 200
-        )
+        assert api.put("/api/lessons/lesson-1-3-below", json={"enabled": False}).status_code == 200
     run = start_waiting_run(api)
     assert run["stage"] == "strategy"
     assert "prior_retrospective" not in run["stages"]
     plan = finish_plan(api, f"/api/runs/{run['run_id']}")
-    assert plan["lessons_applied"] == (["retro-club-position-1-3"] if enabled else [])
+    assert plan["lessons_applied"] == (["lesson-1-3-below"] if enabled else [])
 
 
 def test_a_gameweek_with_nothing_to_review_goes_straight_to_strategy(tmp_path, make_client, routes):
@@ -188,7 +185,7 @@ def test_a_generated_but_unreviewed_report_is_the_one_opened(tmp_path, make_clie
 
 def test_a_recheck_run_does_not_wait_and_keeps_off_pending_lessons(tmp_path, make_client, routes):
     api = planning_client(tmp_path, make_client, routes)
-    seed_lesson_evidence(api, tmp_path, routes, (11, 12))
+    seed_lesson_evidence(api, tmp_path, routes, (10, 11, 12))
     final_gameweek(routes)
     save_run(tmp_path)
     assert api.post(f"/api/retrospectives/{GW}").status_code == 202
@@ -242,7 +239,7 @@ def test_completing_the_retrospective_later_leaves_an_applied_plan_alone(
 
 def record_lesson_evidence(data_dir, gameweek):
     AgentStore(data_dir / "agent.db").save_lesson_evidence(
-        gameweek, [LessonEvidence(1, "Club 1", 3, 8.0, 6, -0.5)]
+        gameweek, [LessonEvidence(1, "Club 1", 3, 20.0, 10, -0.5)]
     )
 
 

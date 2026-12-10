@@ -12,7 +12,7 @@ import threading
 import uuid
 from collections import defaultdict
 from collections.abc import Callable
-from dataclasses import asdict, is_dataclass, replace
+from dataclasses import asdict, is_dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol, cast
@@ -57,13 +57,7 @@ from fpl_agent.rules import is_final
 from fpl_agent.shadow import ShadowLog
 from fpl_agent.shortlist.store import list_swipes
 from fpl_agent.snapshot import Snapshot, SnapshotStore
-from fpl_agent.workflow.lessons import (
-    EVIDENCE_WINDOW,
-    LIFETIME_GWS,
-    Lesson,
-    LessonEvidence,
-    derive_lessons,
-)
+from fpl_agent.workflow.lessons import EVIDENCE_WINDOW, Lesson
 
 if TYPE_CHECKING:
     from fpl_agent.workflow.store import AgentStore
@@ -417,40 +411,7 @@ class RetrospectiveService:
 
     def lessons_excluding(self, store: AgentStore, gameweek: int) -> builtins.list[Lesson]:
         """Use the Lessons that existed before the prior Gameweek being bypassed."""
-        history = store.load_lesson_evidence()
-        if gameweek not in history:
-            return store.load_lessons()
-        return self._lessons_through(
-            {gw: rows for gw, rows in history.items() if gw < gameweek}, store.load_lessons()
-        )
-
-    @staticmethod
-    def _lessons_through(
-        history: dict[int, builtins.list[LessonEvidence]], stored: builtins.list[Lesson]
-    ) -> builtins.list[Lesson]:
-        enabled = {lesson.id: lesson.enabled for lesson in stored}
-        return [
-            replace(lesson, enabled=enabled.get(lesson.id, True))
-            for lesson in derive_lessons(history)
-        ]
-
-    def reports_with_lessons(self, store: AgentStore) -> builtins.list[dict[str, Any]]:
-        history = store.load_lesson_evidence()
-        stored = store.load_lessons()
-        return [
-            {
-                **report,
-                "lessons": [
-                    asdict(lesson)
-                    for lesson in self._lessons_through(
-                        {gw: rows for gw, rows in history.items() if gw <= report["gameweek"]},
-                        stored,
-                    )
-                    if lesson.expires_gw == report["gameweek"] + LIFETIME_GWS
-                ],
-            }
-            for report in self.list()
-        ]
+        return store.load_lessons(before=gameweek)
 
     def _start_job(self, gameweek: int) -> str:
         job_id, created = self._open_job(gameweek)
@@ -1015,7 +976,7 @@ class RetrospectiveService:
         for doc in docs:
             doc.pop("players", None)  # Omit legacy rows even before the next successful poll.
             doc.pop("signals", None)
-            doc.pop("lessons", None)  # Legacy position adjustments were stored in report documents.
+            doc.pop("lessons", None)  # Legacy: Lessons were stored in report documents.
         return docs
 
     def _saved(self, gameweek: int) -> dict[str, Any] | None:

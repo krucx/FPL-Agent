@@ -15,7 +15,7 @@
 .retro-table tbody tr:last-child > * { border-bottom: 0; }
 .retro-table tbody th { font-weight: 650; }
 .delta-positive { color: var(--success); font-weight: 700; }
-.retro-reviews, .lesson-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; }
+.retro-reviews { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; }
 .retro-card { display: grid; gap: 1rem; }
 .retro-card-heading { padding-bottom: .85rem; border-bottom: 1px solid var(--border); }
 .retro-card-heading h2 { font-size: 1.15rem; }
@@ -35,8 +35,6 @@
 .retro-narrative strong { margin-right: .25rem; }
 .retro-review { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .75rem; }
 .retro-review p { margin: 0; }
-.retro-lessons-setting { color: var(--muted); }
-.retro-lessons-setting a { display: inline-block; padding: .2rem 0; text-decoration: underline; }
 .choice { margin: 0 0 .65rem; padding: .8rem; border: 0; border-radius: .65rem; background: var(--background); min-width: 0; }
 .choice h4 { margin: 0 0 .4rem; font-size: .9rem; }
 .choice dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: .6rem; margin: 0; }
@@ -49,25 +47,12 @@
 .player-projections summary { padding: .15rem 0 .6rem; }
 .retro-empty { color: var(--muted); }
 .retro-error { margin: 0; padding: .8rem 1rem; border: 1px solid var(--danger); border-radius: .65rem; color: var(--danger); background: var(--surface); }
-.lesson-card { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
-.lesson-copy { min-width: 0; }
-.lesson-copy p { margin: 0 0 .35rem; color: var(--foreground); }
-.lesson-copy small { color: var(--muted); }
-.lesson-toggle { flex: 0 0 auto; display: inline-flex; align-items: center; gap: .55rem; color: var(--muted); font-size: .85rem; font-weight: 650; cursor: pointer; }
-.lesson-toggle input { position: absolute; width: 1px; height: 1px; opacity: 0; }
-.switch-track { display: inline-flex; align-items: center; width: 2.8rem; height: 1.55rem; padding: .17rem; border: 1px solid var(--border); border-radius: 999px; background: var(--background); transition: background .15s ease; }
-.switch-track > span { display: block; width: 1.1rem; height: 1.1rem; border-radius: 50%; background: var(--muted); transition: transform .15s ease, background .15s ease; }
-.lesson-toggle input:checked + .switch-track { background: var(--primary); border-color: var(--primary); }
-.lesson-toggle input:checked + .switch-track > span { transform: translateX(1.25rem); background: var(--primary-foreground); }
-.lesson-toggle input:focus-visible + .switch-track { outline: 3px solid var(--primary); outline-offset: 3px; }
 @media (max-width: 600px) {
   .retro-heading { align-items: stretch; flex-direction: column; }
   .retro-run { width: 100%; }
   .retro-page .panel { padding: 1rem; }
   .retro-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .retro-metrics > div:last-child { grid-column: 1 / -1; }
-  .lesson-card { align-items: start; flex-direction: column; }
-  .lesson-toggle { align-self: end; }
 }
 .retro-list { margin: .4rem 0; padding: 0; list-style: none; display: grid; gap: .5rem; }
 .retro-list li { overflow-wrap: anywhere; }

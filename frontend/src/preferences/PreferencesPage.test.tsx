@@ -134,22 +134,30 @@ test("projection inputs have independent persisted switches and a configurable b
   await waitFor(() => expect(settings.projection_minutes_from_starts).toBe(false));
 });
 
-test("Settings lists the plain-language Lesson and its expiry", async () => {
+test("Settings says whether Lessons are used, in words, and links to the short list", async () => {
   const fetch = vi.mocked(globalThis.fetch);
   const baseFetch = fetch.getMockImplementation()!;
-  const note = "Bournemouth MID +10%: above projection in 4 of the last 5 Gameweeks, xG + xA agrees";
+  let settings = { backend_order: ["claude", "codex"], lessons_enabled: true };
   fetch.mockImplementation(async (input, init) => {
     const url = String(input);
-    if (url.endsWith("/api/settings")) return Response.json({ backend_order: ["claude", "codex"], lessons_enabled: true });
-    if (url.endsWith("/api/retrospectives")) return Response.json({ lessons: [
-      { id: "retro-club-position-1-3", team: 1, position: 3, note, expires_gw: 20, enabled: true },
+    if (url.endsWith("/api/settings")) {
+      if (init?.method === "PUT") settings = JSON.parse(String(init.body));
+      return Response.json(settings);
+    }
+    if (url.endsWith("/api/retrospectives")) return Response.json({ lessons_gameweek: 14, lessons: [
+      { id: "a", factor: 0.1, enabled: true }, { id: "b", factor: -0.1, enabled: true }, { id: "c", factor: -0.1, enabled: false },
     ] });
     return baseFetch(input, init);
   });
 
   renderSettings("/settings/ai");
-  expect(await screen.findByText(note)).toBeTruthy();
-  expect(screen.getByText(/Expires after Gameweek 20/)).toBeTruthy();
+  expect(await screen.findByText(/3 current Lessons: 1 to favour, 1 to avoid, 1 you ignored\./)).toBeTruthy();
+  expect(screen.getByRole("link", { name: "See the Lessons" }).getAttribute("href")).toBe("/?gw=14&stage=retrospective");
+  expect(screen.getByText("Used in your projections")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Ignore all Lessons" }));
+  expect(await screen.findByText("Ignored: no Lesson is being used")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Use Lessons" })).toBeTruthy();
+  await waitFor(() => expect(settings.lessons_enabled).toBe(false));
 });
 
 test("checks subscriptions on demand and shows how to renew an expired sign-in", async () => {

@@ -18,10 +18,11 @@ retro_router = APIRouter()
 @retro_router.get("/retrospectives")
 def retrospectives(request: Request) -> dict[str, Any]:
     store = request.app.state.workflow.store
-    lessons = store.load_lessons()
     return {
-        "retrospectives": request.app.state.retrospectives.reports_with_lessons(store),
-        "lessons": [asdict(x) for x in lessons],
+        "retrospectives": request.app.state.retrospectives.list(),
+        # One set for the whole app: each final Gameweek replaces it.
+        "lessons": [asdict(x) for x in store.load_lessons()],
+        "lessons_gameweek": max(store.load_lesson_evidence(), default=None),
         "lessons_enabled": store.get_setting("lessons_enabled", True),
         "auto_error": request.app.state.retrospectives.auto_error(),
     }

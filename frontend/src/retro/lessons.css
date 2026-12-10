@@ -1,0 +1,18 @@
+.lesson-groups { display: grid; grid-template-columns: minmax(0, 1fr); gap: .75rem; }
+.lesson-groups:focus { outline: none; }
+.lesson-groups p { margin: 0; }
+.retro-page .lesson-groups h3 { margin: .5rem 0 .1rem; font-size: 1.15rem; font-weight: 700; }
+.lesson-link { display: inline-block; padding: .2rem 0; text-decoration: underline; }
+.lesson-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 19rem), 1fr)); gap: .75rem; margin: .6rem 0 0; padding: 0; list-style: none; }
+.lesson-card { display: flex; flex-direction: column; gap: .5rem; height: 100%; padding: 1rem; border: 1px solid var(--border); border-radius: .65rem; background: var(--background); }
+.lesson-card h4 { margin: 0; font-size: 1.05rem; font-weight: 700; }
+.lesson-card button { margin-top: auto; align-self: start; }
+.lesson-card.is-unused { border-style: dashed; background: transparent; }
+.lesson-card.is-unused h4, .lesson-card.is-unused p { color: var(--muted); }
+.lesson-mine { padding: .35rem .6rem; border-radius: .5rem; background: var(--accent); }
+.lesson-card.is-unused .lesson-mine { padding: 0; background: none; }
+.lesson-all-off { padding: .8rem; border: 1px solid var(--border); border-radius: .65rem; background: var(--accent); }
+.lesson-ignored summary { width: fit-content; min-height: 1.5rem; }
+.lesson-toast { position: fixed; z-index: 60; right: 1.25rem; bottom: 1.25rem; max-width: calc(100vw - 2.5rem); display: flex; align-items: center; gap: 1rem; padding: .75rem 1rem; border-radius: .65rem; background: var(--foreground); color: var(--background); }
+.lesson-toast button { min-height: 1.75rem; border: 0; padding: .3rem .5rem; background: transparent; color: var(--background); text-decoration: underline; cursor: pointer; font-weight: 700; }
+.lesson-toast button:focus-visible { outline: 2px solid var(--background); }

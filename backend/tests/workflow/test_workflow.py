@@ -25,13 +25,13 @@ from fpl_agent.snapshot import Snapshot, SnapshotStore, StaleSnapshotError, buil
 from fpl_agent.workflow import (
     AgentStore,
     ConvictionBet,
-    Lesson,
     Preferences,
     RecommendationWorkflow,
     Run,
 )
+from fpl_agent.workflow.lessons import LessonEvidence
 from fpl_agent.workflow.preferences import to_plan_rules
-from plan_helpers import TAKEN, team
+from plan_helpers import GW, TAKEN, team
 
 
 def make_workflow(tmp_path: Path, script: list[object], **kw: Any) -> RecommendationWorkflow:
@@ -264,24 +264,16 @@ def test_call_cap_stops_llm_use_cleanly_and_still_gives_a_plan(tmp_path: Path, c
 
 def test_lessons_load_from_the_store_and_apply(tmp_path: Path) -> None:
     store = AgentStore(tmp_path / "agent.db")
-    assert store.load_lessons() == []  # empty until the Retrospective writes some
-    store.save_lesson(
-        Lesson(
-            id="mid-rotation",
-            team=1,
-            position=3,
-            factor=-0.1,
-            evidence_gws=4,
-            expires_gw=20,
-        )
-    )
+    assert store.load_lessons() == []  # empty until there is league evidence
+    for gw in range(GW - 5, GW):  # 15 under 100 projected, shrunk by 50: -10%
+        store.save_lesson_evidence(gw, [LessonEvidence(1, "Arsenal", 3, 20, 17, -1.0)])
     store.set_setting("lessons_enabled", False)
     baseline = make_workflow(tmp_path, [reply(GOOD_EXPLANATION)], store=store).run()
     store.set_setting("lessons_enabled", True)
     run = make_workflow(tmp_path, [reply(GOOD_EXPLANATION)], store=store).run()
 
     assert run.status == "done"
-    assert run.lessons_applied == ["mid-rotation"]
+    assert run.lessons_applied == ["lesson-1-3-below"]
     assert baseline.projections is not None and run.projections is not None
     projected = baseline.projections["15"]["by_gameweek"]
     assert run.projections["15"]["by_gameweek"] == pytest.approx(
@@ -289,6 +281,20 @@ def test_lessons_load_from_the_store_and_apply(tmp_path: Path) -> None:
     )
     assert run.projections["25"] == baseline.projections["25"]
     assert run.projections["13"] == baseline.projections["13"]
+
+
+def test_a_run_keeps_describing_the_lessons_it_used(tmp_path: Path) -> None:
+    store = AgentStore(tmp_path / "agent.db")
+    for gw in range(GW - 5, GW):
+        store.save_lesson_evidence(gw, [LessonEvidence(1, "Arsenal", 3, 20, 17, -1.0)])
+    wf = make_workflow(tmp_path, [reply(GOOD_EXPLANATION)], store=store)
+    run = wf.run()
+    store.set_lesson_enabled("lesson-1-3-below", False)
+
+    values = wf.graph.get_state({"configurable": {"thread_id": run.run_id}}).values
+    data, _ = wf._shortlist_job(values).compute()
+
+    assert data.row(15)["lesson_factor"] == pytest.approx(0.9)
 
 
 def test_interpretation_failure_still_gives_a_plan_and_tells_the_owner(tmp_path: Path) -> None:

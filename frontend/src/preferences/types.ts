@@ -74,6 +74,7 @@ export interface Run {
   explanation: { summary: string; risks: string[]; source: "llm" | "deterministic" } | null;
   notices: string[];
   lessons_applied: string[];
+  pre_run_team?: { player_ids: number[] } | null;
   failure: {
     stage: string;
     message: string;

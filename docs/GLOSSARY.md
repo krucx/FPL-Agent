@@ -155,5 +155,5 @@ The Plan's realized Gameweek points minus the no-transfer baseline, using actual
 _Avoid_: Hit-point ratio
 
 **Lesson**:
-A bounded, expiring adjustment to the Projections of one club's players in one position (for example Bournemouth midfielders), learnt from how all such players scored against their Projections over recent Gameweeks, and kept only when their underlying numbers agree. It is stated in plain words with its evidence, and the owner can switch it off.
+One of at most eight bounded adjustments to the Projections of a club's players in one position, or in its whole defence or attack (for example Bournemouth midfielders), learnt from how all such players scored against their Projections over recent Gameweeks, and kept only when their underlying numbers agree. Each final Gameweek replaces the set. A Lesson says whom to favour or avoid, and the owner can ignore it.
 _Avoid_: Insight, note

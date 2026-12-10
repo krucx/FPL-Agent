@@ -155,6 +155,8 @@ class State(TypedDict, total=False):
     rules_override: dict[str, Any]
     projections: dict[str, Any]
     lessons_applied: list[str]
+    # Those Lessons as they were, so later stages describe what the Projections really contain.
+    lessons_used: list[dict[str, Any]]
     shortlist: list[dict[str, Any]]
     # The checked expert views researched for this Run (shortlist.experts), kept until refreshed.
     expert_views: dict[str, Any]
@@ -1411,12 +1413,13 @@ class RecommendationWorkflow:
         return self.store.load_lessons()
 
     def _lessons(self, s: State) -> State:
-        proj, used = apply_lessons(
-            _proj_from(s["projections"]),
-            self._lesson_list(s),
-            self._snap(s),
-        )
-        return {"projections": _proj_doc(proj), "lessons_applied": used}
+        lessons = self._lesson_list(s)
+        proj, used = apply_lessons(_proj_from(s["projections"]), lessons, self._snap(s))
+        return {
+            "projections": _proj_doc(proj),
+            "lessons_applied": used,
+            "lessons_used": [asdict(le) for le in lessons if le.id in used],
+        }
 
     def _optimise(self, s: State) -> State:
         self._reused_optimise.discard(s["run_id"])
@@ -1469,8 +1472,7 @@ class RecommendationWorkflow:
         team = _team_from(s["team"])
         projections = s["projections"]
         rules = s.get("rules") or {}
-        applied = set(s.get("lessons_applied", []))
-        lessons = [le for le in self._lesson_list(s) if le.id in applied]
+        lessons = _lessons_used(s)
         rejected = sorted(
             {
                 swipe.player_id
@@ -1598,7 +1600,7 @@ class RecommendationWorkflow:
                 preferences=with_strategy(
                     self.store.load_preferences(), s.get("strategy_override")
                 ),
-                lessons=self._lesson_list(s),
+                lessons=_lessons_used(s),
                 bans=s["rules"].get("bans", []),
                 prompt_version=self._prompt_version_for(CURATION_PROMPT),
             )
@@ -1997,6 +1999,11 @@ def _proj_doc(proj: dict[int, Projection]) -> dict[str, Any]:
         str(pid): {"by_gameweek": {str(g): v for g, v in p.by_gameweek.items()}, "chance": p.chance}
         for pid, p in proj.items()
     }
+
+
+def _lessons_used(s: State) -> list[Lesson]:
+    """The Lessons already in this Run's Projections, whatever the active set is by now."""
+    return [Lesson(**doc) for doc in s.get("lessons_used", [])]
 
 
 def _proj_from(doc: dict[str, Any]) -> dict[int, Projection]:

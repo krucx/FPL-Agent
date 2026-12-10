@@ -216,9 +216,12 @@ def test_lessons_and_expert_backing_are_columns() -> None:
     lesson = Lesson(
         id="c1-def",
         team=1,
-        position=2,
+        club="Club 1",
+        positions=[2],
         factor=0.1,
         evidence_gws=4,
+        projected=50.0,
+        actual=60,
         expires_gw=GW + 3,
         note="Club 1 DEF +10%: above projection in 4 of the last 5 Gameweeks, xGC agrees",
     )

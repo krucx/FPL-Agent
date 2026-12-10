@@ -29,6 +29,7 @@ from fpl_agent.prior import PlayerPrior
 from fpl_agent.shadow import DisabledOddsSource
 from fpl_agent.telemetry import setup_tracing
 from fpl_agent.workflow.api import WorkflowService, workflow_router
+from fpl_agent.workflow.graph import PriorFetch
 from fpl_agent.workflow.preferences import Preferences
 
 
@@ -250,9 +251,9 @@ def test_a_new_data_stage_discards_everything_prepared_from_the_earlier_one(
 ) -> None:
     app = App(tmp_path)
     prior = {"points_per_90": 2.0}
-    app.service.workflow._fetch_priors = lambda snap, _squad, _progress: {
-        p["id"]: PlayerPrior(prior["points_per_90"], 1.0) for p in snap.bootstrap["elements"]
-    }
+    app.service.workflow._fetch_priors = lambda snap, _squad, _progress: PriorFetch(
+        {p["id"]: PlayerPrior(prior["points_per_90"], 1.0) for p in snap.bootstrap["elements"]}
+    )
 
     def plan_points() -> float:
         run_id = app.to_swipes()

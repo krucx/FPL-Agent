@@ -47,7 +47,13 @@ from fpl_agent.schedule import REVIEW_URL, Scheduler
 from fpl_agent.single_flight import SingleFlight
 from fpl_agent.telemetry import metrics_text, setup_tracing, shutdown_metrics
 from fpl_agent.workflow.api import workflow_router
-from fpl_agent.workflow.graph import FplSnapshots, SnapshotSource, TeamSource, live_snapshot
+from fpl_agent.workflow.graph import (
+    FplSnapshots,
+    SnapshotSource,
+    TeamSource,
+    live_priors,
+    live_snapshot,
+)
 from fpl_agent.workflow.service import WorkflowService, default_router_factory
 from fpl_agent.workflow.store import AgentStore
 
@@ -276,6 +282,10 @@ def create_app(
     workflow = WorkflowService(
         Path(data_dir),
         fetch_snapshot=snapshot_source,
+        # A caller's own Snapshot (tests, replays) must not start reads of FPL.
+        fetch_priors=live_priors(Path(data_dir) / "prior-cache")
+        if fetch_snapshot is None
+        else None,
         fetch_team=run_team,
         read_account=read_account,
         fetch_used_chips=fetch_used_chips,

@@ -40,7 +40,7 @@ How a Projection treats form and points per game, which rest on few matches. Ten
 _Avoid_: Shrinkage, regression
 
 **Early-season prior**:
-What a player did last season (points per 90 and share of minutes, plus xG and xA per 90 when FPL has them), taken from `history_past` in FPL's own player summary and blended into the Projection while this season's sample is small. The weight on the prior is `5 / (5 + matches played)`, so it is 1 before any match, 0.5 after five and falls toward 0. A player with no history uses this season's average for his position and price band; a band with fewer than three players takes in the nearest prices. Used only for this; previous seasons are never replayed.
+What a player did last season (points per 90 and share of minutes, plus xG and xA per 90 when FPL has them), taken from `history_past` in FPL's own player summary and blended into the Projection while this season's sample is small. Last season's minutes are the size of its sample: the player's rates have 900 minutes of this season's average for his position and price band added to them. A band with fewer than three players takes in the nearest prices. A player with no history gets that average alone. The weight on the prior's rates is `5 / (5 + matches played)`, where matches are the player's own minutes divided by 90. Its share of minutes weighs `1 - matches played by the club / 5`, so from the fifth match only this season says who plays. Its points count in proportion to the minutes now expected, so a player who is not playing gets none. Used only for this; previous seasons are never replayed.
 _Avoid_: Baseline, history boost
 
 **Grounding**:

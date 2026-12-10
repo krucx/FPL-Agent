@@ -10,8 +10,9 @@ player of the same position and price scores in the same minutes. The fewer matc
 figure, the stronger the pull.
 
 Early in the season the blend leans on a prior: the player's previous-season rates from FPL's own
-history (or a position-and-price-band average for a new player), weighted by `prior_weight` of
-the matches played so far, so one to seven matches are not trusted on their own.
+history (or a position-and-price-band average for a new player). Rates are weighted by
+`prior_weight` of the player's own matches so far, so one to seven matches are not trusted on
+their own. Minutes follow this season once the club has played a few (`minutes_prior_weight`).
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-from fpl_agent.prior import PlayerPrior, band_fallback_priors, prior_weight
+from fpl_agent.prior import PlayerPrior, band_fallback_priors, minutes_prior_weight, prior_weight
 from fpl_agent.snapshot import Snapshot
 
 # Heuristic weights. Season scoring (goal and clean-sheet points) is the standard FPL table.
@@ -218,8 +219,10 @@ def _per_match_components(
         ppg = _pull(ppg, average, minutes / 90.0)
     if prior is not None:
         w = prior_weight(minutes / 90.0)
-        form, ppg = _blend(form, prior.points_per_90, w), _blend(ppg, prior.points_per_90, w)
-        share = _blend(share, prior.minutes_share, w)
+        share = _blend(share, prior.minutes_share, minutes_prior_weight(finished))
+        # Points expected in the minutes he now plays: no minutes, no points from last season.
+        expected = prior.points_per_90 * share
+        form, ppg = _blend(form, expected, w), _blend(ppg, expected, w)
         if prior.xg_per_90 is not None:
             xg = _blend(xg, prior.xg_per_90, w)
         if prior.xa_per_90 is not None:

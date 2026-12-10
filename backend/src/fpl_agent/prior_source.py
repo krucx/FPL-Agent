@@ -3,7 +3,8 @@
 Past seasons never change, so each player's history is cached for good and a warm Run makes no
 requests. A cold fetch reports progress. Only the squad and the likeliest candidates are fetched
 (assumption A3), not the whole league. A failed fetch leaves that player without a prior: the
-projection then uses this season's figures alone, as before.
+projection then uses this season's figures alone, as before. A failing or slow FPL is given up
+on, and the players still unread are fetched by a later Run.
 """
 
 from __future__ import annotations
@@ -11,11 +12,12 @@ from __future__ import annotations
 import json
 import logging
 import os
+import time
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
-from fpl_agent.fpl_client import FplClient
+from fpl_agent.fpl_client import FplClient, FplRateLimited
 from fpl_agent.plan.projections import project
 from fpl_agent.snapshot import Snapshot
 
@@ -23,6 +25,10 @@ log = logging.getLogger(__name__)
 
 # The optimiser keeps this many candidates per position from the projections.
 TARGETS_PER_POSITION = 25
+# A healthy cold fetch is about 100 requests a second apart. The budget leaves the Run time for
+# its LLM calls (workflow.graph.TIME_BUDGET_S).
+FETCH_BUDGET_S = 150.0
+MAX_FAILURES_IN_A_ROW = 3
 
 
 def select_prior_targets(
@@ -40,9 +46,17 @@ def select_prior_targets(
 
 
 class PriorSource:
-    def __init__(self, client: FplClient, cache_dir: Path) -> None:
+    def __init__(
+        self,
+        client: FplClient,
+        cache_dir: Path,
+        *,
+        budget_s: float = FETCH_BUDGET_S,
+        monotonic: Callable[[], float] = time.monotonic,
+    ) -> None:
         self._client = client
         self._dir = Path(cache_dir)
+        self._budget_s, self._monotonic = budget_s, monotonic
 
     def history_past(
         self, player_ids: Iterable[int], *, progress: Callable[[int, int], None] | None = None
@@ -59,12 +73,19 @@ class PriorSource:
                 out[pid] = cached
         if progress and cold:
             progress(0, len(cold))
+        stop_at, failures = self._monotonic() + self._budget_s, 0
         for done, pid in enumerate(cold, 1):
+            if failures >= MAX_FAILURES_IN_A_ROW or self._monotonic() >= stop_at:
+                log.warning("gave up on previous-season history after %s players", done - 1)
+                break
             try:
                 rows = self._client.get(f"/element-summary/{pid}/").body.get("history_past", [])
-            except Exception:  # noqa: BLE001 - no prior for this player, never fail the Run
+            except Exception as error:  # noqa: BLE001 - no prior for this player, never fail the Run
                 log.warning("previous-season history unavailable for player %s", pid)
+                limited = isinstance(error, FplRateLimited)  # asking again would be impolite
+                failures = MAX_FAILURES_IN_A_ROW if limited else failures + 1
             else:
+                failures = 0
                 self._write(pid, rows)
                 out[pid] = rows
             if progress:

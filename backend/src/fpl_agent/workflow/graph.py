@@ -16,7 +16,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Mapping
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, TypedDict, cast
@@ -51,7 +51,13 @@ from fpl_agent.plan.projections import (
     W_MODEL,
     project,
 )
-from fpl_agent.prior import PRIOR_DEFAULT_ON, PRIOR_SETTING, PlayerPrior, build_priors
+from fpl_agent.prior import (
+    PRIOR_DEFAULT_ON,
+    PRIOR_SETTING,
+    PlayerPrior,
+    build_priors,
+    previous_season,
+)
 from fpl_agent.prior_source import PriorSource, select_prior_targets
 from fpl_agent.progress import RUN_STAGE_BY_NODE, completed_percent, run_progress
 from fpl_agent.rules import gameweek_window
@@ -195,8 +201,17 @@ class State(TypedDict, total=False):
 
 SnapshotSource = Callable[[], Snapshot]
 TeamSource = Callable[[Snapshot], Team]
+PRIOR_REQUEST_TIMEOUT_S = 5.0
+
+
+@dataclass(frozen=True)
+class PriorFetch:
+    priors: dict[int, PlayerPrior]
+    unread: int = 0  # players asked for whose history could not be read
+
+
 # (snapshot, squad ids, progress(done, total)) -> priors for the squad and candidates
-PriorsFetcher = Callable[[Snapshot, set[int], Callable[[int, int], None]], dict[int, PlayerPrior]]
+PriorsFetcher = Callable[[Snapshot, set[int], Callable[[int, int], None]], PriorFetch]
 
 
 def live_priors(cache_dir: Path, client: FplClient | None = None) -> PriorsFetcher:
@@ -204,11 +219,22 @@ def live_priors(cache_dir: Path, client: FplClient | None = None) -> PriorsFetch
 
     def fetch(
         snap: Snapshot, squad_ids: set[int], progress: Callable[[int, int], None]
-    ) -> dict[int, PlayerPrior]:
-        source = PriorSource(client or FplClient(), cache_dir)
-        history = source.history_past(select_prior_targets(snap, squad_ids), progress=progress)
+    ) -> PriorFetch:
+        # FPL gives players new ids each season, so each season has its own cache.
+        season = str(snap.bootstrap["events"][0].get("deadline_time", ""))[:4]
+        api = client or FplClient(timeout_s=PRIOR_REQUEST_TIMEOUT_S)
+        source = PriorSource(api, cache_dir / season)
+        targets = select_prior_targets(snap, squad_ids)
+        history = source.history_past(targets, progress=progress)
         finished = sum(1 for e in snap.bootstrap["events"] if e.get("finished"))
-        return build_priors(snap.bootstrap["elements"], history, finished=finished)
+        events = snap.bootstrap["events"]
+        priors = build_priors(
+            snap.bootstrap["elements"],
+            history,
+            finished=finished,
+            season=previous_season(events),
+        )
+        return PriorFetch(priors, unread=len(targets) - len(history))
 
     return fetch
 
@@ -1324,31 +1350,37 @@ class RecommendationWorkflow:
 
     def _with_priors(self, s: State, snap: Snapshot, team: Team) -> tuple[Snapshot, dict[str, Any]]:
         """Add the early-season prior; any failure leaves the Snapshot as it was."""
-        if self._fetch_priors is None or not self.store.get_setting(
-            PRIOR_SETTING, PRIOR_DEFAULT_ON
-        ):
+        if not self.store.get_setting(PRIOR_SETTING, PRIOR_DEFAULT_ON):
+            return snap, _source("priors", "disabled", "Off by setting")
+        if self._fetch_priors is None:
             return snap, _source("priors", "disabled", "Off")
 
         def progress(done: int, total: int) -> None:
             self._show_waiting(
                 s,
-                f"First run this season: getting last season's history for {total} players "
-                f"({done} of {total}). Later runs reuse it.",
+                f"Getting last season's history for {total} players ({done} of {total}). "
+                "It is saved, so later runs reuse it.",
             )
 
+        unavailable = "Last season's history is unavailable; projections use this season only."
         try:
             squad = {o.player_id for o in team.players}
-            priors = self._fetch_priors(snap, squad, progress)
-            return snap.with_priors(priors), _source(
-                "priors", "ok", f"{len(priors)} players", self._iso()
-            )
+            fetched = self._fetch_priors(snap, squad, progress)
         except Exception:  # noqa: BLE001 - the prior is an improvement, never a reason to fail
             logging.getLogger(__name__).warning("early-season prior unavailable", exc_info=True)
-            return snap, _source(
-                "priors",
-                "warning",
-                "Last season's history is unavailable; projections use this season only.",
+            return snap, _source("priors", "warning", unavailable)
+        count = len(fetched.priors)
+        if not fetched.unread:
+            row = _source("priors", "ok", f"{count} players", self._iso())
+        elif count:
+            detail = (
+                f"Last season's history loaded for {count} of {count + fetched.unread} players; "
+                "the rest use this season only."
             )
+            row = _source("priors", "warning", detail, self._iso())
+        else:
+            row = _source("priors", "warning", unavailable)
+        return snap.with_priors(fetched.priors), row
 
     def _interpret(self, s: State) -> State:
         if s.get("rules_override") is not None:

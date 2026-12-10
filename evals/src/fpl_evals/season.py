@@ -142,8 +142,8 @@ VARIANTS: dict[str, ReplayVariant] = {
         ),
         ReplayVariant(
             "live",
-            "The owner's live settings in December 2026: round-four-combined without the prior, "
-            "which live Runs do not load.",
+            "The owner's live settings before live Runs loaded the prior: round-four-combined "
+            "without it.",
             minutes_from_starts=True,
             team_strength=True,
         ),

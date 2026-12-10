@@ -306,7 +306,8 @@ def test_prior_variant_attaches_previous_season_priors_only_when_asked():
     }
     assert _snapshot_from_history(history).priors == {}
     prior = _snapshot_from_history(history, prior=True).priors[1]
-    assert prior.points_per_90 == 6.0
+    # 2700 minutes at 6 per 90, with 900 minutes of the band average (4) added
+    assert prior.points_per_90 == 5.5
     # Past seasons never change, so the prior cannot leak the replayed Gameweek's outcome.
     history.raw["player_history"][1] += [_row(GAMEWEEK, 90, 20)]
     assert _snapshot_from_history(history, prior=True).priors == {1: prior}

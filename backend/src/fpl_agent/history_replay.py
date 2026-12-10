@@ -5,7 +5,7 @@ from typing import Any
 
 from fpl_agent.fpl_client import FplResponse
 from fpl_agent.plan.projections import FORM_WINDOW, recent_minutes_profile
-from fpl_agent.prior import PlayerPrior, build_priors
+from fpl_agent.prior import PlayerPrior, build_priors, previous_season
 from fpl_agent.prior_source import select_prior_targets
 from fpl_agent.snapshot import Snapshot
 
@@ -132,6 +132,7 @@ def _replay_priors(
         snapshot.bootstrap["elements"],
         {pid: history_past[pid] for pid in targets if pid in history_past},
         finished=snapshot.gameweek - 1,
+        season=previous_season(snapshot.bootstrap["events"]),
     )
 
 

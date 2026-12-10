@@ -1,10 +1,10 @@
 """Reconstruct the FPL data available before a Gameweek's Deadline."""
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any
 
 from fpl_agent.fpl_client import FplResponse
-from fpl_agent.plan.projections import recent_minutes_profile
+from fpl_agent.plan.projections import FORM_WINDOW, recent_minutes_profile
 from fpl_agent.prior import PlayerPrior, build_priors
 from fpl_agent.prior_source import select_prior_targets
 from fpl_agent.snapshot import Snapshot
@@ -40,7 +40,6 @@ _FIXTURE_SCHEDULE = (
 AVAILABILITY_MODES = ("estimated", "blind")
 # Recent team matches used to estimate whether a player will play.
 AVAILABILITY_WINDOW = 3
-FORM_WINDOW = timedelta(days=30)  # FPL's own definition of form
 
 
 def snapshot_from_history(

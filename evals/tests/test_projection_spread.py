@@ -4,10 +4,11 @@ from dataclasses import replace
 
 import pytest
 from fpl_agent.history_replay import snapshot_from_history
+from fpl_agent.plan import project
 from history_fixture import workflow_history
 
 from fpl_evals.projection_spread import (
-    CURRENT,
+    BEFORE,
     Player,
     Setting,
     calibration_slope,
@@ -15,59 +16,35 @@ from fpl_evals.projection_spread import (
     held_out,
     players_for,
     project_with,
-    pulled_to_average,
     rank_order,
     top_points,
 )
 
 
-def snapshot(**changes):
-    """Player 8 differs from four other midfielders of the same price, who score 4 a match."""
-    found = snapshot_from_history(4, workflow_history(4).raw)
-    next(p for p in found.bootstrap["elements"] if p["id"] == 8).update(changes)
-    return found
+def test_each_setting_changes_the_projection_for_its_own_replay_only() -> None:
+    snap = snapshot_from_history(4, workflow_history(4).raw)
+    next(p for p in snap.bootstrap["elements"] if p["id"] == 8)["form"] = "10"
 
+    def live() -> float:
+        options = {"use_prior": False, "minutes_from_starts": True, "team_strength": True}
+        return project(snap, horizon=1, **options)[8].by_gameweek[4]
 
-def player(snap, pid=8):
-    return next(p for p in snap.bootstrap["elements"] if p["id"] == pid)
-
-
-def test_a_figure_from_three_matches_goes_halfway_to_the_average_at_strength_three() -> None:
-    before = snapshot(form="10", points_per_game="10", total_points=30)
-    after = player(pulled_to_average(before, 3))
-    # Five midfielders played three full matches each: (30 + 4 * 12) / 15 = 5.2 points a match.
-    assert after["points_per_game"] == pytest.approx((10 + 5.2) / 2)
-    assert after["form"] == pytest.approx((10 + 5.2) / 2)
-    assert player(before)["form"] == "10"  # the Snapshot itself is untouched
-
-
-def test_the_average_is_for_the_minutes_a_player_is_expected_to_get() -> None:
-    profile = {
-        "start_rate": 0.0,
-        "sub_rate": 1.0,
-        "start_minutes": 0.0,
-        "sub_minutes": 45.0,
-        "start_60_rate": 0.0,
-        "sub_60_rate": 0.0,
-    }
-    after = player(pulled_to_average(snapshot(form="0", recent_minutes_profile=profile), 3))
-    assert after["form"] == pytest.approx(4 / 2 / 2)
-
-
-def test_the_current_setting_is_the_live_projection() -> None:
-    from fpl_agent.plan import project
-
-    snap = snapshot(form="10")
-    live = project(snap, horizon=1, use_prior=False, minutes_from_starts=True, team_strength=True)
-    assert project_with(snap, CURRENT) == {pid: p.by_gameweek[4] for pid, p in live.items()}
-    assert project_with(snap, Setting("Less form", 0.2))[8] < live[8].by_gameweek[4]
+    shipped = live()
+    before = project_with(snap, BEFORE)[8]
+    # Form 10 and points per game 4, at home: less weight on form, and a pull, both lower it.
+    assert project_with(snap, Setting("Less form", 0.2))[8] == pytest.approx(
+        before - 0.2 * 6 * 1.06
+    )
+    pulls = [project_with(snap, Setting("Pull to average", v))[8] for v in (2, 10, 20)]
+    assert before > pulls[0] > pulls[1] > pulls[2]
+    assert live() == shipped == pulls[1]
 
 
 A, B = Setting("Less form", 0.2), Setting("Less form", 0.1)
 
 
 def row(gameweek: int, points: int, **values: float) -> Player:
-    projected = {CURRENT: values.get("now", 0.0), A: values["a"], B: values["b"]}
+    projected = {BEFORE: values.get("now", 0.0), A: values["a"], B: values["b"]}
     return Player(gameweek, 1, 3, 50, 90.0, points, projected)
 
 
@@ -99,9 +76,11 @@ def test_top_points_are_those_of_the_highest_projections() -> None:
 
 
 def replayed(gameweek: int):
-    snap = snapshot_from_history(gameweek, workflow_history(gameweek).raw)
+    def build():
+        return snapshot_from_history(gameweek, workflow_history(gameweek).raw)
+
     live = {"elements": [{"id": pid, "stats": {"total_points": pid % 4}} for pid in range(1, 16)]}
-    return [replace(r, price=40 + r.id) for r in players_for(snap, live, prior=False)]
+    return [replace(r, price=40 + r.id) for r in players_for(build, live, prior=False)]
 
 
 def test_the_command_chooses_on_earlier_and_tests_on_later_gameweeks(

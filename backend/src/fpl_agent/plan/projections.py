@@ -5,6 +5,10 @@ xG/xA/clean-sheet model, scaled by minutes, then by fixture difficulty and home/
 fixture in the Gameweek (none = blank, two = double), then by availability from FPL's own
 status, chance of playing and news fields.
 
+A few matches say little, so form and points per game are first pulled towards what an average
+player of the same position and price scores in the same minutes. The fewer matches behind a
+figure, the stronger the pull.
+
 Early in the season the blend leans on a prior: the player's previous-season rates from FPL's own
 history (or a position-and-price-band average for a new player), weighted by `prior_weight` of
 the matches played so far, so one to seven matches are not trusted on their own.
@@ -12,14 +16,20 @@ the matches played so far, so one to seven matches are not trusted on their own.
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import Any
 
-from fpl_agent.prior import PlayerPrior, prior_weight
+from fpl_agent.prior import PlayerPrior, band_fallback_priors, prior_weight
 from fpl_agent.snapshot import Snapshot
 
 # Heuristic weights. Season scoring (goal and clean-sheet points) is the standard FPL table.
 W_FORM, W_PPG, W_MODEL = 0.4, 0.3, 0.3
+# Average matches added to those behind form and points per game. Any value from 5 to 100 does about
+# as well (docs/evals/projection-spread-gw2-14.md).
+AVERAGE_MATCHES = 10.0
+FORM_WINDOW = timedelta(days=30)  # FPL averages form over the club's matches of the last 30 days
 GOAL_POINTS = {1: 10.0, 2: 6.0, 3: 5.0, 4: 4.0}
 ASSIST_POINTS = 3.0
 CLEAN_SHEET_POINTS = {1: 4.0, 2: 4.0, 3: 1.0, 4: 0.0}
@@ -63,14 +73,20 @@ def project(
     strength_bounds = _strength_bounds(snap.fixtures) if team_strength else (1.0, 1.0)
     minutes_profiles = _minutes_profiles_from_snapshot(snap) if minutes_from_starts else {}
     finished = sum(1 for e in snap.bootstrap["events"] if e.get("finished"))
+    elements = snap.bootstrap["elements"]
+    averages = band_fallback_priors(elements, finished=finished, ids=[p["id"] for p in elements])
+    form_matches = _form_matches(snap)
     out: dict[int, Projection] = {}
-    for p in snap.bootstrap["elements"]:
+    for p in elements:
+        average = averages.get(p["id"])
         non_clean_sheet, clean_sheet = _per_match_components(
             p,
             finished,
             snap.priors.get(p["id"]) if use_prior else None,
             minutes_from_starts=minutes_from_starts,
             minutes_profile=p.get("recent_minutes_profile") or minutes_profiles.get(p["id"]),
+            average_per_90=average.points_per_90 if average else None,
+            form_matches=form_matches[p["team"]],
         )
         by_gw: dict[int, float] = {}
         for i, gw in enumerate(gws):
@@ -132,6 +148,21 @@ def _fixtures_by_team(
     return by
 
 
+def _form_matches(snap: Snapshot) -> Counter[int]:
+    """Matches behind each club's form: those of earlier Gameweeks in the last 30 days."""
+    deadline = next(
+        e["deadline_time"] for e in snap.bootstrap["events"] if e["id"] == snap.gameweek
+    )
+    since = datetime.fromisoformat(deadline) - FORM_WINDOW
+    return Counter(
+        team
+        for f in snap.fixtures
+        if f.get("event") and f["event"] < snap.gameweek and f.get("kickoff_time")
+        if datetime.fromisoformat(f["kickoff_time"]) >= since
+        for team in (f["team_h"], f["team_a"])
+    )
+
+
 def _fixture_factor(home: bool, difficulty: int) -> float:
     return (1.0 + DIFFICULTY_STEP * (3 - difficulty)) * (HOME_FACTOR if home else AWAY_FACTOR)
 
@@ -155,6 +186,8 @@ def _per_match_components(
     *,
     minutes_from_starts: bool,
     minutes_profile: dict[str, float] | None = None,
+    average_per_90: float | None = None,
+    form_matches: int = 0,
 ) -> tuple[float, float]:
     pos = p["element_type"]
     minutes = _num(p, "minutes")
@@ -179,6 +212,10 @@ def _per_match_components(
     clean_sheet_rate = _num(p, "clean_sheets") / games90
     form, ppg = _num(p, "form"), _num(p, "points_per_game")
     xg, xa = _num(p, "expected_goals_per_90"), _num(p, "expected_assists_per_90")
+    if average_per_90 is not None:
+        average = average_per_90 * share
+        form = _pull(form, average, form_matches)
+        ppg = _pull(ppg, average, minutes / 90.0)
     if prior is not None:
         w = prior_weight(minutes / 90.0)
         form, ppg = _blend(form, prior.points_per_90, w), _blend(ppg, prior.points_per_90, w)
@@ -194,6 +231,11 @@ def _per_match_components(
     defensive_model = clean_sheet_rate * CLEAN_SHEET_POINTS[pos] * clean_sheet_exposure
     base = W_FORM * form + W_PPG * ppg
     return base + W_MODEL * attacking_model, W_MODEL * defensive_model
+
+
+def _pull(figure: float, average: float, matches: float) -> float:
+    """The figure after adding `AVERAGE_MATCHES` average matches to the ones behind it."""
+    return _blend(figure, average, AVERAGE_MATCHES / (AVERAGE_MATCHES + matches))
 
 
 def _blend(season: float, prior: float, weight: float) -> float:

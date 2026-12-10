@@ -1,7 +1,8 @@
 """Are high Projections too high and low ones too low, and does a simple correction help?
 
-Each candidate has one value. The candidates and the values tried were fixed before any result was
-seen. A value is chosen on some Gameweeks and scored on others, never on its own.
+"Before" takes form and points per game at face value. Each candidate has one value. The candidates
+and the values tried were fixed before any result was seen. A value is chosen on some Gameweeks and
+scored on others, never on its own.
 
 A candidate passes only if, with last season's prior both on and off, its squared error is lower in
 most of the Gameweeks it was not chosen on, and captains, rank order and replayed Plans are no worse.
@@ -9,11 +10,10 @@ most of the Gameweeks it was not chosen on, and captains, rank order and replaye
 
 from __future__ import annotations
 
-from collections import defaultdict
 from collections.abc import Callable, Iterable, Sequence
-from contextlib import nullcontext
-from dataclasses import dataclass, replace
-from datetime import datetime
+from contextlib import AbstractContextManager
+from dataclasses import dataclass
+from functools import partial
 from math import sqrt
 from pathlib import Path
 from statistics import correlation, fmean, stdev
@@ -21,9 +21,7 @@ from typing import Any
 from unittest.mock import patch
 
 from fpl_agent.fpl_client import FplClient
-from fpl_agent.history_replay import FORM_WINDOW
 from fpl_agent.plan import project, projections
-from fpl_agent.prior import band_fallback_priors
 from fpl_agent.retro_lesson_history import LessonHistory, replay_snapshot
 from fpl_agent.rules import is_final
 from fpl_agent.snapshot import Snapshot
@@ -40,10 +38,11 @@ class Setting:
     value: float = 0.0
 
     def __str__(self) -> str:
-        return self.candidate if self == CURRENT else f"{self.candidate} {self.value:g}"
+        return self.candidate if self == BEFORE else f"{self.candidate} {self.value:g}"
 
 
-CURRENT = Setting("Current")
+BEFORE = Setting("Before")
+FACE_VALUE = {"AVERAGE_MATCHES": 1e-9}  # no pull, without dividing by zero matches
 _FORM_AND_PPG = projections.W_FORM + projections.W_PPG
 # Less form: the weight of form; points per game takes the rest of their 0.7.
 # More model: the weight of minutes, xG, xA and clean sheets; form and points per game keep 4:3.
@@ -55,6 +54,7 @@ CANDIDATES: dict[str, tuple[float, ...]] = {
     "Pull to average": (2, 5, 10, 20),
     "Less form, and pull": (2, 5, 10, 20),
 }
+SHIPPED = Setting("Pull to average", projections.AVERAGE_MATCHES)
 SETTINGS = [Setting(name, value) for name, values in CANDIDATES.items() for value in values]
 
 
@@ -69,51 +69,6 @@ class Player:
     projected: dict[Setting, float]
 
 
-def pulled_to_average(snapshot: Snapshot, strength: float) -> Snapshot:
-    """Form and points per game pulled to what an average player would score in the same minutes.
-
-    The average is points per 90 at the player's position and price band this season. The pull is
-    `strength / (strength + matches)`: the matches played behind points per game, and the club's
-    matches of the last 30 days behind form.
-    """
-    elements = snapshot.bootstrap["elements"]
-    events = snapshot.bootstrap["events"]
-    finished = sum(bool(event.get("finished")) for event in events)
-    averages = band_fallback_priors(elements, finished=finished, ids=[p["id"] for p in elements])
-    deadline = next(
-        datetime.fromisoformat(e["deadline_time"]) for e in events if e["id"] == snapshot.gameweek
-    )
-    recent: dict[int, int] = defaultdict(int)
-    for fixture in snapshot.fixtures:
-        if (fixture.get("event") or snapshot.gameweek) < snapshot.gameweek and (
-            "kickoff_time" not in fixture
-            or datetime.fromisoformat(fixture["kickoff_time"]) >= deadline - FORM_WINDOW
-        ):
-            recent[fixture["team_h"]] += 1
-            recent[fixture["team_a"]] += 1
-    profiles = projections._minutes_profiles_from_snapshot(snapshot)
-
-    def pulled(player: dict[str, Any]) -> dict[str, Any]:
-        average = averages.get(player["id"])
-        if average is None:
-            return player
-        played = float(player["minutes"]) / 90
-        target = average.points_per_90 * _share(player, finished, profiles)
-
-        def pull(figure: str, matches: float) -> float:
-            return (matches * float(player[figure]) + strength * target) / (matches + strength)
-
-        return player | {
-            "form": pull("form", recent[player["team"]]),
-            "points_per_game": pull("points_per_game", played),
-        }
-
-    path = "/bootstrap-static/"
-    body = snapshot.bootstrap | {"elements": [pulled(player) for player in elements]}
-    response = replace(snapshot.responses[path], body=body)
-    return replace(snapshot, responses=snapshot.responses | {path: response})
-
-
 def _share(player: dict[str, Any], finished: int, profiles: dict[int, dict[str, float]]) -> float:
     """The share of 90 minutes the Projection expects the player to get when available."""
     if profile := player.get("recent_minutes_profile") or profiles.get(player["id"]):
@@ -122,33 +77,49 @@ def _share(player: dict[str, Any], finished: int, profiles: dict[int, dict[str, 
     return min(1.0, float(player["minutes"]) / (90 * max(1, finished)))
 
 
-def weights(setting: Setting) -> dict[str, float]:
+def constants(setting: Setting) -> dict[str, float]:
+    """The Projection constants that make this setting."""
+    changed = dict(FACE_VALUE)
+    if "pull" in setting.candidate.lower():
+        changed["AVERAGE_MATCHES"] = setting.value
     if setting.candidate == "More model":
         rest = (1 - setting.value) / _FORM_AND_PPG
-        return {
+        changed |= {
             "W_FORM": projections.W_FORM * rest,
             "W_PPG": projections.W_PPG * rest,
             "W_MODEL": setting.value,
         }
-    form = {"Less form": setting.value, "Less form, and pull": 0.2}.get(setting.candidate)
-    return {} if form is None else {"W_FORM": form, "W_PPG": _FORM_AND_PPG - form}
+    elif setting.candidate.startswith("Less form"):
+        form = 0.2 if "pull" in setting.candidate else setting.value
+        changed |= {"W_FORM": form, "W_PPG": _FORM_AND_PPG - form}
+    return changed
+
+
+def using(setting: Setting) -> AbstractContextManager[Any]:
+    return patch.multiple(projections, **constants(setting))
 
 
 def project_with(snapshot: Snapshot, setting: Setting, *, prior: bool = False) -> dict[int, float]:
-    if "pull" in setting.candidate.lower():
-        snapshot = pulled_to_average(snapshot, setting.value)
-    changed = weights(setting)
-    with patch.multiple(projections, **changed) if changed else nullcontext():
+    with using(setting):
         found = project(
             snapshot, horizon=1, use_prior=prior, minutes_from_starts=True, team_strength=True
         )
     return {pid: projection.by_gameweek[snapshot.gameweek] for pid, projection in found.items()}
 
 
-def players_for(snapshot: Snapshot, live: dict[str, Any], *, prior: bool) -> list[Player]:
-    """Every player now projected above 0, with each setting's Projection and the final points."""
+def players_for(
+    build: Callable[[], Snapshot], live: dict[str, Any], *, prior: bool
+) -> list[Player]:
+    """Every player projected above 0 before, with each setting's Projection and the final points.
+
+    Each setting builds its own Snapshot, because the Projection picks the players with a prior.
+    """
+    projected = {}
+    for setting in (BEFORE, *SETTINGS):
+        with using(setting):
+            snapshot = build()
+        projected[setting] = project_with(snapshot, setting, prior=prior)
     gw = snapshot.gameweek
-    projected = {s: project_with(snapshot, s, prior=prior) for s in (CURRENT, *SETTINGS)}
     points = {int(row["id"]): int(row["stats"]["total_points"]) for row in live["elements"]}
     matches = projections._fixtures_by_team(snapshot.fixtures, {gw})
     profiles = projections._minutes_profiles_from_snapshot(snapshot)
@@ -167,7 +138,7 @@ def players_for(snapshot: Snapshot, live: dict[str, Any], *, prior: bool) -> lis
             {setting: values[p["id"]] for setting, values in projected.items()},
         )
         for p in snapshot.bootstrap["elements"]
-        if projected[CURRENT][p["id"]] > 0
+        if projected[BEFORE][p["id"]] > 0
     ]
 
 
@@ -185,7 +156,7 @@ def replay(
         player
         for gw in chosen
         for player in players_for(
-            replay_snapshot(gw, raw), client.get(f"/event/{gw}/live/").body, prior=prior
+            partial(replay_snapshot, gw, raw), client.get(f"/event/{gw}/live/").body, prior=prior
         )
     ]
 
@@ -256,10 +227,10 @@ def _errors(rows: Sequence[Player], value: Callable[[Player], float]) -> dict[st
     }
 
 
-def _versus_current(rows: Sequence[Player], value: Callable[[Player], float]) -> str:
-    """Gameweeks with a lower squared error than the current Projection, and the paired t."""
+def _versus_before(rows: Sequence[Player], value: Callable[[Player], float]) -> str:
+    """Gameweeks with a lower squared error than before, and the paired t."""
     changes = [
-        fmean((value(r) - r.points) ** 2 - (r.projected[CURRENT] - r.points) ** 2 for r in week)
+        fmean((value(r) - r.points) ** 2 - (r.projected[BEFORE] - r.points) ** 2 for r in week)
         for week in by_gameweek(rows)
     ]
     text = f"{sum(change < 0 for change in changes)} of {len(changes)}"
@@ -282,8 +253,8 @@ def _setting_table(rows: Sequence[Player], settings: Iterable[Setting]) -> list[
         "|---|---:|---:|---:|---:|---|---:|---:|---:|---:|---:|",
     ]
     for s in settings:
-        e = _errors(rows, lambda r, s=s: r.projected[s])  # type: ignore[misc]
-        better = "" if s == CURRENT else _versus_current(rows, lambda r, s=s: r.projected[s])  # type: ignore[misc]
+        e = _errors(rows, lambda r, s=s: r.projected[s])
+        better = "" if s == BEFORE else _versus_before(rows, lambda r, s=s: r.projected[s])
         tops = " | ".join(f"{top_points(rows, s, count):.2f}" for count in (1, 5, 20))
         lines.append(
             f"| {s} | {e['rmse']:.3f} | {e['mae']:.3f} | {e['bias']:+.2f} "
@@ -335,25 +306,26 @@ def report(rows: Sequence[Player]) -> str:
         raise ValueError(f"Gameweeks are needed both up to and after GW{LAST_CHOICE_GAMEWEEK}")
     families = {name: [s for s in SETTINGS if s.candidate == name] for name in CANDIDATES}
     chosen = [choose(earlier, settings) for settings in families.values()]
+    shown = list(dict.fromkeys([BEFORE, *chosen, SHIPPED]))
     left_out = [
-        "| Candidate | RMSE now | RMSE | Gameweeks better | Values chosen |",
+        "| Candidate | RMSE before | RMSE | Gameweeks better | Values chosen |",
         "|---|---:|---:|---|---|",
     ]
     for name, settings in {**families, "Best of all": SETTINGS}.items():
         picks = held_out(rows, settings)
         value = lambda r, picks=picks: r.projected[picks[r.gameweek]]
         left_out.append(
-            f"| {name} | {sqrt(squared_error(rows, CURRENT)):.3f} "
-            f"| {_errors(rows, value)['rmse']:.3f} | {_versus_current(rows, value)} "
+            f"| {name} | {sqrt(squared_error(rows, BEFORE)):.3f} "
+            f"| {_errors(rows, value)['rmse']:.3f} | {_versus_before(rows, value)} "
             f"| {', '.join(dict.fromkeys(str(s) for s in picks.values()))} |"
         )
     return "\n".join(
         [
             f"### Chosen up to GW{LAST_CHOICE_GAMEWEEK}, tested on later Gameweeks",
             "",
-            f"The earlier Gameweeks prefer {choose(earlier, SETTINGS)} of all settings.",
+            f"Best on the earlier Gameweeks: {choose(earlier, SETTINGS)}. In the app: {SHIPPED}.",
             "",
-            *_setting_table(later, [CURRENT, *chosen]),
+            *_setting_table(later, shown),
             "",
             "### One Gameweek left out at a time",
             "",
@@ -361,10 +333,10 @@ def report(rows: Sequence[Player]) -> str:
             "",
             "### Bias on the later Gameweeks",
             "",
-            *_bias_table(later, [CURRENT, *chosen]),
+            *_bias_table(later, shown),
             "",
             "### Every value, all Gameweeks",
             "",
-            *_setting_table(rows, [CURRENT, *SETTINGS]),
+            *_setting_table(rows, [BEFORE, *SETTINGS]),
         ]
     )

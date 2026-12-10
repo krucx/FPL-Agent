@@ -54,6 +54,7 @@ def workflow_history(gameweek: int = 2) -> HistoryReplay:
         {
             "id": gw * 10 + home,
             "event": gw,
+            "kickoff_time": f"2026-08-{gw:02d}T14:00:00Z",
             "team_h": home,
             "team_a": home + 1,
             "team_h_difficulty": 3,

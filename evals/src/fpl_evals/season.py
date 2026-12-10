@@ -27,6 +27,7 @@ from fpl_agent.workflow.store import AgentStore
 
 from fpl_evals.deterministic import check_sources, score_plan
 from fpl_evals.projection_accuracy import appearance_paid_twice
+from fpl_evals.projection_spread import BEFORE, using
 from fpl_evals.runner import HistoryReplay
 from fpl_evals.workflow import (
     _MemorySnapshots,
@@ -153,6 +154,17 @@ VARIANTS: dict[str, ReplayVariant] = {
             minutes_from_starts=True,
             team_strength=True,
             patch=appearance_paid_twice,
+        ),
+        *(
+            ReplayVariant(
+                f"form-at-face-value{suffix}",
+                f"{base} before form and points per game were pulled towards the average.",
+                prior=bool(suffix),
+                minutes_from_starts=True,
+                team_strength=True,
+                patch=lambda: using(BEFORE),
+            )
+            for suffix, base in (("", "live"), ("-prior", "round-four-combined"))
         ),
     )
 }

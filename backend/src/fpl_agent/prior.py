@@ -14,6 +14,7 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from functools import cache
 from typing import Any
 
 # Matches played at which this season and the prior weigh the same (weight 0.5). Chosen as the
@@ -23,7 +24,7 @@ PRIOR_STRENGTH = 5.0
 PRIOR_SETTING = "early_season_prior"
 PRIOR_DEFAULT_ON = True
 SEASON_MINUTES = 38 * 90
-# A price band is one £1.0m step (FPL costs are in tenths); thinner bands use the whole position.
+# A price band is one £1.0m step (FPL costs are in tenths); a thin one takes in the nearest bands.
 BAND_TENTHS = 10
 MIN_BAND_PLAYERS = 3
 MIN_BAND_MINUTES = 1  # a player counts toward a band average once they have played
@@ -92,11 +93,18 @@ def band_fallback_priors(
     if finished <= 0:
         return {}
     pool = [e for e in elements if (_float(e, "minutes") or 0.0) >= MIN_BAND_MINUTES]
-    by_band: dict[tuple[int, int], list[Mapping[str, Any]]] = defaultdict(list)
     by_position: dict[int, list[Mapping[str, Any]]] = defaultdict(list)
     for e in pool:
-        by_band[(e["element_type"], int(e["now_cost"]) // BAND_TENTHS)].append(e)
         by_position[e["element_type"]].append(e)
+
+    def band(player: Mapping[str, Any]) -> int:
+        return int(player["now_cost"]) // BAND_TENTHS
+
+    @cache
+    def band_average(position: int, own: int) -> PlayerPrior | None:
+        distances = sorted(abs(band(e) - own) for e in by_position[position])
+        reach = distances[:MIN_BAND_PLAYERS][-1] if distances else 0
+        return average([e for e in by_position[position] if abs(band(e) - own) <= reach])
 
     def average(group: list[Mapping[str, Any]]) -> PlayerPrior | None:
         minutes = sum(_float(e, "minutes") or 0.0 for e in group)
@@ -112,10 +120,7 @@ def band_fallback_priors(
         player = by_id.get(pid)
         if player is None:
             continue
-        kind = player["element_type"]
-        band = by_band[(kind, int(player["now_cost"]) // BAND_TENTHS)]
-        group = band if len(band) >= MIN_BAND_PLAYERS else by_position[kind]
-        prior = average(group)
+        prior = band_average(player["element_type"], band(player))
         if prior is not None:
             out[pid] = prior
     return out

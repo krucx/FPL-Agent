@@ -2,6 +2,7 @@ import pytest
 
 from fpl_agent.fpl_client import FplResponse
 from fpl_agent.plan import project
+from fpl_agent.prior import PlayerPrior
 from plan_helpers import DEF, GW, MID, fixtures, owned_players, player, snapshot, universe
 
 
@@ -216,3 +217,48 @@ def test_risk_aversion_discounts_doubtful_players_only():
     neutral, averse = proj(players), proj(players, risk_aversion=1.0)
     assert averse[players[1]["id"]].by_gameweek[GW] < neutral[players[1]["id"]].by_gameweek[GW]
     assert averse[31].by_gameweek[GW] == neutral[31].by_gameweek[GW]
+
+
+def steady_snapshot(**changes):
+    """Ten Gameweeks played; only defenders 11, 12 and 13 did, for 180 points in 30 full matches.
+
+    The average at their position and price is therefore 6 points a match. Player 11 scores 10.
+    """
+    players = universe()
+    for pl in players:
+        if pl["id"] in (11, 12, 13):
+            ppg = 10 if pl["id"] == 11 else 4
+            pl.update(minutes=900, total_points=10 * ppg, form=str(ppg), points_per_game=str(ppg))
+        if pl["id"] == 11:
+            pl.update(changes)
+    past = [
+        {"event": gw, "team_h": 1, "team_a": 2, "kickoff_time": f"2026-{day}T15:00:00Z"}
+        for gw, day in enumerate(
+            ("10-24", "10-31", "11-07", "11-14", "11-21", "11-28", "12-02"), start=4
+        )
+    ]
+    snap = snapshot(players, [*past, *fixtures()])
+    for event in snap.bootstrap["events"]:
+        event["finished"] = event["id"] <= 10
+    return snap
+
+
+def test_form_and_points_per_game_are_pulled_to_the_average_by_the_matches_behind_them():
+    # Points per game, 10 matches: (10 * 10 + 10 * 6) / 20 = 8.
+    # Form, the club's 5 matches of the last 30 days: (5 * 10 + 10 * 6) / 15 = 7.33.
+    # 0.4 * 7.33 + 0.3 * 8 + 0.3 * 2 appearance points = 5.93, and 6% more at home.
+    assert project(steady_snapshot())[11].by_gameweek[GW] == pytest.approx(6.2893, abs=1e-4)
+
+
+def test_the_average_is_for_the_minutes_a_player_is_expected_to_get():
+    half = {"sub_rate": 1.0, "sub_minutes": 45.0}
+    snap = steady_snapshot(recent_minutes_profile=half)
+    # The average is 3 in 45 minutes: 0.4 * 80 / 15 + 0.3 * 130 / 20 + 0.3 * 1 = 4.38.
+    projected = project(snap, minutes_from_starts=True)[11].by_gameweek[GW]
+    assert projected == pytest.approx(4.6463, abs=1e-4)
+
+
+def test_last_seasons_prior_is_blended_after_the_pull():
+    snap = steady_snapshot().with_priors({11: PlayerPrior(points_per_90=2.0, minutes_share=1.0)})
+    # Ten matches played give the prior a third: 0.4 * 5.56 + 0.3 * 6 + 0.3 * 2 = 4.62.
+    assert project(snap)[11].by_gameweek[GW] == pytest.approx(4.8996, abs=1e-4)

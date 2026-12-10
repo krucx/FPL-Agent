@@ -35,8 +35,12 @@ _Avoid_: Cache, dump
 The expected points of a player over the Horizon, computed from Snapshot data by fixed rules.
 _Avoid_: Prediction, forecast
 
+**Pull to average**:
+How a Projection treats form and points per game, which rest on few matches. Ten average matches are added to the ones behind the figure, so the fewer it has, the closer it goes to the average. The average is what players of the same position and price score this season, in the minutes the player is expected to get. It applies all season, before the early-season prior.
+_Avoid_: Shrinkage, regression
+
 **Early-season prior**:
-What a player did last season (points per 90 and share of minutes, plus xG and xA per 90 when FPL has them), taken from `history_past` in FPL's own player summary and blended into the Projection while this season's sample is small. The weight on the prior is `5 / (5 + matches played)`, so it is 1 before any match, 0.5 after five and falls toward 0. A player with no history uses this season's average for his position and price band. Used only for this; previous seasons are never replayed.
+What a player did last season (points per 90 and share of minutes, plus xG and xA per 90 when FPL has them), taken from `history_past` in FPL's own player summary and blended into the Projection while this season's sample is small. The weight on the prior is `5 / (5 + matches played)`, so it is 1 before any match, 0.5 after five and falls toward 0. A player with no history uses this season's average for his position and price band; a band with fewer than three players takes in the nearest prices. Used only for this; previous seasons are never replayed.
 _Avoid_: Baseline, history boost
 
 **Grounding**:

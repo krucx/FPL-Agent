@@ -68,11 +68,20 @@ def test_new_player_falls_back_to_position_and_price_band_average():
     assert priors[1].minutes_share == pytest.approx(540 / (6 * 90))
 
 
-def test_thin_band_falls_back_to_the_whole_position():
+def test_thin_band_uses_other_prices_when_nobody_is_near():
     peers = [_element(i, MID, 45, 540, 12) for i in range(200, 205)]
     odd = _element(1, MID, 140, 0, 0)  # nobody else in the £14m band
     assert band_fallback_priors([odd, *peers], finished=6, ids=[1])[1].points_per_90 == (
         pytest.approx(2.0)
+    )
+
+
+def test_thin_band_takes_in_the_nearest_prices_not_the_cheapest_players():
+    cheap = [_element(i, MID, 45, 540, 12) for i in range(200, 220)]
+    premium = [_element(i, MID, cost, 540, 36) for i, cost in enumerate((95, 102, 125), start=300)]
+    odd = _element(1, MID, 140, 0, 0)  # nobody else in the £14m band
+    assert band_fallback_priors([odd, *cheap, *premium], finished=6, ids=[1])[1].points_per_90 == (
+        pytest.approx(6.0)
     )
 
 
@@ -94,6 +103,7 @@ def _snap(ppg, minutes, priors, *, finished=0):
     for p in players:
         if p["id"] == 11:
             p.update(form=str(ppg), points_per_game=str(ppg), minutes=minutes)
+            p.update(total_points=ppg * minutes / 90)
     snap = snapshot(players)
     boot = snap.bootstrap
     for e in boot["events"]:

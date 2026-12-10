@@ -223,6 +223,22 @@ cd evals && uv run fpl-eval --data-dir /path/to/copied/data projections \
   [--no-club-strength] [--prior] [--gameweeks 2-5]
 ```
 
+The report was written before form and points per game were pulled towards the average, so the same
+commands now give slightly different numbers.
+
+### Projection spread (no LLM calls)
+
+Tests whether high Projections are too high and low ones too low, and four simple corrections. Each
+value is chosen on GW2-8 and tested on GW9 on, and with one Gameweek left out at a time. See
+[the report](../docs/evals/projection-spread-gw2-14.md). It shares the same cache:
+
+```sh
+cd evals && uv run fpl-eval --data-dir /path/to/copied/data spread [--prior] [--gameweeks 2-14]
+```
+
+The season replay variants `form-at-face-value` and `form-at-face-value-prior` are `live` and
+`round-four-combined` without the correction.
+
 ### Lesson accuracy (no LLM calls)
 
 Compares the error of replayed Projections with and without Lessons, deriving each Gameweek's

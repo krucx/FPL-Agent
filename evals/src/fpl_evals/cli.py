@@ -28,7 +28,7 @@ from fpl_agent.workflow.service import default_router_factory
 from fpl_agent.workflow.store import AgentStore
 from opentelemetry.trace import Tracer
 
-from fpl_evals import projection_accuracy
+from fpl_evals import projection_accuracy, projection_spread
 from fpl_evals.deterministic import evaluate_bundle
 from fpl_evals.history import HistoryReplaySource
 from fpl_evals.lessons import replay, report
@@ -104,6 +104,12 @@ def main(
     )
     accuracy.add_argument("--gameweeks", help="for example 2-5 (default: 6 on)")
     accuracy.add_argument("--data-dir", type=Path, default=argparse.SUPPRESS)
+    spread = commands.add_parser(
+        "spread", help="test corrections for too high and too low Projections, no LLM calls"
+    )
+    spread.add_argument("--prior", action="store_true", help="use last season's prior")
+    spread.add_argument("--gameweeks", help="for example 2-14 (default: all final ones)")
+    spread.add_argument("--data-dir", type=Path, default=argparse.SUPPRESS)
     batch = commands.add_parser(
         "judge-history", help="judge prompt outputs across a Gameweek range"
     )
@@ -128,6 +134,8 @@ def main(
         return 0
     if args.command == "projections":
         return _projections_command(args, client or FplClient())
+    if args.command == "spread":
+        return _spread_command(args, client or FplClient())
     if args.command == "ci":
         try:
             result = evaluate_bundle(json.loads(args.input.read_text()))
@@ -325,6 +333,21 @@ def _projections_command(args: argparse.Namespace, client: FplClient) -> int:
         print(projection_accuracy.report(rows))
         for live in projection_accuracy.saved_live(client, args.data_dir, club_strength=strength):
             print("\n" + projection_accuracy.live_report(*live))
+    except (FplApiError, OSError, ValueError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _spread_command(args: argparse.Namespace, client: FplClient) -> int:
+    try:
+        rows = projection_spread.replay(
+            client,
+            args.data_dir / "lesson-eval-cache",
+            prior=args.prior,
+            gameweeks=_gameweek_range(args.gameweeks) if args.gameweeks else None,
+        )
+        print(projection_spread.report(rows))
     except (FplApiError, OSError, ValueError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1

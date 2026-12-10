@@ -13,6 +13,7 @@ def _row(round_, minutes, points, *, fixture=None, value=60):
         "round": round_,
         "fixture": fixture or round_,
         "was_home": True,
+        "kickoff_time": f"2026-09-{round_:02d}T14:00:00Z",
         "minutes": minutes,
         "total_points": points,
         "clean_sheets": 0,
@@ -171,7 +172,20 @@ def test_season_totals_come_from_earlier_gameweeks_only():
     assert element["minutes"] == 270
     assert element["total_points"] == 16
     assert element["starts"] == 3
-    assert element["points_per_game"] == "4.0"
+
+
+def test_form_and_points_per_game_are_averaged_as_fpl_does():
+    """Checked on FPL's own figures in the saved GW14 and GW15 Snapshots (every player equal).
+
+    Points per game counts the matches played; form counts every club match in the last 30 days.
+    """
+    rows = [_row(1, 90, 6), _row(2, 90, 2), _row(3, 0, 0), _row(4, 90, 8)]
+    rows[0]["kickoff_time"] = "2026-08-05T14:00:00Z"  # 31 days before the GW5 Deadline
+
+    element = _snapshot_from_history(_history(rows)).bootstrap["elements"][0]
+
+    assert element["points_per_game"] == "5.3"  # 16 points in 3 appearances
+    assert element["form"] == "3.3"  # 10 points in 3 club matches, one of them missed
 
 
 def test_minutes_profile_uses_only_pre_deadline_rows_and_recency_weights():

@@ -76,6 +76,7 @@ def workflow_history(gameweek: int = 2) -> HistoryReplay:
                 pid: [
                     {
                         "round": gw,
+                        "kickoff_time": f"2026-08-{gw:02d}T14:00:00Z",
                         "value": 50,
                         "minutes": 0 if (pid == 15 and gw == gameweek - 1) else 90,
                         "total_points": 4,

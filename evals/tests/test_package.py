@@ -511,6 +511,7 @@ def _replay_history(extra: int = 0):
                 pid: [
                     {
                         "round": 1,
+                        "kickoff_time": "2026-08-01T14:00:00Z",
                         "value": 50,
                         "minutes": 90,
                         "total_points": 4,
@@ -634,7 +635,16 @@ def test_history_snapshot_uses_the_players_historical_club():
                 {"id": 12, "event": 2, "team_h": 6, "team_a": 5},
             ],
             "candidate_ids": [1],
-            "player_history": {1: [{"round": 1, "fixture": 11, "was_home": False}]},
+            "player_history": {
+                1: [
+                    {
+                        "round": 1,
+                        "fixture": 11,
+                        "was_home": False,
+                        "kickoff_time": "2026-08-01T14:00:00Z",
+                    }
+                ]
+            },
         },
     )
 

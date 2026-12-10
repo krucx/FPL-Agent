@@ -128,6 +128,35 @@ def test_start_minutes_mode_uses_separate_start_and_substitute_cases():
     assert starts_based[11].total > starts_based[12].total
 
 
+def test_appearance_points_follow_fpl_scoring():
+    """FPL pays 2 points for 60 minutes or more and 1 for fewer, not 4 and 2."""
+    profiles = {
+        11: {"start_rate": 1.0, "start_minutes": 90.0, "start_60_rate": 1.0},
+        12: {"sub_rate": 1.0, "sub_minutes": 20.0},
+    }
+    players = universe()
+    for pl in players:
+        if pl["id"] in profiles:
+            pl.update(
+                minutes=90 * (GW - 1),
+                clean_sheets=0,
+                form="0",
+                points_per_game="0",
+                expected_goals_per_90="0",
+                expected_assists_per_90="0",
+                recent_minutes_profile=profiles[pl["id"]],
+            )
+    snap = snapshot(players)
+    for event in snap.bootstrap["events"]:
+        event["finished"] = event["id"] < GW
+    # Appearance points are all either player has, so the season-minutes method, which gives an
+    # ever-present player 2 points, must agree for the one who plays every minute.
+    season_minutes = project(snap)[11].total
+    starts_based = project(snap, minutes_from_starts=True)
+    assert starts_based[11].total == pytest.approx(season_minutes)
+    assert starts_based[12].total == pytest.approx(season_minutes / 2)
+
+
 def test_start_minutes_mode_reads_only_the_recent_live_rows_in_the_snapshot():
     players = universe()
     for pl in players:

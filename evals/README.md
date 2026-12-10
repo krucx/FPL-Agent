@@ -183,8 +183,10 @@ values are not point-in-time; results that use team strength must state this lim
 What the replay sees is rebuilt as FPL showed it before the Deadline:
 
 - Player figures (minutes, points, form, points per game, xG and xA per 90, starts, price, club)
-  come from earlier Gameweeks' match rows only. Gameweeks and fixtures from the replayed one on
-  keep their schedule only, and league-table fields are dropped.
+  come from earlier Gameweeks' match rows only. As FPL does, points per game averages the matches
+  played and form averages the club's matches of the last 30 days; reports before
+  `projection-bias-gw6-14.md` used every club match and the last three. Gameweeks and fixtures
+  from the replayed one on keep their schedule only, and league-table fields are dropped.
 - Availability is estimated from earlier matches: a player who played the last match is
   available; otherwise they are doubtful, with a chance of playing equal to the share of the last
   three matches they played, in FPL's 25% steps. FPL's injury news is not replayable.
@@ -203,6 +205,23 @@ Replay variants (`fpl-eval compare <base> <other>`): `baseline`, `blind`, `prior
 (baseline plus the evidence margin for Hits, #135) and `prior-hits` (prior plus the evidence
 margin, the product default). A variant may set AgentStore settings; `baseline`, `blind` and
 `prior` switch the evidence margin off so their numbers stay the round-4 reference.
+
+`live` is the owner's settings in December 2026 and `appearance-paid-twice` is the same with the
+fault described in [the Projection bias report](../docs/evals/projection-bias-gw6-14.md). Add
+`--preset default` (or a preset such as `aggressive_hits`) to plan without the owner's Preferences.
+Nobody swipes in this replay, so a Plan may buy any candidate, not only accepted cards.
+
+### Projection accuracy (no LLM calls)
+
+Measures whether Projections are too high or too low, overall and by position, price, expected
+minutes, fixture and term, before and after the appearance-points fix. It also scores any saved
+Snapshot whose Gameweek is final. See
+[the report](../docs/evals/projection-bias-gw6-14.md). It shares the cache of the Lesson replay:
+
+```sh
+cd evals && uv run fpl-eval --data-dir /path/to/copied/data projections \
+  [--no-club-strength] [--prior] [--gameweeks 2-5]
+```
 
 ### Lesson accuracy (no LLM calls)
 

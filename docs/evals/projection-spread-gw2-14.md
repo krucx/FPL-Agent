@@ -1,6 +1,6 @@
 # Are high Projections too high? GW2 to GW14
 
-**Yes, and pulling form and points per game towards an average fixes part of it. The change is on.** On Gameweeks it was not chosen on, error fell in 6 of 6 with last season's prior off and 5 of 6 with it on. Replayed Plans need fewer Hits and score about the same or more. Thirteen Gameweeks are enough to show the gain in accuracy, but not a gain in points.
+**Yes, and pulling form and points per game towards an average fixes part of it. The change is on.** On Gameweeks it was not chosen on, error fell in 6 of 6 with last season's prior off and 5 of 6 with it on (4 of 6 with [the prior's new rule](#what-depends-on-the-prior)). Replayed Plans need fewer Hits and score about the same or more. Thirteen Gameweeks are enough to show the gain in accuracy, but not a gain in points.
 
 ```sh
 cd evals
@@ -132,19 +132,29 @@ A price band needs three players. The average of a thinner band was the whole po
 
 ## What depends on the prior
 
-PR #218 loads the prior in live Runs and is changing how it counts. Every "prior on" number here uses the prior as it was on 10 December 2026, so rerun the commands above once both changes are in. The "prior off" numbers do not depend on it. All 13 Gameweeks, RMSE before → after:
+Every "prior on" figure above uses the prior as it was on 10 December 2026. PR #218 then loaded it
+in live Runs and [changed how it counts](live-prior.md): only last season, 900 minutes of the band
+average added to its rates, and its minutes gone by the fifth match. The "prior off" figures are
+unaffected. The main "prior on" figures with the new rule, before → after the pull:
 
-| Prior used | RMSE |
-|---|---|
-| None | 2.871 → 2.730 |
-| As it is | 2.790 → 2.736 |
-| Only from 900 minutes or more last season | 2.796 → 2.716 |
+| Measure | Old prior | New prior |
+|---|---|---|
+| RMSE, all 13 Gameweeks | 2.790 → 2.736 | 2.762 → 2.715 |
+| RMSE, GW9 to GW14 | 2.726 → 2.693 | 2.705 → 2.684 |
+| Gameweeks better, GW9 to GW14 | 5 of 6 | 4 of 6 (t -1.8) |
+| Gameweeks better, one left out | 12 of 13 | 11 of 13 |
+| Slope, likely starters, GW9 to GW14 | 0.61 → 0.89 | 0.66 → 1.00 |
+| Bias of 5 or more, GW9 to GW14 | +1.10 → +1.15 | +0.65 → +0.48 |
+| Net points, owner's Preferences | 682 → 704 | 683 → 706 |
+| Net points, product defaults | 679 → 687 | 660 → 733 |
 
-- **The pull helps in all three,** so the decision does not rest on the prior.
-- **The prior trusts a few minutes last season completely.** Akpom's prior is 18 points per 90, from 30 minutes in 2014/15. With the prior on, 26 of the 147 Projections of 5 or more belong to players whose last season was under 900 minutes, and those are 3.2 too high; the other 121 are 0.65 too high. As it is, the prior adds nothing once the pull is on. Without those players it does.
-- **A player new to the league is pulled twice,** because his prior is the same average. It does no harm (RMSE 2.736, or 2.735 without it), but that prior is no longer needed and can go when #218 is settled.
+- **The conclusion holds:** the pull helps with either prior.
+- **The two weaknesses found here are mostly gone.** Few minutes last season are no longer taken
+  at face value, and the Projections of 5 or more are no longer 1.1 too high with the prior on.
+- **A player new to the league is still pulled twice.** It changes almost nothing (RMSE 2.713
+  against 2.715 without it).
 
-The 900-minute row and the last point were checked after the decision, with a one-off script.
+The rank order, Hit margin and position figures with the prior on were not rerun.
 
 ## Limits
 

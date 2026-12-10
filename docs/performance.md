@@ -213,6 +213,13 @@ script and styles) within 140,000 gzip bytes (138,115 measured, down from 158,96
 together within 163,000 (162,184: each file is compressed on its own, so the split adds about
 3 KB in total).
 
+## Last season's history (the early-season prior)
+
+The Data stage of the first Run of a season reads about 100 players' histories from FPL at one
+request a second: 101.4 s measured for 102 players, under 0.1 s once cached. It happens once per
+player per season, in the Run and never on a page read, and counts towards the Run's time budget;
+the fetch gives up at 150 s. See [the measurement](evals/live-prior.md).
+
 ## Regression checks and runtime panels
 
 The frontend E2E job and `make check` exercise the guard rails with the existing

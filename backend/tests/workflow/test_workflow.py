@@ -21,6 +21,7 @@ from wf_support import (
 
 from fpl_agent.fpl_client import FplClient
 from fpl_agent.llm.backends import BackendError
+from fpl_agent.prior import PlayerPrior
 from fpl_agent.snapshot import Snapshot, SnapshotStore, StaleSnapshotError, build_snapshot
 from fpl_agent.workflow import (
     AgentStore,
@@ -29,6 +30,7 @@ from fpl_agent.workflow import (
     RecommendationWorkflow,
     Run,
 )
+from fpl_agent.workflow.graph import PriorFetch
 from fpl_agent.workflow.lessons import LessonEvidence
 from fpl_agent.workflow.preferences import to_plan_rules
 from plan_helpers import GW, TAKEN, team
@@ -597,16 +599,14 @@ def test_failed_odds_fetch_does_not_fail_run(tmp_path: Path) -> None:
 # ---- early-season prior (#132) ----------------------------------------------------------------
 
 
-def _priors_source(seen: list[Any], *, fail: bool = False) -> Any:
-    from fpl_agent.prior import PlayerPrior
-
-    def fetch(snap: Snapshot, squad_ids: set[int], progress: Any) -> dict[int, PlayerPrior]:
+def _priors_source(seen: list[Any], *, fail: bool = False, unread: int = 0) -> Any:
+    def fetch(snap: Snapshot, squad_ids: set[int], progress: Any) -> PriorFetch:
         seen.append((snap.gameweek, set(squad_ids)))
         progress(0, 2)
         if fail:
             raise RuntimeError("FPL down")
         progress(2, 2)
-        return {next(iter(squad_ids)): PlayerPrior(3.0, 0.9)}
+        return PriorFetch({next(iter(squad_ids)): PlayerPrior(3.0, 0.9)}, unread=unread)
 
     return fetch
 
@@ -633,8 +633,10 @@ def test_priors_off_means_no_fetch_and_the_old_projection(tmp_path: Path) -> Non
         store=store,
         fetch_priors=_priors_source(seen),
     )
-    assert wf.run().status == "done"
+    run = wf.run()
+    assert run.status == "done"
     assert seen == []
+    assert _priors_row(run) == ("disabled", "Off by setting")
     saved = SnapshotStore(tmp_path).latest()
     assert saved is not None and saved.priors == {}
 
@@ -649,6 +651,47 @@ def test_a_failed_prior_fetch_never_fails_the_run(tmp_path: Path) -> None:
     assert wf.run().status == "done"
     saved = SnapshotStore(tmp_path).latest()
     assert saved is not None and saved.priors == {}
+
+
+def _priors_row(run: Any) -> tuple[str, str]:
+    row = next(source for source in run.sources if source["id"] == "priors")
+    return row["status"], row["detail"]
+
+
+@pytest.mark.parametrize(
+    ("unread", "expected"),
+    [
+        (0, ("ok", "1 players")),
+        (
+            3,
+            (
+                "warning",
+                "Last season's history loaded for 1 of 4 players; the rest use this season only.",
+            ),
+        ),
+    ],
+)
+def test_the_data_stage_says_how_much_of_the_prior_loaded(
+    tmp_path: Path, unread: int, expected: tuple[str, str]
+) -> None:
+    wf = make_workflow(
+        tmp_path,
+        [reply(NO_OPINION), reply(GOOD_EXPLANATION)],
+        fetch_priors=_priors_source([], unread=unread),
+    )
+    assert _priors_row(wf.run()) == expected
+
+
+def test_a_prior_with_nothing_read_is_unavailable(tmp_path: Path) -> None:
+    wf = make_workflow(
+        tmp_path,
+        [reply(NO_OPINION), reply(GOOD_EXPLANATION)],
+        fetch_priors=lambda _snap, _squad, _progress: PriorFetch({}, unread=100),
+    )
+    assert _priors_row(wf.run()) == (
+        "warning",
+        "Last season's history is unavailable; projections use this season only.",
+    )
 
 
 def test_the_evidence_margin_is_in_the_run_rules_and_the_setting_turns_it_off(

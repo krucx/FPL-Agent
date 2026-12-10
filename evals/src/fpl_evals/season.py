@@ -12,17 +12,21 @@ import statistics
 import tempfile
 from collections.abc import Callable, Iterable
 from contextlib import AbstractContextManager, nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 from fpl_agent.history_replay import AVAILABILITY_MODES
+from fpl_agent.plan import PlanRules
 from fpl_agent.plan.optimiser import CANDIDATES_PER_POSITION
+from fpl_agent.workflow import graph
 from fpl_agent.workflow.graph import RecommendationWorkflow
-from fpl_agent.workflow.preferences import HIT_EVIDENCE_SETTING, Preferences
+from fpl_agent.workflow.preferences import HIT_EVIDENCE_SETTING, Preferences, to_plan_rules
 from fpl_agent.workflow.store import AgentStore
 
 from fpl_evals.deterministic import check_sources, score_plan
+from fpl_evals.projection_accuracy import appearance_paid_twice
 from fpl_evals.runner import HistoryReplay
 from fpl_evals.workflow import (
     _MemorySnapshots,
@@ -135,6 +139,21 @@ VARIANTS: dict[str, ReplayVariant] = {
             minutes_from_starts=True,
             team_strength=True,
         ),
+        ReplayVariant(
+            "live",
+            "The owner's live settings in December 2026: round-four-combined without the prior, "
+            "which live Runs do not load.",
+            minutes_from_starts=True,
+            team_strength=True,
+        ),
+        ReplayVariant(
+            "appearance-paid-twice",
+            "live with the fault fixed in December 2026: minutes from starts counted appearance "
+            "points twice.",
+            minutes_from_starts=True,
+            team_strength=True,
+            patch=appearance_paid_twice,
+        ),
     )
 }
 
@@ -180,7 +199,7 @@ def replay_gameweek(
     prior_picks = history.raw.get("picks_before_gameweek") or {}
     if not prior_picks.get("picks"):
         raise ValueError("the preceding squad is unavailable")
-    with variant.patch():
+    with variant.patch(), _whole_candidate_pool():
         plan = _deterministic_plan(history, preferences, variant)
     actual_plan = _picks_plan(
         history.raw.get("picks_for_gameweek") or {},
@@ -220,6 +239,9 @@ def replay_gameweek(
         "template_status": "unavailable: no historical template plan source in the eval suite",
         "effects": score["effects"],
         "hits": int(plan.get("hits", 0)),
+        "captain": plan.get("captain"),
+        "transfers": [[t["out_id"], t["in_id"]] for t in plan.get("transfers", [])],
+        "projected_net_gain": plan.get("net_gain"),
         "source_claim_count": len(claims),
         "source_errors": check_sources(claims, {"gameweek": gameweek, "facts": facts}),
         "plan_schema_valid": bool(plan.get("starting_xi") and plan.get("captain")),
@@ -339,6 +361,15 @@ def _skip(gameweek: int, error: Exception) -> dict[str, Any]:
     return {"gameweek": gameweek, "reason": f"{type(error).__name__}: {error}"}
 
 
+def _whole_candidate_pool() -> AbstractContextManager[Any]:
+    """Let the Plan buy any candidate: a live Run buys accepted cards only, but nobody swipes here."""
+
+    def rules(merged: dict[str, Any]) -> PlanRules:
+        return replace(to_plan_rules(merged), buy_only_accepted=False)
+
+    return patch.object(graph, "to_plan_rules", rules)
+
+
 def _deterministic_plan(
     history: HistoryReplay, preferences: Preferences, variant: ReplayVariant
 ) -> dict[str, Any]:
@@ -449,15 +480,17 @@ def replay_from_fpl(
     team_id: int,
     variants: Iterable[ReplayVariant],
     gameweeks: Iterable[int] | None = None,
+    preferences: Preferences | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Replay finished Gameweeks of the current season from FPL's public history endpoints.
 
     Responses are cached under ``data_dir/eval-cache``; the owner's Preferences come from
-    ``data_dir/agent.db``. Use a copy of the owner's data folder.
+    ``data_dir/agent.db`` unless given. Use a copy of the owner's data folder.
     """
     from fpl_evals.history import HistoryReplaySource
 
-    preferences = AgentStore(data_dir / "agent.db").load_preferences()
+    if preferences is None:
+        preferences = AgentStore(data_dir / "agent.db").load_preferences()
     source = HistoryReplaySource(client, cache_dir=data_dir / "eval-cache")
     preference_ids = sorted({bet.player_id for bet in preferences.conviction_bets})
     if gameweeks is None:

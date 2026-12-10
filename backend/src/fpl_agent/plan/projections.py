@@ -167,11 +167,11 @@ def _per_match_components(
         sub_minutes = float(profile.get("sub_minutes", 0.0))
         # A start and a substitute appearance have different appearance and clean-sheet odds.
         share = min(1.0, (start_rate * start_minutes + sub_rate * sub_minutes) / 90.0)
-        appearance = 2.0 * (start_rate + sub_rate)
         start_60 = float(profile.get("start_60_rate", 0.0))
         sub_60 = float(profile.get("sub_60_rate", 0.0))
-        appearance += 2.0 * (start_rate * start_60 + sub_rate * sub_60)
         clean_sheet_exposure = start_rate * start_60 + sub_rate * sub_60
+        # One point for playing and one more for reaching 60 minutes.
+        appearance = (start_rate + sub_rate) + clean_sheet_exposure
     else:
         appearance = APPEARANCE_POINTS * share
         clean_sheet_exposure = share

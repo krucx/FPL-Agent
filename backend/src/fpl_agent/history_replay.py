@@ -1,6 +1,6 @@
 """Reconstruct the FPL data available before a Gameweek's Deadline."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from fpl_agent.fpl_client import FplResponse
@@ -40,6 +40,7 @@ _FIXTURE_SCHEDULE = (
 AVAILABILITY_MODES = ("estimated", "blind")
 # Recent team matches used to estimate whether a player will play.
 AVAILABILITY_WINDOW = 3
+FORM_WINDOW = timedelta(days=30)  # FPL's own definition of form
 
 
 def snapshot_from_history(
@@ -68,6 +69,11 @@ def snapshot_from_history(
     fixtures_by_id = {
         int(fixture["id"]): fixture for fixture in raw["fixtures"] if fixture.get("id") is not None
     }
+    deadline = next(
+        datetime.fromisoformat(event["deadline_time"])
+        for event in bootstrap["events"]
+        if int(event["id"]) == gameweek
+    )
     elements = []
     for original in bootstrap["elements"]:
         player_id = int(original["id"])
@@ -85,7 +91,7 @@ def snapshot_from_history(
         player["now_cost"] = int(original.get("now_cost", 0)) - int(
             original.get("cost_change_start", 0)
         )
-        player.update(_season_to_date(rows))
+        player.update(_season_to_date(rows, deadline))
         minutes_profile = recent_minutes_profile(rows)
         if minutes_profile is not None:
             player["recent_minutes_profile"] = minutes_profile
@@ -153,21 +159,28 @@ def _fixture_before(fixture: dict[str, Any], gameweek: int) -> dict[str, Any]:
     return out
 
 
-def _season_to_date(rows: list[dict[str, Any]]) -> dict[str, Any]:
-    """Season figures as FPL reported them before the Deadline, from earlier match rows."""
+def _season_to_date(rows: list[dict[str, Any]], deadline: datetime) -> dict[str, Any]:
+    """Season figures as FPL reported them before the Deadline, from earlier match rows.
+
+    FPL averages points per game over the matches played, and form over every club match of the
+    last 30 days, played or not.
+    """
     minutes = sum(int(r.get("minutes", 0)) for r in rows)
     total_points = sum(int(r.get("total_points", 0)) for r in rows)
-    recent = rows[-3:]
+    appearances = sum(int(r.get("minutes", 0)) > 0 for r in rows)
+    recent = [
+        int(r.get("total_points", 0))
+        for r in rows
+        if datetime.fromisoformat(r["kickoff_time"]) >= deadline - FORM_WINDOW
+    ]
     played = max(1, minutes / 90)
     return {
         "minutes": minutes,
         "total_points": total_points,
         "clean_sheets": sum(int(r.get("clean_sheets", 0)) for r in rows),
         "starts": sum(int(r.get("starts", 0)) for r in rows),
-        "form": str(
-            round(sum(int(r.get("total_points", 0)) for r in recent) / max(1, len(recent)), 2)
-        ),
-        "points_per_game": str(round(total_points / max(1, len(rows)), 2)),
+        "form": str(round(sum(recent) / max(1, len(recent)), 1)),
+        "points_per_game": str(round(total_points / max(1, appearances), 1)),
         "expected_goals_per_90": str(
             sum(float(r.get("expected_goals", 0) or 0) for r in rows) / played
         ),

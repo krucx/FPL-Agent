@@ -94,6 +94,31 @@ def test_season_replay_plans_every_variant_on_the_same_gameweeks_without_llm_cal
     assert compare(results["baseline"], results["blind"])["overall"]["gameweeks"] == 2
 
 
+def test_the_replay_may_buy_from_the_whole_candidate_pool():
+    """A live Run buys only accepted cards; nobody swipes in this replay."""
+    from fpl_agent.workflow.preferences import Preferences
+    from history_fixture import workflow_history
+
+    from fpl_evals.season import VARIANTS, replay_season
+
+    def load(gameweek):
+        history = workflow_history(gameweek)
+        raw = history.raw
+        star = {**raw["bootstrap"]["elements"][11], "id": 16, "web_name": "Star"}
+        raw["bootstrap"]["elements"].append(star)
+        raw["candidate_ids"].append(16)
+        raw["player_history"][16] = [
+            {**row, "minutes": 90, "total_points": 15} for row in raw["player_history"][12]
+        ]
+        history.actual_points[16], history.minutes_played[16] = 12, 90
+        return history
+
+    [row] = replay_season(load, [3], Preferences(), [VARIANTS["baseline"]])["baseline"]["gameweeks"]
+
+    assert [bought for _sold, bought in row["transfers"]] == [16]
+    assert row["captain"] == 16
+
+
 def test_a_variant_patch_is_active_only_while_its_plan_is_made():
     from fpl_agent.workflow.preferences import Preferences
     from history_fixture import workflow_history
@@ -152,7 +177,7 @@ def test_compare_command_prints_the_paired_summary_and_saves_both_seasons(
 
     calls = {}
 
-    def fake_replay(client, *, data_dir, team_id, variants, gameweeks):
+    def fake_replay(client, *, data_dir, team_id, variants, gameweeks, preferences):
         calls.update(team_id=team_id, variants=[v.name for v in variants], gameweeks=gameweeks)
         return {
             "baseline": _season("baseline", {2: 50, 9: 60}),

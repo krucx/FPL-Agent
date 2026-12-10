@@ -4,6 +4,7 @@ import json
 import sqlite3
 from contextlib import closing
 from dataclasses import asdict
+from datetime import UTC, datetime, timedelta
 
 from fastapi.testclient import TestClient
 
@@ -13,12 +14,24 @@ from fpl_agent.workflow.lessons import LessonEvidence
 from fpl_agent.workflow.store import AgentStore
 
 
+def saturday(gw, hour):
+    return (datetime(2026, 8, 22, hour, tzinfo=UTC) + timedelta(weeks=gw - 1)).isoformat()
+
+
 def season(routes):
     players = [
         {"id": 1, "team": 1, "element_type": 3, "now_cost": 50},
         {"id": 2, "team": 2, "element_type": 3, "now_cost": 50},
     ]
-    events = [{"id": gw, "finished": gw <= 14, "data_checked": gw <= 14} for gw in range(1, 16)]
+    events = [
+        {
+            "id": gw,
+            "finished": gw <= 14,
+            "data_checked": gw <= 14,
+            "deadline_time": saturday(gw, 10),
+        }
+        for gw in range(1, 16)
+    ]
     routes["/api/bootstrap-static/"] = {
         "events": events,
         "elements": players,
@@ -49,7 +62,13 @@ def season(routes):
         pid = player["id"]
         routes[f"/api/element-summary/{pid}/"] = {
             "history": [
-                {"round": gw, "fixture": gw, "was_home": pid == 1, **stats(pid, gw)}
+                {
+                    "round": gw,
+                    "fixture": gw,
+                    "was_home": pid == 1,
+                    "kickoff_time": saturday(gw, 14),
+                    **stats(pid, gw),
+                }
                 for gw in range(1, 15)
             ],
             "history_past": [

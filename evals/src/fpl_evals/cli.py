@@ -23,10 +23,12 @@ from fpl_agent.llm.router import (
     RouterConfig,
 )
 from fpl_agent.telemetry import setup_tracing
+from fpl_agent.workflow.preferences import PRESETS, Preferences
 from fpl_agent.workflow.service import default_router_factory
 from fpl_agent.workflow.store import AgentStore
 from opentelemetry.trace import Tracer
 
+from fpl_evals import projection_accuracy
 from fpl_evals.deterministic import evaluate_bundle
 from fpl_evals.history import HistoryReplaySource
 from fpl_evals.lessons import replay, report
@@ -80,12 +82,28 @@ def main(
         command.add_argument(
             "--gameweeks", help="for example 2-14 (default: every finished Gameweek)"
         )
+        command.add_argument(
+            "--preset",
+            choices=["default", *sorted(PRESETS)],
+            help="plan with the product defaults, or one preset, not the owner's Preferences",
+        )
         command.add_argument("--output", type=Path, help="write the JSON result here")
         command.add_argument("--data-dir", type=Path, default=argparse.SUPPRESS)
     lessons = commands.add_parser(
         "lessons", help="compare Projection accuracy with and without Lessons, no LLM calls"
     )
     lessons.add_argument("--data-dir", type=Path, default=argparse.SUPPRESS)
+    accuracy = commands.add_parser(
+        "projections", help="measure Projection bias and error by group and term, no LLM calls"
+    )
+    accuracy.add_argument(
+        "--no-club-strength", action="store_true", help="switch the club strength setting off"
+    )
+    accuracy.add_argument(
+        "--prior", action="store_true", help="use last season's prior, which live Runs do not"
+    )
+    accuracy.add_argument("--gameweeks", help="for example 2-5 (default: 6 on)")
+    accuracy.add_argument("--data-dir", type=Path, default=argparse.SUPPRESS)
     batch = commands.add_parser(
         "judge-history", help="judge prompt outputs across a Gameweek range"
     )
@@ -108,6 +126,8 @@ def main(
             print(f"error: {error}", file=sys.stderr)
             return 1
         return 0
+    if args.command == "projections":
+        return _projections_command(args, client or FplClient())
     if args.command == "ci":
         try:
             result = evaluate_bundle(json.loads(args.input.read_text()))
@@ -291,6 +311,26 @@ def _print_cost_estimate(when: str, calls: int, rate: float | None) -> None:
         print(f"LLM cost estimate {when}: {prefix}{calls * rate:.4f} account-currency units")
 
 
+def _projections_command(args: argparse.Namespace, client: FplClient) -> int:
+    strength = not args.no_club_strength
+    cache = args.data_dir / "lesson-eval-cache"
+    try:
+        rows = projection_accuracy.replay(
+            client,
+            cache,
+            club_strength=strength,
+            prior=args.prior,
+            gameweeks=_gameweek_range(args.gameweeks) if args.gameweeks else None,
+        )
+        print(projection_accuracy.report(rows))
+        for live in projection_accuracy.saved_live(client, args.data_dir, club_strength=strength):
+            print("\n" + projection_accuracy.live_report(*live))
+    except (FplApiError, OSError, ValueError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
 def _season_command(args: argparse.Namespace, client: FplClient | None) -> int:
     names = [args.variant] if args.command == "season" else [args.base, args.other]
     try:
@@ -299,6 +339,9 @@ def _season_command(args: argparse.Namespace, client: FplClient | None) -> int:
     except (ApplyError, ValueError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
+    preferences = None
+    if args.preset:
+        preferences = Preferences(presets=() if args.preset == "default" else (args.preset,))
     api = client or FplClient()
     results = replay_from_fpl(
         api,
@@ -306,6 +349,7 @@ def _season_command(args: argparse.Namespace, client: FplClient | None) -> int:
         team_id=team_id,
         variants=[variant(name) for name in dict.fromkeys(names)],
         gameweeks=gameweeks,
+        preferences=preferences,
     )
     if args.command == "season":
         output: dict[str, Any] = results[args.variant]

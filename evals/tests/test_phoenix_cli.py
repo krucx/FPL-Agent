@@ -74,8 +74,8 @@ def curation_answer(prompt, schema):
     rows = json.loads(prompt.split("Query results: ", 1)[1].split("\n", 1)[0])[0]["rows"]
     return {
         "cards": [
-            {"player_id": row[0], "reason": "In the pool.", "citations": [{"round": 1, "row": i}]}
-            for i, row in enumerate(rows, 1)
+            {"player_id": pid, "reason": "In the pool.", "citations": [{"round": 1, "row": row}]}
+            for row, pid in rows
         ]
     }
 

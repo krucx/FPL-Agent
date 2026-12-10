@@ -66,8 +66,8 @@ elif "cards" in fields:
     results = json.loads(prompt.split("Query results: ")[1].splitlines()[0])
     response = {"cards": [
         {"player_id": pid, "reason": f"Costs £{price}m.",
-         "citations": [{"round": len(results), "row": i}]}
-        for i, (pid, price) in enumerate(results[-1]["rows"][:5], 1)
+         "citations": [{"round": len(results), "row": row}]}
+        for row, pid, price in results[-1]["rows"][:5]
     ]}
     if mode in {"rejected", "outside_pool", "invalid_citation", "retry"}:
         if not claude:

@@ -756,14 +756,13 @@ def test_history_replay_scores_the_cards_the_curation_prompt_picks():
                     )
                     return BackendResult(json.dumps({"sql": sql, "last_query": True}))
                 rows = json.loads(prompt.split("Query results: ", 1)[1].split("\n", 1)[0])
-                ids = [row[0] for row in rows[0]["rows"]]
                 cards = [
                     {
                         "player_id": pid,
                         "reason": "In the Candidate pool.",
-                        "citations": [{"round": 1, "row": i}],
+                        "citations": [{"round": 1, "row": row}],
                     }
-                    for i, pid in enumerate(ids, 1)
+                    for row, pid, _name in rows[0]["rows"]
                 ]
                 return BackendResult(json.dumps({"cards": cards}))
             return BackendResult(json.dumps({"summary": "Plan based on facts", "risks": []}))

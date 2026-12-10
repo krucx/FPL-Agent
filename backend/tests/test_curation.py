@@ -63,15 +63,17 @@ def query(sql: str = POOL_SQL, *, last: bool = True) -> dict[str, Any]:
 def picks(prompt: str, *, reason: str = "Costs £{price}m.", skip: int = 0) -> dict[str, Any]:
     """Pick five rows of the latest query, after `skip` rows, each citing its own row."""
     results = json.loads(prompt.split("Query results: ")[1].splitlines()[0])
-    rows = results[-1]["rows"][skip : skip + 5]
+    latest = results[-1]
+    assert latest["columns"] == ["row", "player_id", "price"]
+    rows = latest["rows"][skip : skip + 5]
     return {
         "cards": [
             {
                 "player_id": pid,
                 "reason": reason.format(price=price),
-                "citations": [{"round": len(results), "row": i}],
+                "citations": [{"round": latest["round"], "row": row}],
             }
-            for i, (pid, price) in enumerate(rows, skip + 1)
+            for row, pid, price in rows
         ]
     }
 
@@ -192,6 +194,142 @@ def test_a_citation_to_a_row_that_was_not_returned_is_retried(
     assert result.cards
 
 
+def test_a_rejection_names_every_problem_so_the_retry_can_fix_them_all(
+    snap: Snapshot, data: PlayerDataset
+) -> None:
+    def bad(prompt: str) -> dict[str, Any]:
+        answer = picks(prompt)
+        answer["cards"][0]["reason"] = "Costs £99.7m."
+        answer["cards"][2]["citations"] = [{"round": 1, "row": 4}]  # the next player's row
+        return answer
+
+    backend = Scripted([query(), bad, picks])
+
+    result = curate(snap, data, backend)
+
+    first, third, fourth = (result.queries[0]["rows"][i][0] for i in (0, 2, 3))
+    retry = backend.prompts[2][0]
+    assert f"Player {first}'s reason uses numbers missing from the cited rows: 99.7." in retry
+    assert f"Player {third} must cite a row with his player_id; round 1 row 4 is {fourth}" in retry
+    assert result.cards
+
+
+def gameweek_cards(reason: str) -> Any:
+    """Five cards whose reason quotes next week's (near) and the week after's (far) points."""
+
+    def answer(prompt: str) -> dict[str, Any]:
+        latest = json.loads(prompt.split("Query results: ")[1].splitlines()[0])[-1]
+        return {
+            "cards": [
+                {
+                    "player_id": pid,
+                    "reason": reason.format(near=near, far=far, total=total),
+                    "citations": [{"round": 1, "row": row}],
+                }
+                for row, pid, near, far, total in latest["rows"][:5]
+            ]
+        }
+
+    return answer
+
+
+# The Snapshot's next Gameweek is 14. No column here holds Gameweek 13, 16 or 99.
+GAMEWEEK_SQL = (
+    "SELECT player_id, proj_gw_1, proj_gw_2, proj_total FROM players "
+    "WHERE in_pool = 1 AND proj_gw_1 <> proj_gw_2 ORDER BY player_id LIMIT 6"
+)
+
+
+@pytest.fixture(scope="module")
+def uneven(data: PlayerDataset) -> PlayerDataset:
+    """Distinct points per Gameweek, so a figure given to the wrong one is visible."""
+    rows = tuple(
+        {**r, "proj_gw_1": 7.16 + i / 100, "proj_gw_2": 5.63 + i / 100, "proj_total": 31.5}
+        for i, r in enumerate(data.rows)
+    )
+    return PlayerDataset(data.gameweek, data.columns, rows)
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "Projects {near} in GW14.",
+        "Projects {near} points in Gameweek 14 and {far} in Gameweek 15.",
+        "Projects {total} with good fixtures in GWs 14 and 15.",
+        "Good fixtures in GW14-15.",
+    ],
+)
+def test_a_reason_may_name_the_gameweek_of_a_cited_column(
+    snap: Snapshot, uneven: PlayerDataset, reason: str
+) -> None:
+    assert snap.gameweek == 14
+    backend = Scripted([query(GAMEWEEK_SQL), gameweek_cards(reason)])
+
+    result = curate(snap, uneven, backend)
+
+    assert result.cards and "14" in result.cards[0]["reason"]
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "Projects {near} in GW99.",  # no such Gameweek
+        "Projects {near} in GW16.",  # in the Horizon, but not in the cited columns
+        "Projects {near} over GWs 14 to 16.",
+        "Projects {far} in GW14.",  # Gameweek 15's points
+        "Projects {near} projected points for Gameweek 15.",
+        "Projects {total} points in GW14.",  # the Horizon's points
+        "Projects 14 points.",  # a Gameweek number is not a points total
+        "Good in GW14 and 15 points.",
+        "Projects next Gameweek 14 points.",
+        "Over the next GWs 14 to 15 points.",
+        "Owned next GW 14% of the time.",
+        "Costs £14m for GW14.",
+        "Projects 9.99 in GW14.",
+    ],
+)
+def test_a_wrong_gameweek_or_a_figure_from_another_is_still_rejected(
+    snap: Snapshot, uneven: PlayerDataset, reason: str
+) -> None:
+    bad = gameweek_cards(reason)
+    backend = Scripted([query(GAMEWEEK_SQL), bad, bad])
+
+    result = curate(snap, uneven, backend)
+
+    assert result.cards is None and result.notice
+
+
+@pytest.mark.parametrize(
+    ("reason", "accepted"),
+    [
+        ("Strong xG over the last 5 GWs.", True),
+        ("Projects {total} over the next 4 Gameweeks.", True),
+        ("Strong xG over the last 4 GWs.", False),  # the dataset's window is 5
+        ("Projects {total} over the next 5 Gameweeks.", False),  # the Horizon is 4
+        ("Scored 5 over the last 5 GWs.", False),  # only the window's length is allowed
+    ],
+)
+def test_a_reason_may_give_the_length_of_the_datasets_own_windows(
+    snap: Snapshot, uneven: PlayerDataset, reason: str, accepted: bool
+) -> None:
+    columns = tuple(c for c in uneven.columns if c.name != "proj_gw_5")
+    four = PlayerDataset(
+        uneven.gameweek, columns, tuple({c.name: r[c.name] for c in columns} for r in uneven.rows)
+    )
+    answer = gameweek_cards(reason)
+    backend = Scripted(
+        [
+            query(GAMEWEEK_SQL.replace("proj_gw_1 <>", "player_id > 5 AND proj_gw_1 <>")),
+            answer,
+            answer,
+        ]
+    )
+
+    result = curate(snap, four, backend)
+
+    assert (result.cards is not None) is accepted
+
+
 def test_repeated_ungrounded_picks_fall_back_but_keep_the_queries(
     snap: Snapshot, data: PlayerDataset
 ) -> None:
@@ -203,6 +341,8 @@ def test_repeated_ungrounded_picks_fall_back_but_keep_the_queries(
     assert result.cards is None
     assert result.notice
     assert len(result.queries) == 1 and result.queries[0]["rows"]
+    assert len(result.rejected) == 2  # why each reply failed, saved with the Run
+    assert "missing from the cited rows: 99.7" in result.rejected[0][0]
 
 
 def test_a_refused_query_is_kept_and_falls_back(snap: Snapshot, data: PlayerDataset) -> None:

@@ -171,6 +171,11 @@ class Router:
                 problems = validator(data)
                 span.set_attribute("grounding.valid", not problems)
                 span.set_attribute("grounding.rejected", bool(problems))
+                if problems:
+                    # Rule names only: the messages quote the reply and player data (ADR 0008).
+                    rules = dict.fromkeys(getattr(p, "rule", "other") for p in problems)
+                    span.set_attribute("grounding.rules", tuple(rules))
+                    span.set_attribute("grounding.problem_count", len(problems))
                 return problems
 
         inputs_hash = _inputs_hash(prompt, system, schema)

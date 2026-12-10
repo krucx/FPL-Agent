@@ -53,7 +53,11 @@ The app defaults to dry-run; real FPL writes need the Settings confirmation.
 - **Traces:** the backend sends OTLP/HTTP to `tempo:4318`. LLM calls are `llm.call` spans with
   `llm.model`, `llm.prompt_name`, `llm.prompt_version`, token counts, `llm.cost` and
   `llm.latency_s`. In Grafana open Explore, pick Tempo and search for service `fpl-agent`, or use a
-  Run's Trace link in the Workflow's saved Runs. Prompts, responses, credentials and player data are never attached.
+  Run's Trace link in the Workflow's saved Runs. A reply refused by the data checks has the rules it
+  broke on its `grounding.validate` span (`grounding.rules`); the full messages quote the reply, so
+  they are saved only in the app's data (`curation.rejected` at `GET /api/runs/{run_id}/player-dataset`
+  and `narrative.retry.rejected` in the Retrospective). Prompts, responses, credentials and player
+  data are never attached.
 - **Upgrade:** `git pull`, then `make up` rebuilds the image. `/data` survives.
   Run `make down` first and follow the one-time migration below if you used LaunchAgents. Keep
   the same `FPL_DATA_DIR` and `FPL_CREDENTIAL_DIR` in `.env` to retain Runs, settings and credentials.

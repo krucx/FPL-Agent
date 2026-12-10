@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
+from fpl_agent.llm.grounding import Problem
 from fpl_agent.retro_cards import card_rows
 from fpl_agent.shortlist.dataset import fit_to_play
 from fpl_agent.workflow.lessons import EVIDENCE_WINDOW, MIN_EVIDENCE_GWS, POSITIONS, LessonEvidence
@@ -293,11 +294,12 @@ def check_notes(notes: Any, rows: Sequence[Mapping[str, Any]]) -> list[str]:
             text = item.get("text") if isinstance(item, dict) else None
             cite = item.get("cite") if isinstance(item, dict) else None
             if not isinstance(text, str) or not text.strip():
-                problems.append(f"a {kind} note has no text")
+                problems.append(Problem("empty_note", f"a {kind} note has no text"))
             if cite not in valid:
-                problems.append(f"note {text!r} cites {cite!r}, which is not a row of the review")
+                message = f"note {text!r} cites {cite!r}, which is not a row of the review"
+                problems.append(Problem("unknown_row", message))
     if count == 0:
-        problems.append("the review has no notes")
+        problems.append(Problem("no_notes", "the review has no notes"))
     return problems
 
 

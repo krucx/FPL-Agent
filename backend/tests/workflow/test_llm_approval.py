@@ -39,9 +39,9 @@ asked = [name for field, name in piece.items() if field in fields]
 if asked:
     with Path(os.environ["FPL_TEST_CLI_MODE"]).with_name("cli-calls").open("a") as log:
         log.write(asked[0] + "\n")
-searching = "views" in fields  # only the research node may search the web
+searching = "views" in fields  # only the research node may use the web
 if claude:
-    assert args[args.index("--tools") + 1] == ("WebSearch" if searching else "")
+    assert args[args.index("--tools") + 1] == ("WebSearch,WebFetch" if searching else "")
     assert "--strict-mcp-config" in args
 else:
     assert "--ignore-user-config" in args
@@ -385,7 +385,7 @@ def test_expert_views_are_checked_stored_with_the_run_and_shown_on_cards(approva
     assert [v["expert"] for v in experts["views"]] == ["Ann", "Bob"]
     (dropped,) = experts["dropped"]
     assert dropped["name"] == "Kbeson" and dropped["expert"] == "Ann"
-    assert "easy run" in dropped["why"] and dropped["link"] == "https://ann.example/gw15"
+    assert "good fixtures" in dropped["why"] and dropped["link"] == "https://ann.example/gw15"
     assert [s["expert"] for s in experts["skipped"]] == ["Old"]
     # Kept views are Player dataset columns: two independent experts back Kamson only.
     columns = [c["name"] for c in stored["columns"]]
@@ -399,6 +399,7 @@ def test_expert_views_are_checked_stored_with_the_run_and_shown_on_cards(approva
         ("Bob", "https://bob.example/gw15"),
     ]
     assert all(card["experts"] == [] for pid, card in cards.items() if pid != 12)
+    assert swipes["expert_notice"] is None
 
 
 def test_failed_research_leaves_cards_without_expert_input(approval_run):
@@ -409,6 +410,7 @@ def test_failed_research_leaves_cards_without_expert_input(approval_run):
     stored = client.get(f"/api/runs/{run_id}/player-dataset").json()
 
     assert stored["experts"]["researched"] is False and stored["experts"]["notice"]
+    assert swipes["expert_notice"].startswith("Expert research failed. ")
     assert swipes["shortlist"] and all(card["experts"] == [] for card in swipes["shortlist"])
     assert all(card["picked_by"] == "llm" for card in swipes["shortlist"])  # data and Lessons only
     assert plan["status"] == "done"
@@ -426,6 +428,7 @@ def test_refresh_expert_views_searches_again_and_marks_swipes_and_plan_stale(
     assert researched == 1
     assert client.get(f"/api/runs/{run_id}/player-dataset").json()["experts"]["views"] == []
     assert all(card["experts"] == [] for card in swipes["shortlist"])
+    assert swipes["expert_notice"] == "No expert advice found for this Gameweek."
 
     # A Strategy change reuses the stored research: it is made once per Run.
     assert client.post(f"/api/runs/{run_id}/strategy", json={}).is_success
@@ -444,6 +447,7 @@ def test_refresh_expert_views_searches_again_and_marks_swipes_and_plan_stale(
     assert refreshed["stages"]["swipes"] == "waiting" and refreshed["stages"]["plan"] == "stale"
     cards = {card["player_id"]: card for card in refreshed["shortlist"]}
     assert len(cards[12]["experts"]) == 2
+    assert refreshed["expert_notice"] is None
 
 
 def test_refresh_expert_views_needs_a_run_that_has_paused(approval_run):

@@ -974,6 +974,7 @@ class RecommendationWorkflow:
             notices=list(dict.fromkeys(s.get("notices", []))),
             lessons_applied=list(s.get("lessons_applied", [])),
             shortlist=list(s.get("shortlist", [])),
+            expert_notice=ExpertViews.from_doc(s.get("expert_views")).owner_notice(),
             swipes=list(s.get("reactions", [])),
             approved=s.get("apply_checkpoint") is not None,
             failure=failure,

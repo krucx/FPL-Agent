@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 
 import httpx
 import pytest
@@ -153,12 +154,25 @@ def test_codex_runs_with_no_tools_even_outside_subscription_mode(
     assert {"shell_tool", "unified_exec", "apps"} <= disabled
 
 
-def test_claude_web_search_only_when_asked() -> None:
+def test_claude_searches_and_opens_public_pages_only_when_asked() -> None:
     r = FakeRunner(ProcResult(0, json.dumps({"is_error": False, "result": "hi"}), ""))
     ClaudeCodeBackend(runner=r).complete("p", system=None, schema=None, model=None, web_search=True)
-    assert r.argv[r.argv.index("--tools") + 1] == "WebSearch"
+    assert r.argv[r.argv.index("--tools") + 1] == "WebSearch,WebFetch"
+    # WebFetch is not allowed up front: only the page guard's approval lets a page be opened, so
+    # a guard that cannot run means no page.
     assert r.argv[r.argv.index("--allowedTools") + 1] == "WebSearch"
+    settings = json.loads(r.argv[r.argv.index("--settings") + 1])
+    (guard,) = settings["hooks"]["PreToolUse"]
+    assert guard["matcher"] == "WebFetch"
+    asked = json.dumps({"tool_input": {"url": "https://127.0.0.1/"}})
+    ran = subprocess.run(
+        guard["hooks"][0]["command"], shell=True, input=asked, capture_output=True, text=True
+    )
+    assert json.loads(ran.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
     assert "--strict-mcp-config" in r.argv  # still no MCP servers
+
+    ClaudeCodeBackend(runner=r).complete("p", system=None, schema=None, model=None)
+    assert "--settings" not in r.argv
 
 
 def test_codex_web_search_only_when_asked(monkeypatch: pytest.MonkeyPatch) -> None:

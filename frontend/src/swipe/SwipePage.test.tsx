@@ -202,6 +202,12 @@ test("a card from a Run without research says No expert input", async () => {
   expect(await screen.findByText("No expert input")).toBeTruthy();
 });
 
+test("the page says why no card has expert input", async () => {
+  server = { ...run, expert_notice: "No expert advice found for this Gameweek." };
+  render(<SwipePage />);
+  expect(await screen.findByText("No expert advice found for this Gameweek.")).toBeTruthy();
+});
+
 test("Refresh expert views reruns research, then shows the new cards from the first", async () => {
   const user = userEvent.setup();
   const fetch = globalThis.fetch;

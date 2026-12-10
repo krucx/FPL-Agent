@@ -73,7 +73,7 @@ def _cards_and_experts(data_dir: Path, store: AgentStore) -> None:
                         "player_id": 65,
                         "name": "P65",
                         "reasons": [],
-                        "why": 'Data contradicts "nailed on": starts in 1 of the last 5.',
+                        "why": "Data contradicts secure minutes: starts in 1 of the last 5.",
                     }
                 ],
                 "skipped": [],

@@ -55,6 +55,7 @@ from fpl_agent.retro_review import (
 )
 from fpl_agent.rules import is_final
 from fpl_agent.shadow import ShadowLog
+from fpl_agent.shortlist.experts import ExpertViews
 from fpl_agent.shortlist.store import list_swipes
 from fpl_agent.snapshot import Snapshot, SnapshotStore
 from fpl_agent.workflow.lessons import EVIDENCE_WINDOW, Lesson
@@ -849,7 +850,7 @@ class RetrospectiveService:
         experts = {
             "picks": picks,
             "records": expert_records([*earlier, *picks]),
-            "notice": (views or {}).get("notice"),
+            "notice": ExpertViews.from_doc(views).owner_notice(),
         }
         return outcome, experts
 

@@ -1,10 +1,10 @@
 """Expert views from web search, kept only when the data holds their reasons (spec D3-D5, R5, A6).
 
-The research step has web search as its only tool and is shown no FPL data, so a page can never
-steer the curation step. Code then checks what came back: views must be recent and readable,
-every pick must name one dataset player, and each stated reason is checked against the Player
-dataset. A pick the data contradicts, or that gives no reason the data can confirm, is dropped
-and kept for the Retrospective. A player counts as expert-backed only with at least two
+The research step can only search the web and open public pages, and is shown no FPL data, so a
+page can never steer the curation step. Code then checks what came back: views must be recent and
+readable, every pick must name one dataset player, and each stated reason is checked against the
+Player dataset. A pick the data contradicts, or that gives no reason the data can confirm, is
+dropped and kept for the Retrospective. A player counts as expert-backed only with at least two
 independent experts (different authors, and one article counts once).
 """
 
@@ -26,6 +26,13 @@ PROMPT = "research-experts"
 MAX_AGE_DAYS = 7  # spec D4
 MIN_EXPERTS = 2  # spec D4
 NO_EXPERT_INPUT = "No expert input"
+NOTHING_FOUND = "No expert advice found for this Gameweek."
+NONE_BACKED = (
+    f"Expert advice was found, but no player has {MIN_EXPERTS} independent experts whose reasons "
+    "the FPL data supports."
+)
+MAX_NAME = 80  # an expert's or publisher's name is shown to the owner; longer text is not a name
+UNIDENTIFIED = "Unidentified player"
 
 CLAIMS = ("minutes", "fixtures", "form", "goal_threat", "clean_sheets", "other")
 _RESEARCH_SCHEMA = {
@@ -100,6 +107,14 @@ class ExpertViews:
     views: list[dict[str, Any]] = field(default_factory=list)
     dropped: list[dict[str, Any]] = field(default_factory=list)
     skipped: list[dict[str, Any]] = field(default_factory=list)
+
+    def owner_notice(self) -> str | None:
+        """Why no player has expert backing: research failed, found nothing, or none held up."""
+        if not self.researched:
+            return f"Expert research failed. {self.notice}" if self.notice else None
+        if not self.views and not self.dropped:
+            return NOTHING_FOUND
+        return None if self.backing() else NONE_BACKED
 
     def backing(self) -> dict[int, ExpertBacking]:
         """Dataset backing for players with at least two independent experts."""
@@ -221,9 +236,10 @@ def check_views(raw: list[dict[str, Any]], dataset: PlayerDataset, today: date) 
                     {
                         **source,
                         "player_id": None,
-                        "name": pick["player"],
+                        "name": UNIDENTIFIED,
+                        "as_written": pick["player"],
                         "reasons": pick["reasons"],
-                        "why": f"Could not identify {pick['player']} as one FPL player.",
+                        "why": "The name given is not one player in the FPL data.",
                     }
                 )
                 continue
@@ -258,6 +274,8 @@ def _publication(item: Mapping[str, Any], today: date) -> tuple[str, str | None]
         return "", "Unreadable: no readable link to the source."
     if not str(item.get("expert") or "").strip():
         return "", "Unreadable: the expert is not named."
+    if any(len(str(item.get(k) or "")) > MAX_NAME for k in ("expert", "publisher")):
+        return "", "Unreadable: the expert or publisher given is not a name."
     try:
         published = date.fromisoformat(str(item.get("published"))[:10])
     except ValueError:
@@ -278,7 +296,8 @@ def _verdict(reasons: list[dict[str, str]], row: Mapping[str, Any]) -> tuple[str
             continue
         outcome, detail = check(row)
         if outcome is False:
-            return f'Data contradicts "{reason["text"]}": {detail}.', []
+            # Code's words for the claim: the owner reads this, so it never quotes a page.
+            return f"Data contradicts {CLAIM_LABELS[reason['claim']]}: {detail}.", []
         if outcome is True and reason["claim"] not in supported:
             supported.append(reason["claim"])
     if not supported:

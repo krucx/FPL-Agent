@@ -57,6 +57,8 @@ class Run:
     notices: list[str] = field(default_factory=list)
     lessons_applied: list[str] = field(default_factory=list)
     shortlist: list[dict[str, Any]] = field(default_factory=list)
+    # Why no card has expert input, in words for the owner (shortlist.experts).
+    expert_notice: str | None = None
     swipes: list[dict[str, Any]] = field(default_factory=list)
     approved: bool = False
     failure: dict[str, Any] | None = None

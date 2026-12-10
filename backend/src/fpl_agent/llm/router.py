@@ -27,7 +27,7 @@ from fpl_agent.llm.backends import Backend, BackendError, ProviderStatus, UsageL
 from fpl_agent.telemetry import llm_cost, record_llm_metrics
 
 MAX_GROUNDING_ATTEMPTS = 2
-# The one node whose calls may use web search (ADR 0002, ADR 0011); every other node has no tools.
+# The one node whose calls may search the web and open public pages (ADR 0011); no other has tools.
 WEB_SEARCH_NODE = "research_experts"
 
 TIME_BUDGET_NOTICE = (

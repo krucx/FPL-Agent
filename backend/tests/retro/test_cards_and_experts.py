@@ -158,7 +158,7 @@ EXPERTS = {
             "player_id": None,
             "name": "Nobody",
             "reasons": [],
-            "why": "Could not identify Nobody as one FPL player.",
+            "why": "The name given is not one player in the FPL data.",
         },
     ],
     "skipped": [],

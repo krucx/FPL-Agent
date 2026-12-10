@@ -10,7 +10,9 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import subprocess
+import sys
 import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -19,6 +21,8 @@ from pathlib import Path
 from typing import Any, Protocol
 
 import httpx
+
+from fpl_agent.llm import page_guard
 
 
 class ProviderStatus(StrEnum):
@@ -155,6 +159,27 @@ def _fail(what: str, detail: str) -> BackendError:
     return BackendError(what)
 
 
+# WebFetch is left out of --allowedTools: the guard's approval is the only way to open a page.
+_PAGE_GUARD = json.dumps(
+    {
+        "hooks": {
+            "PreToolUse": [
+                {
+                    "matcher": "WebFetch",
+                    "hooks": [
+                        {
+                            "type": "command",
+                            "command": shlex.join([sys.executable, "-I", page_guard.__file__]),
+                            "timeout": 15,
+                        }
+                    ],
+                }
+            ]
+        }
+    }
+)
+
+
 class ClaudeCodeBackend:
     name = "claude"
 
@@ -173,10 +198,11 @@ class ClaudeCodeBackend:
         web_search: bool = False,
     ) -> BackendResult:
         argv = [self._bin, "-p", "--output-format", "json", "--no-session-persistence"]
-        # Web search is the only tool any call can have, and only the research node asks.
-        argv += ["--tools", "WebSearch" if web_search else "", "--strict-mcp-config"]
+        # Only the research node asks for the web: it may search, and open the public pages the
+        # guard approves. No call has any other tool.
+        argv += ["--tools", "WebSearch,WebFetch" if web_search else "", "--strict-mcp-config"]
         if web_search:
-            argv += ["--allowedTools", "WebSearch"]
+            argv += ["--allowedTools", "WebSearch", "--settings", _PAGE_GUARD]
         if model:
             argv += ["--model", model]
         if system:

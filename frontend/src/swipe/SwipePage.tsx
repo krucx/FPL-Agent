@@ -9,7 +9,7 @@ import "./swipe.css";
 
 type Card = { player_id: number; name: string; team: string; position: number; price: number; form: number; xgi: number; availability: string; reason: string; category?: "transfer" | "bench"; label?: string; experts?: ExpertSource[]; photo_url?: string | null; badge_url?: string | null; fixtures: { opponent: string; difficulty: number; home: boolean }[] };
 type ExpertSource = { expert: string; publisher: string; link: string; date: string };
-type Run = { run_id: string; status: string; plan: unknown; approved?: boolean; apply_outcome?: { phase: string } | null; shortlist: Card[]; swipes?: Swipe[] };
+type Run = { run_id: string; status: string; plan: unknown; approved?: boolean; apply_outcome?: { phase: string } | null; shortlist: Card[]; expert_notice?: string | null; swipes?: Swipe[] };
 type Swipe = { player_id: number; kind: "accept" | "reject" | "skip" | "lock" | "start" | "no_preference" };
 type Direction = Swipe["kind"];
 type Point = { x: number; y: number };
@@ -174,6 +174,7 @@ export function SwipePage({ onRunChange, onOpenPlan }: { onRunChange?: () => voi
   return <section className="swipe">
     <header className="swipe-heading"><div><p className="eyebrow">SHORTLIST REVIEW</p><h2>{card.category === "bench" ? "Should he start?" : "Shortlist"}</h2></div><button className="button-secondary" onClick={() => void back()} disabled={busy || index === 0}>Back</button></header>
     <p>Card {index + 1} of {run.shortlist.length} · {positions[card.position]}</p>
+    {run.expert_notice && <p className="muted" role="note">{run.expert_notice}</p>}
     <nav className="swipe-overview" aria-label="Shortlist overview">{run.shortlist.map((item, i) => { const current = swipes.find(x => x.player_id === item.player_id); return <button key={item.player_id} aria-current={i === index ? "step" : undefined} onClick={() => setIndex(i)}>{i + 1}<span>{current ? stamp[current.kind] : "Not reviewed"}</span></button>; })}</nav>
     <article className={`swipe-card ${visibleStamp ? `reaction-${visibleStamp}` : ""}`} aria-label={`${card.name} ${card.category === "bench" ? "bench player" : "transfer target"}`} style={{ "--club-accent": accent, transform: `translate(${drag.delta.x}px, ${drag.delta.y}px) rotate(${drag.delta.x / 18}deg)` } as React.CSSProperties} onPointerDown={pointerDown} onPointerMove={pointerMove} onPointerUp={pointerUp} onPointerCancel={pointerUp}>
       {card.label && <span className="swipe-label">{card.label}</span>}

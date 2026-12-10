@@ -42,7 +42,7 @@
 |---|---|
 | D1 | The LLM chooses and ranks the cards, but only from the candidate pool that code allows (see H1). A card naming anyone outside it is rejected. |
 | D2 | The LLM never reads raw FPL tables. Python turns FPL data into the player dataset (see Q1), which is saved with the Run so every card can be audited. |
-| D3 | Two LLM steps. **Research** has web search as its only tool and returns structured expert views. **Curation** has no tools and reads the dataset results, the Lessons and the expert views. A web page can never instruct the step that chooses. |
+| D3 | Two LLM steps. **Research** can only search the web and open public pages, and returns structured expert views. **Curation** has no tools and reads the dataset results, the Lessons and the expert views. A web page can never instruct the step that chooses. |
 | D4 | Expert sources come from open web search with rules: published within the last 7 days, readable (paywalled pieces are skipped), and a player counts as expert-backed only when at least 2 independent experts name him. Each card names its sources with links. If research fails, cards are built from data and Lessons alone and say "No expert input". |
 | D5 | Expert reasons are checked against the dataset. A claim such as "nailed on" or "easy fixtures" counts only when the data agrees. Popularity alone adds nothing. |
 | D6 | Lessons act once, through the Projections. The curation step sees each active Lesson as a plain sentence marked "already in the numbers", so it may mention a Lesson but not add it again. |

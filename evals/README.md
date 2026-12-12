@@ -102,6 +102,11 @@ uv run fpl-eval judge-history --from-gameweek 2 --to-gameweek 3 \
   --prompt-version explain-v2 --model sonnet --data-dir /path/to/copied/data
 ```
 
+Pass a unique `--run-name` such as `fpl-eval-gw02-14-20261212` to name the experiment and
+create a trace project with the same name. Each experiment run links to a Gameweek span.
+The span input shows the pre-run squad. Its output shows the Plan, Projections and actual
+points for the relevant players, plus the deterministic scores and any rubric judgments.
+
 Open the printed link or go to **Datasets** at http://127.0.0.1:6006. Open the FPL dataset,
 select both experiments in **Experiments**, then choose **Compare** with the older version
 as the baseline. Compare aligns both experiments on the same Gameweek examples. Select an
@@ -113,7 +118,9 @@ scoring references match. If the runs land in different datasets, rerun them fro
 copy of the data with a warm history cache and matching Gameweeks. Leave generated datasets
 unmodified to preserve the paired examples. A batch reports Gameweeks whose history could not
 be replayed and retains the available examples. An incomplete batch saves the observations it
-reached and exits nonzero. Compare the scores present for both versions on a Gameweek.
+reached and exits nonzero. A subscription usage limit stops the batch after saving that
+Gameweek. After the limit resets, retry from that Gameweek with a fresh run name.
+Compare the scores present for both versions on a Gameweek.
 
 ### Stop, restart, and prune
 

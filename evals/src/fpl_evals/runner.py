@@ -44,6 +44,7 @@ class ReplayObservation:
     preferences: dict[str, Any] = field(default_factory=dict)
     snapshot_context: str = ""
     prompt_outputs: dict[str, str] = field(default_factory=dict)
+    projections: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -63,6 +64,8 @@ class EvaluationResult:
     judge_model: str | None = None
     judge_results: dict[str, dict[str, Any]] = field(default_factory=dict)
     prompt_outputs: dict[str, str] = field(default_factory=dict)
+    plan: dict[str, Any] = field(default_factory=dict)
+    projections: dict[str, Any] = field(default_factory=dict)
 
     @property
     def passed(self) -> bool:
@@ -244,6 +247,8 @@ def run_evaluation(
         effective_judge_model if judge and judge_node else None,
         judge_results,
         outputs,
+        observation.plan,
+        observation.projections,
     )
 
 

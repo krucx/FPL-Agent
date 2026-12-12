@@ -92,6 +92,11 @@ class WorkflowReplayEngine:
         if result.status != "done" or result.plan is None:
             failure = (result.failure or {}).get("message", "workflow did not produce a plan")
             raise RuntimeError(f"historical Recommendation workflow failed: {failure}")
+        player_ids = {
+            *result.plan["starting_xi"],
+            *result.plan["bench"],
+            *(player.player_id for player in team.players),
+        }
         return ReplayObservation(
             plan=result.plan,
             schema_valid=True,
@@ -102,6 +107,11 @@ class WorkflowReplayEngine:
             explanation=(result.explanation or {}).get("summary", ""),
             bench=tuple(result.plan.get("bench", [])),
             owner_override_points=history.owner_override_points,
+            projections={
+                player_id: projection
+                for player_id, projection in (result.projections or {}).items()
+                if int(player_id) in player_ids
+            },
             preferences=self.preferences.model_dump(mode="json"),
             snapshot_context=json.dumps(
                 {

@@ -217,6 +217,8 @@ class ClaudeCodeBackend:
         if not isinstance(body, dict):
             raise _fail("claude returned an unexpected response", proc.stderr or proc.stdout)
         if proc.returncode != 0 or body.get("is_error"):
+            if body.get("api_error_status") == 429:
+                raise UsageLimitError("claude failed: usage_limit")
             raise _fail("claude failed", f"{body.get('result', '')}\n{proc.stderr}")
         structured = body.get("structured_output")
         text = json.dumps(structured) if structured is not None else str(body.get("result", ""))

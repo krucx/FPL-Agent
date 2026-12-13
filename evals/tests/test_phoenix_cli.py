@@ -1,12 +1,14 @@
 import json
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
 from fpl_agent.fpl_client import FplClient
-from fpl_agent.llm.backends import BackendResult
+from fpl_agent.llm.backends import BackendResult, UsageLimitError
 from fpl_agent.llm.router import NodeConfig, ProviderChoice, Router, RouterConfig
 from history_fixture import workflow_history
 
+from fpl_evals import workflow
 from fpl_evals.cli import main
 
 
@@ -113,6 +115,8 @@ class FakePhoenix:
         self.experiments = []
         self.runs = []
         self.evaluations = []
+        self.projects = []
+        self.spans = []
 
     def __call__(self, request):
         path = request.url.path
@@ -133,6 +137,12 @@ class FakePhoenix:
                     )
                 ],
             }
+        elif path == "/v1/projects":
+            self.projects.append(body)
+            data = {"id": f"project-{len(self.projects)}"}
+        elif path.startswith("/v1/projects/") and path.endswith("/spans"):
+            self.spans.extend(body["data"])
+            return httpx.Response(200, json={"total_received": 1, "total_queued": 1})
         elif path == "/v1/datasets/dataset-1/experiments":
             self.experiments.append(body)
             data = {"id": f"experiment-{len(self.experiments)}"}
@@ -238,6 +248,144 @@ def test_incomplete_batch_keeps_the_comparison_examples_and_reports_a_failure(
     output = capsys.readouterr()
     assert "Stopping after GW2" in output.err
     assert "Saved in Phoenix (1/2 Gameweeks)" in output.out
+
+
+def test_named_history_experiment_links_a_scored_replay_trace_per_gameweek(tmp_path, monkeypatch):
+    monkeypatch.setenv("FPL_TEAM_ID", "7")
+    phoenix = FakePhoenix()
+    name = "fpl-eval-gw02-03-test"
+    assert (
+        main(
+            [
+                "judge-history",
+                "--from-gameweek",
+                "2",
+                "--to-gameweek",
+                "3",
+                "--model",
+                "fake",
+                "--run-name",
+                name,
+                "--data-dir",
+                str(tmp_path),
+            ],
+            client=offline_fpl(),
+            router_factory=offline_router,
+            phoenix_transport=httpx.MockTransport(phoenix),
+        )
+        == 0
+    )
+
+    assert [project["name"] for project in phoenix.projects] == [name]
+    assert [experiment["name"] for experiment in phoenix.experiments] == [name]
+    assert [span["name"] for span in phoenix.spans] == ["GW02 replay", "GW03 replay"]
+    for (_, run), span in zip(phoenix.runs, phoenix.spans, strict=True):
+        assert run["trace_id"] == span["context"]["trace_id"]
+        inputs = json.loads(span["attributes"]["input.value"])
+        output = json.loads(span["attributes"]["output.value"])
+        assert len(inputs["pre_run_squad"]["players"]) == 15
+        assert len(output["plan"]["starting_xi"]) == 11
+        captain = str(output["plan"]["captain"])
+        assert captain in output["projections"]
+        assert captain in output["actual_points"]
+        assert output["judgments"]["explain"]["mean"] == 0.75
+
+
+def test_judge_history_finishes_when_the_wall_clock_jumps_during_a_replay(tmp_path, monkeypatch):
+    wall_time = datetime(2026, 12, 13, tzinfo=UTC)
+
+    class JumpingWallClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return wall_time.astimezone(tz)
+
+    def router_during_clock_change(**kwargs):
+        router = offline_router(**kwargs)
+        backend = router.backends["fake"]
+
+        class Backend:
+            def complete(self, *args, **kwargs):
+                nonlocal wall_time
+                result = backend.complete(*args, **kwargs)
+                if "sql" in kwargs["schema"]["properties"]:
+                    wall_time += timedelta(minutes=10)
+                return result
+
+        return Router({"fake": Backend()}, router.config)
+
+    monkeypatch.setattr(workflow, "datetime", JumpingWallClock)
+    monkeypatch.setenv("FPL_TEAM_ID", "7")
+    phoenix = FakePhoenix()
+    status = main(
+        [
+            "judge-history",
+            "--from-gameweek",
+            "2",
+            "--to-gameweek",
+            "2",
+            "--model",
+            "fake",
+            "--data-dir",
+            str(tmp_path),
+        ],
+        client=offline_fpl(),
+        router_factory=router_during_clock_change,
+        phoenix_transport=httpx.MockTransport(phoenix),
+    )
+
+    assert status == 0
+    assert set(phoenix.runs[0][1]["output"]["judge_results"]) == {
+        "explain",
+        "interpret",
+        "shortlist-curation",
+        "retrospective",
+    }
+
+
+def test_judge_history_saves_the_gameweek_and_stops_if_a_subscription_hits_its_limit(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.setenv("FPL_TEAM_ID", "7")
+    phoenix = FakePhoenix()
+
+    def router_with_exhausted_provider(**kwargs):
+        router = offline_router(**kwargs)
+        generator = router.backends["fake"]
+
+        class LimitedBackend:
+            def complete(self, *args, **kwargs):
+                raise UsageLimitError("Subscription usage limit reached")
+
+        nodes = {
+            name: NodeConfig((ProviderChoice("limited", "fake"), *node.providers))
+            for name, node in router.config.nodes.items()
+        }
+        return Router(
+            {"limited": LimitedBackend(), "fake": generator},
+            RouterConfig(nodes, router.config.call_cap),
+        )
+
+    assert (
+        main(
+            [
+                "judge-history",
+                "--from-gameweek",
+                "2",
+                "--to-gameweek",
+                "3",
+                "--model",
+                "fake",
+                "--data-dir",
+                str(tmp_path),
+            ],
+            client=offline_fpl(),
+            router_factory=router_with_exhausted_provider,
+            phoenix_transport=httpx.MockTransport(phoenix),
+        )
+        == 1
+    )
+    assert [run["output"]["gameweek"] for _, run in phoenix.runs] == [2]
+    assert "subscription usage limit reached" in capsys.readouterr().err
 
 
 def test_judge_history_retains_available_examples_when_a_gameweek_cannot_be_replayed(

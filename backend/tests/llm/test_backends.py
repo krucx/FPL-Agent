@@ -60,8 +60,19 @@ def test_claude_plain_text_result() -> None:
     )
 
 
-def test_claude_usage_limit_is_distinguished() -> None:
-    body = {"is_error": True, "result": "5-hour usage limit reached"}
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"is_error": True, "result": "5-hour usage limit reached"},
+        {
+            "subtype": "success",
+            "is_error": True,
+            "result": "You've hit your 5-hour limit · resets 8:10pm (UTC)",
+            "api_error_status": 429,
+        },
+    ],
+)
+def test_claude_usage_limit_is_distinguished(body: dict[str, object]) -> None:
     r = FakeRunner(ProcResult(1, json.dumps(body), ""))
     with pytest.raises(UsageLimitError):
         ClaudeCodeBackend(runner=r).complete("p", system=None, schema=None, model=None)

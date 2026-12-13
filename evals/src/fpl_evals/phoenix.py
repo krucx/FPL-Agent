@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import secrets
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -12,7 +13,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from fpl_evals.runner import EvaluationResult
+from fpl_evals.runner import JUDGE_PROMPTS, EvaluationResult
 
 
 class PhoenixError(RuntimeError):
@@ -100,18 +101,84 @@ class PhoenixStore:
             {row["input"]["gameweek"]: row["id"] for row in stored},
         )
 
-    def create_experiment(self, dataset: PhoenixDataset, metadata: dict[str, Any]) -> str:
+    def create_project(self, name: str) -> str:
+        project = self._request("POST", "/v1/projects", json={"name": name})
+        return project["id"]
+
+    def create_experiment(
+        self, dataset: PhoenixDataset, metadata: dict[str, Any], *, name: str | None = None
+    ) -> str:
         experiment = self._request(
             "POST",
             f"/v1/datasets/{dataset.id}/experiments",
             json={
-                "name": f"{metadata['prompt_version']} · {metadata['generator_model']}",
+                "name": name or f"{metadata['prompt_version']} · {metadata['generator_model']}",
                 "description": "FPL history replay and local prompt rubric scores",
                 "version_id": dataset.version_id,
                 "metadata": metadata,
             },
         )
         return experiment["id"]
+
+    def save_trace(
+        self,
+        project_id: str,
+        example: dict[str, Any],
+        result: EvaluationResult,
+        started: datetime,
+        ended: datetime,
+    ) -> str:
+        trace_id, span_id = secrets.token_hex(16), secrets.token_hex(8)
+        squad = example["input"]["pre_run_squad"]
+        player_ids = {str(pid) for pid in (*result.plan["starting_xi"], *result.plan["bench"])}
+        player_ids.update(str(player["player_id"]) for player in squad["players"])
+        output = {
+            "plan": result.plan,
+            "projections": result.projections,
+            "actual_points": {
+                pid: points
+                for pid, points in example["output"]["actual_points"].items()
+                if pid in player_ids
+            },
+            "owner_actual_points": example["output"]["owner_actual_points"],
+            "score": result.score.to_dict(),
+            "judgments": result.judge_results,
+            "judge_status": result.judge_status,
+            "judge_error": result.judge_error,
+        }
+        complete = (
+            result.passed
+            and result.judge_status == "scored"
+            and result.judge_results.keys() == JUDGE_PROMPTS.keys()
+        )
+        ingestion = self._request(
+            "POST",
+            f"/v1/projects/{project_id}/spans",
+            unwrap_data=False,
+            json={
+                "data": [
+                    {
+                        "name": f"GW{result.gameweek:02d} replay",
+                        "context": {"trace_id": trace_id, "span_id": span_id},
+                        "span_kind": "CHAIN",
+                        "start_time": started.isoformat(),
+                        "end_time": ended.isoformat(),
+                        "status_code": "OK" if complete else "ERROR",
+                        "attributes": {
+                            "input.mime_type": "application/json",
+                            "input.value": _canonical(
+                                {"gameweek": result.gameweek, "pre_run_squad": squad}
+                            ),
+                            "output.mime_type": "application/json",
+                            "output.value": _canonical(output),
+                        },
+                    }
+                ]
+            },
+        )
+        if ingestion["total_queued"] != 1:
+            raise PhoenixError(f"Phoenix did not queue the GW{result.gameweek} replay span")
+        return trace_id
 
     def save_run(
         self,
@@ -120,6 +187,8 @@ class PhoenixStore:
         result: EvaluationResult,
         started: datetime,
         ended: datetime,
+        *,
+        trace_id: str | None = None,
     ) -> None:
         timing = {"start_time": started.isoformat(), "end_time": ended.isoformat()}
         output = {**result.to_dict(), "prompt_outputs": result.prompt_outputs}
@@ -130,6 +199,7 @@ class PhoenixStore:
                 "dataset_example_id": example_id,
                 "repetition_number": 1,
                 "output": output,
+                "trace_id": trace_id,
                 **timing,
             },
         )
@@ -165,14 +235,21 @@ class PhoenixStore:
         return f"{str(self.http.base_url).rstrip('/')}/datasets/{dataset.id}/experiments/{experiment_id}"
 
     def _request(
-        self, method: str, path: str, *, allow_conflict: bool = False, **kwargs: Any
+        self,
+        method: str,
+        path: str,
+        *,
+        allow_conflict: bool = False,
+        unwrap_data: bool = True,
+        **kwargs: Any,
     ) -> Any:
         try:
             response = self.http.request(method, path, **kwargs)
             if allow_conflict and response.status_code == 409:
                 return None
             response.raise_for_status()
-            return response.json()["data"]
+            body = response.json()
+            return body["data"] if unwrap_data else body
         except (httpx.HTTPError, ValueError, KeyError, TypeError) as error:
             reason = type(error).__name__
             if isinstance(error, httpx.HTTPStatusError):

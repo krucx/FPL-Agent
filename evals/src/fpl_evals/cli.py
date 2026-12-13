@@ -119,6 +119,7 @@ def main(
     batch.add_argument("--prompt-name")
     batch.add_argument("--model", required=True)
     batch.add_argument("--judge-model")
+    batch.add_argument("--run-name", help="name this Phoenix experiment and its trace project")
     batch.add_argument("--call-cap", type=int, default=DEFAULT_CALL_CAP)
     batch.add_argument("--data-dir", type=Path, required=True)
     batch.set_defaults(judge=True, estimated_cost_per_call=None)
@@ -157,6 +158,10 @@ def main(
     if args.command == "judge-history":
         if args.from_gameweek < 1 or args.to_gameweek < args.from_gameweek:
             parser.error("invalid Gameweek range")
+        if args.run_name is not None and (
+            not args.run_name.strip() or any(char in args.run_name for char in "/?#")
+        ):
+            parser.error("--run-name must be nonempty and cannot contain /, ? or #")
         gameweeks = range(args.from_gameweek, args.to_gameweek + 1)
     else:
         gameweeks = range(args.gameweek, args.gameweek + 1)
@@ -243,11 +248,11 @@ def _run_replays(
     if not histories:
         return 1
     engine = WorkflowReplayEngine(preferences=preferences, tracer=tracer)
-    dataset = (
-        phoenix.dataset([engine.dataset_example(history) for history in histories])
-        if phoenix
-        else None
-    )
+    examples = [engine.dataset_example(history) for history in histories] if phoenix else []
+    dataset = phoenix.dataset(examples) if phoenix else None
+    run_name = getattr(args, "run_name", None)
+    project_id = phoenix.create_project(run_name) if phoenix and run_name else None
+    examples_by_gw = {example["input"]["gameweek"]: example for example in examples}
     selected_router_factory = router_factory or _router_factory(args.data_dir, tracer=tracer)
     if phoenix and not batch:
         _print_cost_estimate("before", args.call_cap, args.estimated_cost_per_call)
@@ -284,13 +289,31 @@ def _run_replays(
                     "dataset_version_id": dataset.version_id,
                     "call_cap": args.call_cap,
                 },
+                name=run_name,
+            )
+        trace_id = None
+        if project_id is not None:
+            trace_id = phoenix.save_trace(
+                project_id, examples_by_gw[result.gameweek], result, started, ended
             )
         phoenix.save_run(
-            experiment_id, dataset.example_ids[result.gameweek], result, started, ended
+            experiment_id,
+            dataset.example_ids[result.gameweek],
+            result,
+            started,
+            ended,
+            trace_id=trace_id,
         )
         saved += 1
         print(f"GW{result.gameweek}: {result.judge_status} ({result.llm_calls} calls)")
         passed = passed and result.passed and result.judge_status == "scored"
+        if batch and any(record["outcome"] == "usage_limit" for record in result.call_records):
+            print(
+                f"Stopping after GW{result.gameweek}: subscription usage limit reached.",
+                file=sys.stderr,
+            )
+            passed = False
+            break
         if batch and (
             result.judge_status != "scored" or result.judge_results.keys() != JUDGE_PROMPTS.keys()
         ):

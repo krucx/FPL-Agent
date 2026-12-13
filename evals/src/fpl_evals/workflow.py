@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import tempfile
+import time
 from collections.abc import Callable
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
@@ -92,6 +93,11 @@ class WorkflowReplayEngine:
         if result.status != "done" or result.plan is None:
             failure = (result.failure or {}).get("message", "workflow did not produce a plan")
             raise RuntimeError(f"historical Recommendation workflow failed: {failure}")
+        player_ids = {
+            *result.plan["starting_xi"],
+            *result.plan["bench"],
+            *(player.player_id for player in team.players),
+        }
         return ReplayObservation(
             plan=result.plan,
             schema_valid=True,
@@ -102,6 +108,11 @@ class WorkflowReplayEngine:
             explanation=(result.explanation or {}).get("summary", ""),
             bench=tuple(result.plan.get("bench", [])),
             owner_override_points=history.owner_override_points,
+            projections={
+                player_id: projection
+                for player_id, projection in (result.projections or {}).items()
+                if int(player_id) in player_ids
+            },
             preferences=self.preferences.model_dump(mode="json"),
             snapshot_context=json.dumps(
                 {
@@ -127,12 +138,15 @@ class WorkflowReplayEngine:
 def _before_deadline(snapshot: Snapshot) -> Callable[[], datetime]:
     """A clock that starts a day before the replayed Gameweek's Deadline and runs at real speed,
     so a Run resumed after its Swipes is still before that Deadline, not months after it, and
-    the LLM time budget still counts real time."""
+    the LLM time budget counts elapsed time even if the system clock changes."""
     deadline = snapshot.rules.next_deadline
-    if deadline is None or deadline.tzinfo is None:
-        return lambda: datetime.now(UTC)
-    offset = deadline - timedelta(days=1) - datetime.now(UTC)
-    return lambda: datetime.now(UTC) + offset
+    started_at = (
+        deadline - timedelta(days=1)
+        if deadline is not None and deadline.tzinfo is not None
+        else datetime.now(UTC)
+    )
+    started = time.monotonic()
+    return lambda: started_at + timedelta(seconds=time.monotonic() - started)
 
 
 def _accept_every_card(run: Any) -> list[Reaction]:

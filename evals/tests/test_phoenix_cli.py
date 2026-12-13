@@ -1,4 +1,5 @@
 import json
+from datetime import UTC, datetime, timedelta
 
 import httpx
 import pytest
@@ -7,6 +8,7 @@ from fpl_agent.llm.backends import BackendResult, UsageLimitError
 from fpl_agent.llm.router import NodeConfig, ProviderChoice, Router, RouterConfig
 from history_fixture import workflow_history
 
+from fpl_evals import workflow
 from fpl_evals.cli import main
 
 
@@ -287,6 +289,57 @@ def test_named_history_experiment_links_a_scored_replay_trace_per_gameweek(tmp_p
         assert captain in output["projections"]
         assert captain in output["actual_points"]
         assert output["judgments"]["explain"]["mean"] == 0.75
+
+
+def test_judge_history_finishes_when_the_wall_clock_jumps_during_a_replay(tmp_path, monkeypatch):
+    wall_time = datetime(2026, 12, 13, tzinfo=UTC)
+
+    class JumpingWallClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return wall_time.astimezone(tz)
+
+    def router_during_clock_change(**kwargs):
+        router = offline_router(**kwargs)
+        backend = router.backends["fake"]
+
+        class Backend:
+            def complete(self, *args, **kwargs):
+                nonlocal wall_time
+                result = backend.complete(*args, **kwargs)
+                if "sql" in kwargs["schema"]["properties"]:
+                    wall_time += timedelta(minutes=10)
+                return result
+
+        return Router({"fake": Backend()}, router.config)
+
+    monkeypatch.setattr(workflow, "datetime", JumpingWallClock)
+    monkeypatch.setenv("FPL_TEAM_ID", "7")
+    phoenix = FakePhoenix()
+    status = main(
+        [
+            "judge-history",
+            "--from-gameweek",
+            "2",
+            "--to-gameweek",
+            "2",
+            "--model",
+            "fake",
+            "--data-dir",
+            str(tmp_path),
+        ],
+        client=offline_fpl(),
+        router_factory=router_during_clock_change,
+        phoenix_transport=httpx.MockTransport(phoenix),
+    )
+
+    assert status == 0
+    assert set(phoenix.runs[0][1]["output"]["judge_results"]) == {
+        "explain",
+        "interpret",
+        "shortlist-curation",
+        "retrospective",
+    }
 
 
 def test_judge_history_saves_the_gameweek_and_stops_if_a_subscription_hits_its_limit(

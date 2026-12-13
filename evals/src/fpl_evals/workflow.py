@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import tempfile
+import time
 from collections.abc import Callable
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
@@ -137,12 +138,15 @@ class WorkflowReplayEngine:
 def _before_deadline(snapshot: Snapshot) -> Callable[[], datetime]:
     """A clock that starts a day before the replayed Gameweek's Deadline and runs at real speed,
     so a Run resumed after its Swipes is still before that Deadline, not months after it, and
-    the LLM time budget still counts real time."""
+    the LLM time budget counts elapsed time even if the system clock changes."""
     deadline = snapshot.rules.next_deadline
-    if deadline is None or deadline.tzinfo is None:
-        return lambda: datetime.now(UTC)
-    offset = deadline - timedelta(days=1) - datetime.now(UTC)
-    return lambda: datetime.now(UTC) + offset
+    started_at = (
+        deadline - timedelta(days=1)
+        if deadline is not None and deadline.tzinfo is not None
+        else datetime.now(UTC)
+    )
+    started = time.monotonic()
+    return lambda: started_at + timedelta(seconds=time.monotonic() - started)
 
 
 def _accept_every_card(run: Any) -> list[Reaction]:

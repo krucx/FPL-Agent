@@ -964,11 +964,9 @@ class ReviewService:
                     points_diff,
                 )
             )
+        # An existing squad's budget comes from its bank and actual sales. Keeping an owned
+        # player costs nothing, even if price rises have taken the squad over the starting budget.
         bank = rec.team.bank + sum(t.sell_price - t.buy_price for t in transfers)
-        spent = sum(players[pid]["now_cost"] for pid in squad)
-        if spent > rec.snap.rules.total_spend:
-            excess = spent - rec.snap.rules.total_spend
-            raise EditError(f"the squad exceeds the Snapshot budget by £{excess / 10:.1f}m")
         if bank < 0:
             raise EditError(
                 f"the transfer is unaffordable; it exceeds your bank by £{abs(bank) / 10:.1f}m"

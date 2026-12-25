@@ -500,6 +500,31 @@ def test_manual_transfer_putting_the_original_player_back_cancels_the_transfer(c
     assert response.json()["bank_after"] == 0
 
 
+@pytest.mark.usefixtures("accepted_target")
+def test_manual_transfer_can_cancel_a_sale_above_the_starting_budget(tmp_path):
+    players = [
+        dict(p, now_cost=245) if p["id"] == 10 else p for p in owned_players(universe()) + [STAR]
+    ]
+    write_data(tmp_path, players)
+    team_path = tmp_path / "team.json"
+    team = json.loads(team_path.read_text())
+    next(p for p in team["players"] if p["id"] == 10)["selling_price"] = 230
+    team_path.write_text(json.dumps(team))
+    finish_run(tmp_path, SnapshotStore(tmp_path).latest(), lambda: TEST_NOW)
+    client = TestClient(create_app(tmp_path), base_url="http://localhost")
+    plan = open_review(client)["plan"]
+    (transfer,) = plan["transfers"]
+
+    response = client.post(
+        f"/api/plans/{plan['id']}/edit",
+        json={"transfer": {"out": transfer["in"]["id"], "in": transfer["out"]["id"]}},
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["transfers"] == []
+    assert response.json()["bank_after"] == 0
+
+
 def test_manual_transfer_rejects_unaffordable_move_without_mutating_plan(tmp_path):
     players = [dict(p, now_cost=120) if p["id"] == 78 else p for p in owned_players(universe())]
     write_data(tmp_path, players)
@@ -510,19 +535,6 @@ def test_manual_transfer_rejects_unaffordable_move_without_mutating_plan(tmp_pat
     )
     assert response.status_code == 422
     assert "unaffordable" in response.json()["detail"]
-    assert open_review(client)["plan"]["id"] == plan["id"]
-
-
-def test_manual_transfer_rejects_snapshot_budget_overflow_without_mutating_plan(tmp_path):
-    players = [dict(p, now_cost=1200) if p["id"] == 78 else p for p in owned_players(universe())]
-    write_data(tmp_path, players)
-    client = TestClient(create_app(tmp_path), base_url="http://localhost")
-    plan = open_review(client)["plan"]
-    response = client.post(
-        f"/api/plans/{plan['id']}/edit", json={"transfer": {"out": 87, "in": 78}}
-    )
-    assert response.status_code == 422
-    assert "Snapshot budget" in response.json()["detail"]
     assert open_review(client)["plan"]["id"] == plan["id"]
 
 

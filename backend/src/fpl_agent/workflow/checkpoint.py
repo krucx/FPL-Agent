@@ -34,6 +34,8 @@ class ApplyCheckpoint(TypedDict):
     approval: NotRequired[dict[str, Any]]
     checklist_done: NotRequired[list[int]]
     outcome: NotRequired[dict[str, Any]]
+    # The Bank after for the last confirmed attempt, also used by restart read-back.
+    live_bank_after: NotRequired[int]
     # FPL differences found since an unstarted Approval; it needs a new one.
     stale_reasons: NotRequired[list[str]]
 

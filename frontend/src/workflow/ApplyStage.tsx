@@ -7,9 +7,15 @@ import { afterMutation, invalidate, setQueryData, stillCurrent, useQuery } from 
 import { ActionProgress, BusyButton } from "../ui/ActionProgress";
 import { useServerAction } from "../ui/useServerAction";
 
+function conflict(e: unknown) {
+  return e instanceof ApiError && e.status === 409 && typeof e.detail === "object"
+    ? e.detail as { reasons?: string[]; code?: string; message?: string } | null
+    : null;
+}
+
 function failure(e: unknown): string {
-  const detail = e instanceof ApiError ? (e.detail as { reasons?: string[] } | string | null) : null;
-  return typeof detail === "object" && detail?.reasons ? detail.reasons.join(" ") : (e as Error).message;
+  const detail = conflict(e);
+  return detail?.reasons?.join(" ") ?? detail?.message ?? (e as Error).message;
 }
 
 const PHASE_LABELS: Record<ApplyState["phase"], string> = {
@@ -23,7 +29,9 @@ const PHASE_LABELS: Record<ApplyState["phase"], string> = {
 // checklist. Either way, Apply completes only when FPL is read back and matches the approved Plan.
 export const APPLY_CHANGED = "Apply changed since this page was shown, so nothing was sent to FPL. The latest state is shown: check it before you apply.";
 
-export function ApplyStage({ onChanged, onApprove }: { onChanged: () => void; onApprove: () => void }) {
+export function ApplyStage({ onChanged, onApprove, onOverBudget }: {
+  onChanged: () => void; onApprove: () => void; onOverBudget: () => void;
+}) {
   const query = useQuery<ApplyState>("/apply");
   const state = query.data ?? null;
   const missing = query.error instanceof ApiError && query.error.status === 404;
@@ -83,15 +91,25 @@ export function ApplyStage({ onChanged, onApprove }: { onChanged: () => void; on
       setConfirmed(false);
       void afterMutation("apply");
     } catch (e) {
-      const reasons = e instanceof ApiError && e.status === 409 ? (e.detail as { reasons?: string[] } | null)?.reasons : undefined;
-      if (reasons) {
+      const detail = conflict(e);
+      if (detail?.code === "over_budget") {
+        setConfirmed(false);
+        // The saved Plan now has new prices. Drop the old copy before opening it.
+        setQueryData("/review", undefined);
+        setQueryData("/apply", undefined);
+        onOverBudget();
+        return;
+      }
+      if (detail?.reasons) {
         // FPL changed: nothing was written and the Approval is withdrawn. Keep the differences
         // on screen, and let Approval open on the data just read.
         setConfirmed(false);
+        const reasons = detail.reasons;
         setQueryData<ApplyState>("/apply", (shown) => shown && { ...shown, valid: false, reasons });
         void invalidate(["/runs*", "/review"]);
       } else void afterMutation("apply");
-    } finally { onChanged(); }
+    }
+    onChanged();
   }
 
   // Which button is working: the one pressed here, or the action followed after coming back.

@@ -107,6 +107,39 @@ def fixture_grid(sq: Squad, club_ids: list[int]) -> dict[str, Any]:
     return {"gameweeks": gws, "rows": rows}
 
 
+def replacement_insights(sq: Squad, fixtures: int = 3) -> dict[str, dict[str, Any]]:
+    """What the replacement modal shows per player: the agent's projection for the next Gameweek,
+    FPL form, ownership and each club's next fixtures. All from the Snapshot, never from a model."""
+    g0 = sq.gws[0]
+    upcoming: dict[int, list[dict[str, Any]]] = {}
+    for f in sorted(
+        (f for f in sq.snap.fixtures if f.get("event") is not None and f["event"] >= g0),
+        key=lambda f: (f["event"], f.get("kickoff_time") or "", f.get("id", 0)),
+    ):
+        for me, other, home, diff in (
+            (f["team_h"], f["team_a"], True, f["team_h_difficulty"]),
+            (f["team_a"], f["team_h"], False, f["team_a_difficulty"]),
+        ):
+            upcoming.setdefault(me, []).append(
+                {
+                    "gameweek": f["event"],
+                    "opponent": sq.clubs[other]["short_name"],
+                    "home": home,
+                    "difficulty": diff,
+                }
+            )
+    return {
+        str(pid): {
+            "projected_points": round(sq.proj[pid].by_gameweek[g0], 2),
+            "form": float(p.get("form") or 0),
+            "ownership": float(p.get("selected_by_percent") or 0),
+            "fixtures": upcoming.get(p["team"], [])[:fixtures],
+        }
+        for pid, p in sq.players.items()
+        if pid in sq.proj
+    }
+
+
 def doubtful_warnings(sq: Squad, ids: list[int]) -> list[str]:
     out = []
     for i in ids:

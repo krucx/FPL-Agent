@@ -270,13 +270,41 @@ test("undo and reset use the manual edit API", async () => {
   await waitFor(() => expect(calls.filter((call) => call.path.endsWith("/edit")).at(-1)?.body).toEqual({ undo: true }));
 });
 
-test("choosing an empty bench slot opens shared PlayerSearch for a selected player", async () => {
+const liverpool = (id: number, name: string, position: string, price: number) => ({ id, web_name: name, full_name: name, club_name: "Liverpool", club_code: "LIV", position, price, availability: "Available", photo_url: null, badge_url: null, projected_points: 6.4 });
+const withCandidates = () => {
+  const base = routes["GET /api/players"]!;
+  routes["GET /api/players"] = (body) => { const result = base(body) as { json: { players: unknown[] } }; return { json: { ...result.json, players: [...result.json.players.filter((x) => ![20, 21].includes((x as { id: number }).id)), liverpool(20, "Salah", "Midfielder", 6), liverpool(21, "Isak", "Forward", 6), liverpool(22, "Gakpo", "Midfielder", 5.5)] } }; };
+};
+
+test("the Replace button on a Proposed card opens the replacement modal for that player, bench included", async () => {
+  withCandidates();
+  const user = userEvent.setup(); render(<ReviewPage />);
+  await screen.findByRole("region", { name: "Proposed Plan" });
+  const proposed = screen.getByRole("region", { name: "Proposed team" });
+  await user.click(within(within(proposed).getByTestId("player-9")).getByRole("button", { name: "Replace Palmer" }));
+  const dialog = await screen.findByRole("dialog", { name: "Replace Palmer" });
+  expect(within(dialog).getByText("Salah")).toBeTruthy();
+  expect(within(dialog).queryByText("Isak")).toBeNull(); // position locked to midfielders
+  expect(calls.some((call) => call.path.endsWith("/edit"))).toBe(false);
+  await user.click(within(dialog).getByRole("button", { name: "Close" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await user.click(within(within(proposed).getByTestId("player-6")).getByRole("button", { name: "Replace Bench Def" }));
+  expect(await screen.findByRole("dialog", { name: "Replace Bench Def" })).toBeTruthy();
+  const current = screen.getByRole("region", { name: "Current team" });
+  expect(within(current).queryByRole("button", { name: /^Replace / })).toBeNull();
+});
+
+test("the Add player slot opens the same modal for the picked-up player and picking edits the Plan as before", async () => {
+  withCandidates();
+  routes["POST /api/plans/plan1/edit"] = () => ({ json: { ...review.plan, edited_by_owner: true } });
   const user = userEvent.setup(); render(<ReviewPage />);
   await screen.findByRole("region", { name: "Proposed Plan" });
   await user.click(screen.getByTestId("player-9"));
   await user.click(screen.getByRole("button", { name: "Add player to bench" }));
-  expect(await screen.findByRole("combobox", { name: "Replace Palmer with" })).toBeTruthy();
-  expect(screen.queryByRole("button", { name: /Actions for/ })).toBeNull();
+  const dialog = await screen.findByRole("dialog", { name: "Replace Palmer" });
+  await user.click(within(dialog).getByRole("option", { name: /Salah/ }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await waitFor(() => expect(calls.filter((call) => call.path.endsWith("/edit")).at(-1)?.body).toEqual({ transfer: { out: 9, in: 20 } }));
 });
 
 test("reset restores the agent proposal through the manual edit API", async () => {

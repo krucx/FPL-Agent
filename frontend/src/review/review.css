@@ -184,3 +184,6 @@ button.primary, a.primary { border-radius: .6rem; padding: .55rem 1rem; text-dec
 .plan-chip-choice select:focus-visible { outline:3px solid var(--primary); outline-offset:2px; }
 .plan-chip-delta { font-weight:700; }
 .approve-progress { margin-top: 1rem; }
+.comparison-side .card:not(.add-player-slot) { position:relative; }
+.comparison-side .replace-button { position:absolute; right:1px; bottom:5px; z-index:1; display:grid; place-items:center; box-sizing:border-box; width:24px; height:24px; padding:0; border:1px solid var(--border); border-radius:50%; background:var(--accent); color:var(--foreground); font-size:.8rem; line-height:1; cursor:pointer; }
+.comparison-side .replace-button:hover, .comparison-side .replace-button:focus-visible { border-color:var(--primary); }

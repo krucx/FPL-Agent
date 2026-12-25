@@ -1,4 +1,5 @@
 import type { ChipReport } from "../chips/types";
+import type { Insight } from "./ReplaceModal";
 
 // Shapes returned by GET /api/review and the plan endpoints. Prices are tenths of a million.
 export interface Player {
@@ -81,6 +82,8 @@ export interface Review {
   plan: Plan;
   chips: ChipReport;
   swap_candidates: Player[];
+  // Per player id: projection, form, ownership and next fixtures for the replacement modal.
+  replacement_insights: Record<string, Insight>;
 }
 
 export interface Checklist {

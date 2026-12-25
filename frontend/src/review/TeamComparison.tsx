@@ -4,6 +4,7 @@ import { CollapsibleSection } from "../ui/CollapsibleSection";
 import { Pitch } from "./Pitch";
 import type { CurrentTeam, Plan } from "./types";
 import type { EditBody } from "./PlanEditActions";
+import type { Insight } from "./ReplaceModal";
 
 export function getTeamChanges(current: CurrentTeam, proposed: Plan) {
   const changes = new Map<number, string[]>();
@@ -20,7 +21,7 @@ export function getTeamChanges(current: CurrentTeam, proposed: Plan) {
   return changes;
 }
 
-export function TeamComparison({ current, proposed, players = [], onEdit, busy = false }: { current: CurrentTeam; proposed: Plan; players?: SearchPlayer[]; onEdit?: (body: EditBody) => void; busy?: boolean }) {
+export function TeamComparison({ current, proposed, players = [], insights, onEdit, busy = false }: { current: CurrentTeam; proposed: Plan; players?: SearchPlayer[]; insights?: Record<string, Insight>; onEdit?: (body: EditBody) => void; busy?: boolean }) {
   const [phoneView, setPhoneView] = useState<"current" | "proposed">(() => {
     try { return window.sessionStorage.getItem("fpl-team-view") === "current" ? "current" : "proposed"; }
     catch { return "proposed"; }
@@ -48,7 +49,7 @@ export function TeamComparison({ current, proposed, players = [], onEdit, busy =
     <p id="pitch-edit-guidance" className="sr-only">{editHint}</p>
     <div className="team-pitches">
       <div className={`comparison-side current-side${phoneView === "current" ? " phone-active" : ""}`}><h3 title={editHint} aria-describedby="pitch-edit-guidance">Current</h3><Pitch label="Current team" xi={current.xi} bench={current.bench} captain={current.captain} vice={current.vice_captain} players={players} changes={changes} /></div>
-      <div className={`comparison-side proposed-side${phoneView === "proposed" ? " phone-active" : ""}`}><h3 title={editHint} aria-describedby="pitch-edit-guidance">Proposed</h3><Pitch label="Proposed team" xi={proposed.xi} bench={proposed.bench} captain={proposed.captain.id} vice={proposed.vice_captain.id} players={players} changes={changes} editable={!busy} plan={proposed} onEdit={onEdit} /></div>
+      <div className={`comparison-side proposed-side${phoneView === "proposed" ? " phone-active" : ""}`}><h3 title={editHint} aria-describedby="pitch-edit-guidance">Proposed</h3><Pitch label="Proposed team" xi={proposed.xi} bench={proposed.bench} captain={proposed.captain.id} vice={proposed.vice_captain.id} players={players} insights={insights} changes={changes} editable={!busy} plan={proposed} onEdit={onEdit} /></div>
     </div>
   </CollapsibleSection>;
 }

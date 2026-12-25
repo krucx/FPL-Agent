@@ -5,6 +5,7 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import json
+import logging
 import os
 import subprocess
 import tempfile
@@ -19,6 +20,7 @@ from typing import Any, Literal, Protocol
 import httpx
 from opentelemetry import trace
 
+from fpl_agent.chips.model import TRANSFER_CHIPS, label
 from fpl_agent.plan import OwnedPlayer, Team
 
 AUTHORITY = os.getenv("FPL_OIDC_AUTHORITY", "https://account.premierleague.com/as")
@@ -34,6 +36,10 @@ TOKEN_SAFETY_MARGIN = 60
 TOKEN_RETRY_DELAYS = (0.1, 0.3)
 _token_mutex = threading.Lock()
 _access_token_cache: dict[tuple[str, str, object], tuple[object, str, float]] = {}
+log = logging.getLogger(__name__)
+# A chip FPL shows for this Gameweek: "active" until the Deadline, then "played".
+CHIP_USED_STATUSES = frozenset({"active", "played"})
+REFUSAL_REASON_LIMIT = 200
 
 
 @contextmanager
@@ -430,20 +436,23 @@ class SignedInTeam:
 
     @property
     def used_chips(self) -> list[dict[str, Any]]:
-        used: list[dict[str, Any]] = []
-        for chip in self.document.get("chips", []):
-            if chip.get("status_for_entry") != "played":
-                continue
-            events = chip.get("played_by_entry")
-            if events is not None:
-                if not isinstance(events, list) or not events:
-                    raise ValueError("played chip is missing played_by_entry Gameweeks")
-                used.extend({"name": chip["name"], "event": event} for event in events)
-            elif chip.get("event") is not None:
-                used.append({"name": chip["name"], "event": chip["event"]})
-            else:
-                raise ValueError("played chip is missing its Gameweek")
-        return used
+        """Every chip FPL shows as played, or active for the current Gameweek."""
+        return [
+            {"name": chip["name"], "event": event}
+            for chip in self.document.get("chips", [])
+            if chip.get("status_for_entry") in CHIP_USED_STATUSES
+            for event in _chip_events(chip)
+        ]
+
+    @property
+    def active_chips(self) -> list[dict[str, Any]]:
+        """Chips played for the current Gameweek; public history lists them after the Deadline."""
+        return [
+            {"name": chip["name"], "event": event}
+            for chip in self.document.get("chips", [])
+            if chip.get("status_for_entry") == "active"
+            for event in _chip_events(chip)
+        ]
 
     def as_review_team(self) -> tuple[Team, int | None, int | None]:
         picks = self.document["picks"]
@@ -459,6 +468,42 @@ class SignedInTeam:
             next((int(p["element"]) for p in picks if p.get("is_captain")), None),
             next((int(p["element"]) for p in picks if p.get("is_vice_captain")), None),
         )
+
+
+def _chip_events(chip: Mapping[str, Any]) -> list[Any]:
+    events = chip.get("played_by_entry")
+    if events is not None:
+        if not isinstance(events, list) or not events:
+            raise ValueError("played chip is missing played_by_entry Gameweeks")
+        return events
+    if chip.get("event") is not None:
+        return [chip["event"]]
+    raise ValueError("played chip is missing its Gameweek")
+
+
+def _refusal(action: str, response: httpx.Response) -> ApplyError:
+    """FPL refused a write: its own reason, trimmed, in the message and the log."""
+    try:
+        reason = " ".join(_strings(response.json()))
+    except ValueError:
+        reason = response.text
+    reason = " ".join(reason.split())
+    if len(reason) > REFUSAL_REASON_LIMIT:
+        reason = reason[: REFUSAL_REASON_LIMIT - 1] + "…"
+    log.warning("%s refused (HTTP %s): %s", action, response.status_code, reason or "no reason")
+    detail = f": {reason}" if reason else ""
+    return ApplyError(f"{action} failed (HTTP {response.status_code}){detail}")
+
+
+def _strings(value: Any) -> Iterator[str]:
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, Mapping):
+        for item in value.values():
+            yield from _strings(item)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _strings(item)
 
 
 class FplAccountReader:
@@ -561,7 +606,7 @@ class FplAccountReader:
                 },
             )
             if response.status_code not in {200, 202}:
-                raise ApplyError(f"FPL picks save failed (HTTP {response.status_code})")
+                raise _refusal("FPL picks save", response)
         except ApplyError:
             raise
         except (httpx.HTTPError, ValueError, TypeError) as error:
@@ -586,9 +631,13 @@ def cross_check_used_chips(
         from_team = used_chips_from_my_team(team)
         if history is None:
             return from_team
+        # Public history lists a chip played for the current Gameweek only after its Deadline.
+        active = {(str(chip["name"]), int(chip["event"])) for chip in team.active_chips}
         from_history = [(str(chip["name"]), int(chip["event"])) for chip in history]
-        team_records = sorted((chip.name, chip.event) for chip in from_team)
-        if team_records != sorted(from_history):
+        team_records = sorted(
+            (c.name, c.event) for c in from_team if (c.name, c.event) not in active
+        )
+        if team_records != sorted(r for r in from_history if r not in active):
             return None
         return from_team
     except (KeyError, TypeError, ValueError):
@@ -671,6 +720,20 @@ class PlanApplier:
                 readback="mismatch",
                 differences=tuple(team_differences(plan, before, chip=chip)),
             )
+        # A transfer chip FPL does not show yet: the owner plays it on FPL's transfers page.
+        # Transfers are never sent without it, and a lineup that already matches is not re-sent.
+        if (
+            chip is not None
+            and chip in TRANSFER_CHIPS
+            and not _chip_played(before, chip, plan.gameweek)
+            and (remaining or not _lineup_differences(plan, before, chip))
+        ):
+            return ApplyOutcome(
+                False,
+                f"{_play_on_transfers_page(chip)} Nothing was sent.",
+                readback="mismatch",
+                differences=tuple(team_differences(plan, before, chip=chip)),
+            )
         if remaining and not (self.transfers_write_verified and self.transfer_writer):
             return ApplyOutcome(
                 False,
@@ -679,12 +742,15 @@ class PlanApplier:
                 readback="mismatch",
                 differences=tuple(team_differences(plan, before, chip=chip)),
             )
-        played = chip is not None and _chip_played(before, chip, plan.gameweek)
+        positions = _positions(before)
+        # A team chip is sent with every lineup save, even when active: saving with no chip could
+        # cancel it. A transfer chip never is: FPL plays it with transfers, not with the lineup.
+        lineup_chip = None if chip in TRANSFER_CHIPS else chip
         try:
             if remaining and self.transfer_writer is not None:
                 self.transfer_writer.write(before.entry_id, _with_transfers(plan, remaining), team)
             self.reader.save_picks(
-                before.entry_id, picks_payload(plan, chip=None if played else chip)
+                before.entry_id, picks_payload(plan, chip=lineup_chip, positions=positions)
             )
         except ApplyError as error:
             return self._read_back(plan, before.entry_id, chip, sent_error=str(error))
@@ -705,9 +771,12 @@ class PlanApplier:
             )
         differences = team_differences(plan, after, chip=chip)
         if differences:
+            suffix = ""
+            if chip in TRANSFER_CHIPS and not _chip_played(after, chip, plan.gameweek):
+                suffix = f" {_play_on_transfers_page(chip)}"
             return ApplyOutcome(
                 False,
-                f"{prefix}FPL read-back differs from the approved Plan.",
+                f"{prefix}FPL read-back differs from the approved Plan.{suffix}",
                 sent=True,
                 readback="mismatch",
                 differences=tuple(differences),
@@ -717,7 +786,16 @@ class PlanApplier:
         )
 
 
-def picks_payload(plan: Any, *, chip: str | None = None) -> dict[str, Any]:
+def picks_payload(
+    plan: Any, *, chip: str | None = None, positions: Mapping[int, int] | None = None
+) -> dict[str, Any]:
+    """The lineup save. With every player's position (FPL `element_type`), the XI is sent
+    grouped GK, DEF, MID, FWD as FPL keeps it, in the Plan's order within each group, and the
+    bench goalkeeper first. The Plan itself is not reordered."""
+    xi, bench = list(plan.starting_xi), list(plan.bench)
+    if positions is not None and all(p in positions for p in (*xi, *bench)):
+        xi.sort(key=lambda p: positions[p])
+        bench.sort(key=lambda p: positions[p] != GOALKEEPER)
     picks = [
         {
             "element": player_id,
@@ -725,9 +803,31 @@ def picks_payload(plan: Any, *, chip: str | None = None) -> dict[str, Any]:
             "is_captain": player_id == plan.captain,
             "is_vice_captain": player_id == plan.vice_captain,
         }
-        for position, player_id in enumerate((*plan.starting_xi, *plan.bench), start=1)
+        for position, player_id in enumerate((*xi, *bench), start=1)
     ]
     return {"chip": chip, "picks": picks}
+
+
+GOALKEEPER = 1
+
+
+def _positions(current: SignedInTeam) -> dict[int, int] | None:
+    """Each player's position (`element_type`) from the my-team read. A player still to be
+    bought is not in it, so the save then keeps the Plan's order."""
+    try:
+        return {
+            int(p["element"]): int(p["element_type"]) for p in current.document.get("picks", [])
+        }
+    except (KeyError, TypeError, ValueError):
+        return None
+
+
+def _lineup_differences(plan: Any, current: SignedInTeam, chip: str | None) -> list[str]:
+    return team_differences(plan, current, chip=None if chip in TRANSFER_CHIPS else chip)
+
+
+def _play_on_transfers_page(chip: str) -> str:
+    return f"The app cannot play the {label(chip)}: play it on FPL's transfers page."
 
 
 def remaining_transfers(plan: Any, team: Any, current: SignedInTeam) -> tuple[Any, ...] | None:
@@ -747,8 +847,6 @@ def remaining_transfers(plan: Any, team: Any, current: SignedInTeam) -> tuple[An
 
 def team_differences(plan: Any, current: SignedInTeam, *, chip: str | None) -> list[str]:
     """Everything FPL still shows differently from the approved Plan, in checklist order."""
-    from fpl_agent.chips import label
-
     names: dict[int, str] = dict(plan.names)
     for t in plan.transfers:
         names.setdefault(t.out_id, t.out_name)
@@ -796,13 +894,15 @@ def team_differences(plan: Any, current: SignedInTeam, *, chip: str | None) -> l
         held = f" (FPL has {name(vice)})" if vice is not None else ""
         differences.append(f"Vice-captain should be {name(plan.vice_captain)}{held}.")
     if chip is not None and not _chip_played(current, chip, plan.gameweek):
-        differences.append(f"Play {label(chip)}.")
+        where = " on FPL's transfers page" if chip in TRANSFER_CHIPS else ""
+        differences.append(f"Play {label(chip)}{where}.")
     return differences
 
 
 def _chip_played(current: SignedInTeam, chip: str, gameweek: int) -> bool:
+    """FPL shows the chip active or played for this Gameweek; an earlier use does not count."""
     for item in current.document.get("chips", []):
-        if item.get("name") != chip or item.get("status_for_entry") != "played":
+        if item.get("name") != chip or item.get("status_for_entry") not in CHIP_USED_STATUSES:
             continue
         events = item.get("played_by_entry") or [item.get("event")]
         if gameweek in events:
@@ -844,7 +944,7 @@ class CommunityTransferWriter:
                 },
             )
             if response.status_code not in {200, 202}:
-                raise ApplyError(f"FPL transfer save failed (HTTP {response.status_code})")
+                raise _refusal("FPL transfer save", response)
         except ApplyError:
             raise
         except (httpx.HTTPError, ValueError, TypeError) as error:

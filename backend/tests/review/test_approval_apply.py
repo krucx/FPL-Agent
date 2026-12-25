@@ -49,6 +49,7 @@ class FakeAccount:
         self.reads = 0
         self.read_error: Exception | None = None
         self.crash_on_save: BaseException | None = None
+        self.save_error: ApplyError | None = None
 
     def my_team(self, _team_id=None) -> SignedInTeam:
         self.reads += 1
@@ -58,6 +59,8 @@ class FakeAccount:
 
     def save_picks(self, _team_id, payload) -> None:
         self.saved.append(payload)
+        if self.save_error is not None:
+            raise self.save_error
         prices = {p["element"]: p["selling_price"] for p in self.doc["picks"]}
         self.doc["picks"] = [{**p, "selling_price": prices[p["element"]]} for p in payload["picks"]]
         if payload["chip"]:
@@ -306,6 +309,46 @@ def _expected_picks(view: dict) -> dict:
             for position, pid in enumerate(order, start=1)
         ],
     }
+
+
+def test_an_apply_left_incomplete_with_an_active_wildcard_verifies_on_check_after_a_restart(
+    client, account, tmp_path, monkeypatch
+):
+    recommend_chip(monkeypatch, "wildcard")
+    client.app.state.review.invalidate()  # type: ignore[attr-defined]
+    pid = client.get("/api/review").json()["plan"]["id"]
+    approved = client.post(f"/api/plans/{pid}/approve", json={"play_chip": True}).json()
+    assert approved["chip"]["name"] == "wildcard"
+    expected = _expected_picks(approved)["picks"]
+    prices = {p["id"]: p["now_cost"] for p in players()}
+    # The owner played the Wildcard and made the transfers by hand; captains are still to set.
+    account.doc["chips"] = [
+        {"name": "wildcard", "status_for_entry": "active", "played_by_entry": [GW],
+         "chip_type": "transfer", "is_pending": False},
+        {"name": "freehit", "status_for_entry": "played", "played_by_entry": [GW - 3],
+         "chip_type": "transfer", "is_pending": False},
+    ]  # fmt: skip
+    account.doc["picks"] = [
+        {**p, "selling_price": prices[p["element"]], "is_captain": False, "is_vice_captain": False}
+        for p in expected
+    ]
+    account.save_error = ApplyError("FPL picks save failed (HTTP 400)")
+    failed = client.post("/api/apply/confirm", json={"plan_id": pid, "confirm": True}).json()
+    assert failed["phase"] == "incomplete"
+    assert [payload["chip"] for payload in account.saved] == [None]
+    assert not any("Wildcard" in d for d in failed["outcome"]["differences"])
+    # The owner set the captains by hand; the app restarts.
+    account.save_error = None
+    account.doc["picks"] = [{**p, "selling_price": prices[p["element"]]} for p in expected]
+    restarted = app_for(tmp_path, account)
+    assert restarted.get("/api/apply").json()["phase"] == "incomplete"
+
+    checked = restarted.post("/api/apply/check", json={"plan_id": pid}).json()
+
+    assert checked["phase"] == "verified" and checked["outcome"]["differences"] == []
+    assert len(account.saved) == 1  # no new write, and no new Approval
+    event = json.loads((tmp_path / "apply-events.jsonl").read_text().splitlines()[-1])
+    assert event["success"] is True and event["plan_id"] == pid
 
 
 # ---- Restart during a write -------------------------------------------------------------------

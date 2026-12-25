@@ -192,6 +192,25 @@ def test_a_used_chip_is_never_recommended():
     assert "wildcard" not in by_name(report)
 
 
+def test_a_wildcard_active_on_fpl_this_gameweek_is_not_offered_again():
+    from fpl_agent.applier import SignedInTeam, cross_check_used_chips
+
+    players = owned_players(universe())
+    for p in players:
+        if p["id"] in (10, 20, 31, 41):
+            p.update(status="i", chance_of_playing_next_round=0)
+    active = {"name": "wildcard", "status_for_entry": "active", "played_by_entry": [GW],
+              "chip_type": "transfer", "is_pending": False}  # fmt: skip
+    # Public history lists the Wildcard only after the Deadline.
+    used = cross_check_used_chips(SignedInTeam(789, {"chips": [active]}), [])
+    assert used is not None
+
+    report = advise(snap_with(players), team(), used)
+
+    assert "wildcard" not in by_name(report)
+    assert report.recommended is None or report.recommended.name != "wildcard"
+
+
 def test_a_chip_on_its_last_window_gameweek_is_played_rather_than_lost():
     s = snap_with(chips=[chip("bboost", 1, GW)])
     a = by_name(advise(s, team(), []))["bboost"]

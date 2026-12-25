@@ -1,5 +1,6 @@
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { expect, test, vi } from "vitest";
 import type { Player as SearchPlayer } from "../players/search";
 import { p, review } from "./fixtures";
@@ -163,4 +164,20 @@ test("a player without insights never shows the players-index projection under t
   expect(row.textContent).not.toContain("8.4");
   expect(within(row).getByText("Projected points").nextElementSibling?.textContent).toBe("–");
   expect(names(dialog).at(-1)).toBe("No Insight");
+});
+
+test("focus returns to the button that opened it after Escape", async () => {
+  const user = userEvent.setup();
+  function Host() {
+    const [shown, setShown] = useState(false);
+    return <><button onClick={() => setShown(true)}>Replace Palmer</button>
+      {shown && <ReplaceModal outgoing={outgoing} plan={plan} players={players} insights={insights} onPick={vi.fn()} onClose={() => setShown(false)} />}</>;
+  }
+  render(<Host />);
+  const opener = screen.getByRole("button", { name: "Replace Palmer" });
+  await user.click(opener);
+  await screen.findByRole("dialog");
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(document.activeElement).toBe(opener);
 });

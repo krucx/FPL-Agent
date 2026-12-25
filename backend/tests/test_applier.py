@@ -750,3 +750,198 @@ def test_read_back_differences_name_exactly_what_is_left():
         "Captain should be PlayerA (FPL has PlayerC).",
         "Play Bench Boost.",
     ]
+
+
+# ---- Chips already played on FPL, and the lineup save -----------------------------------------
+
+# The real my-team chip shape (fake IDs): the Plan's Gameweek is 15. FPL shows a chip played for
+# the current Gameweek as "active" until the Deadline, and earlier ones as "played".
+ACTIVE_WILDCARD = {
+    "name": "wildcard",
+    "status_for_entry": "active",
+    "played_by_entry": [15],
+    "chip_type": "transfer",
+    "is_pending": False,
+}
+EARLIER_CHIPS = [
+    {"name": "freehit", "status_for_entry": "played", "played_by_entry": [12],
+     "chip_type": "transfer", "is_pending": False},
+    {"name": "bboost", "status_for_entry": "played", "played_by_entry": [6],
+     "chip_type": "team", "is_pending": False},
+    {"name": "3xc", "status_for_entry": "played", "played_by_entry": [3],
+     "chip_type": "team", "is_pending": False},
+]  # fmt: skip
+# GK 1 and 12; DEF 2-5 and 13; MID 6-9 and 14; FWD 10, 11 and 15.
+ELEMENT_TYPES = {1: 1, 12: 1, 13: 2, 14: 3, 15: 4}
+ELEMENT_TYPES |= {i: 2 for i in range(2, 6)} | {i: 3 for i in range(6, 10)} | {10: 4, 11: 4}
+
+
+def _typed_picks(order: list[int], captain: int, vice: int) -> list[dict]:
+    return [
+        {**p, "element_type": ELEMENT_TYPES[p["element"]]} for p in _picks(order, captain, vice)
+    ]
+
+
+class ChipReader(ScriptedReader):
+    """A fake FPL that, like FPL, groups the saved XI by position and keeps chip state."""
+
+    def __init__(self, picks: list[dict], chips: list[dict]) -> None:
+        super().__init__(picks)
+        self.doc["chips"] = chips
+
+    def save_picks(self, _team_id, payload) -> None:
+        self.saved.append(payload)
+        self.doc["picks"] = [
+            {**pick, "selling_price": 50, "element_type": ELEMENT_TYPES[pick["element"]]}
+            for pick in payload["picks"]
+        ]
+        if payload["chip"]:
+            self.doc["chips"] = [c for c in self.doc["chips"] if c["name"] != payload["chip"]] + [
+                {"name": payload["chip"], "status_for_entry": "active", "played_by_entry": [15]}
+            ]
+
+
+def _order(payload: dict) -> list[int]:
+    picks = sorted(payload["picks"], key=lambda p: p["position"])
+    assert [p["position"] for p in picks] == list(range(1, 16))
+    return [p["element"] for p in picks]
+
+
+def test_an_active_wildcard_counts_as_played_for_its_gameweek():
+    picks = _typed_picks(list(range(1, 16)), 1, 2)
+    chips = [*EARLIER_CHIPS, ACTIVE_WILDCARD]
+    team = SignedInTeam(789, {"picks": picks, "transfers": {"bank": 8}, "chips": chips})
+
+    assert team_differences(_plan(), team, chip="wildcard") == []
+
+
+def test_an_active_wildcard_with_a_matching_team_sends_nothing_and_verifies():
+    reader = ChipReader(_typed_picks(list(range(1, 16)), 1, 2), [*EARLIER_CHIPS, ACTIVE_WILDCARD])
+
+    outcome = PlanApplier(reader, dry_run=False).apply(_plan(), team=STARTING, chip="wildcard")  # type: ignore[arg-type]
+
+    assert outcome.success and not outcome.sent and outcome.readback == "matched"
+    assert reader.saved == []
+
+
+def test_an_active_wildcard_with_another_lineup_saves_it_once_without_the_chip():
+    # The owner played the Wildcard and made the transfers; lineup, captains and bench differ.
+    reader = ChipReader(
+        _typed_picks([1, 2, 3, 4, 13, 6, 7, 8, 14, 10, 15, 12, 5, 9, 11], 7, 8),
+        [*EARLIER_CHIPS, ACTIVE_WILDCARD],
+    )
+
+    outcome = PlanApplier(reader, dry_run=False).apply(_plan(), team=STARTING, chip="wildcard")  # type: ignore[arg-type]
+
+    assert outcome.success and outcome.sent and outcome.readback == "matched", outcome
+    assert len(reader.saved) == 1
+    payload = reader.saved[0]
+    assert payload["chip"] is None
+    assert _order(payload) == list(range(1, 16))
+    captain = [p["element"] for p in payload["picks"] if p["is_captain"]]
+    vice = [p["element"] for p in payload["picks"] if p["is_vice_captain"]]
+    assert (captain, vice) == ([1], [2])
+
+
+def test_the_xi_is_saved_grouped_by_position_in_the_plans_order_within_each_group():
+    plan = _plan(xi=(1, 2, 3, 4, 6, 7, 8, 10, 9, 11, 5), bench=(12, 14, 13, 15))
+    reader = ChipReader(_typed_picks(list(range(1, 16)), 3, 2), [])
+
+    PlanApplier(reader, dry_run=False).apply(plan, team=STARTING)  # type: ignore[arg-type]
+
+    assert _order(reader.saved[0]) == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 13, 15]
+    assert plan.starting_xi == (1, 2, 3, 4, 6, 7, 8, 10, 9, 11, 5)  # the Plan is unchanged
+
+
+def test_the_bench_goalkeeper_is_saved_twelfth():
+    plan = _plan(bench=(13, 12, 14, 15))
+    reader = ChipReader(_typed_picks(list(range(1, 16)), 3, 2), [])
+
+    PlanApplier(reader, dry_run=False).apply(plan, team=STARTING)  # type: ignore[arg-type]
+
+    assert _order(reader.saved[0])[11:] == [12, 13, 14, 15]
+
+
+def test_a_wildcard_played_in_an_earlier_gameweek_does_not_count():
+    earlier = {**ACTIVE_WILDCARD, "status_for_entry": "played", "played_by_entry": [4]}
+    picks = _typed_picks(list(range(1, 16)), 1, 2)
+    team = SignedInTeam(789, {"picks": picks, "transfers": {"bank": 8}, "chips": [earlier]})
+
+    assert team_differences(_plan(), team, chip="wildcard") == [
+        "Play Wildcard on FPL's transfers page."
+    ]
+
+
+def test_an_inactive_transfer_chip_is_never_sent_with_the_lineup():
+    reader = ChipReader(_typed_picks(list(range(1, 16)), 3, 2), EARLIER_CHIPS[1:])
+
+    outcome = PlanApplier(reader, dry_run=False).apply(_plan(), team=STARTING, chip="wildcard")  # type: ignore[arg-type]
+
+    assert [p["chip"] for p in reader.saved] == [None]
+    assert not outcome.success and outcome.sent
+    assert outcome.differences == ("Play Wildcard on FPL's transfers page.",)
+    assert "transfers page" in outcome.message
+
+
+def test_an_inactive_transfer_chip_with_transfers_left_sends_nothing():
+    plan = _plan(
+        transfers=(Transfer(15, "PlayerO", 50, 18, "PlayerR", 50, 1),), bench=(12, 13, 14, 18)
+    )
+    reader = ChipReader(_picks(list(range(1, 16)), 1, 2), [])
+
+    outcome = PlanApplier(reader, dry_run=False).apply(plan, team=STARTING, chip="freehit")  # type: ignore[arg-type]
+
+    assert reader.saved == [] and not outcome.sent and not outcome.success
+
+
+@pytest.mark.parametrize("active", [False, True])
+def test_bench_boost_is_sent_with_the_lineup_whether_or_not_it_is_active(active):
+    chips = [{"name": "bboost", "status_for_entry": "active", "played_by_entry": [15],
+              "chip_type": "team", "is_pending": False}] if active else []  # fmt: skip
+    reader = ChipReader(_typed_picks(list(range(1, 16)), 3, 2), chips)
+
+    outcome = PlanApplier(reader, dry_run=False).apply(_plan(), team=STARTING, chip="bboost")  # type: ignore[arg-type]
+
+    assert [p["chip"] for p in reader.saved] == ["bboost"]
+    assert outcome.success and outcome.readback == "matched"
+
+
+def test_an_active_bench_boost_with_a_matching_team_sends_nothing():
+    chips = [{"name": "bboost", "status_for_entry": "active", "played_by_entry": [15]}]
+    reader = ChipReader(_typed_picks(list(range(1, 16)), 1, 2), chips)
+
+    outcome = PlanApplier(reader, dry_run=False).apply(_plan(), team=STARTING, chip="bboost")  # type: ignore[arg-type]
+
+    assert outcome.success and reader.saved == []
+
+
+def test_an_active_chip_is_used_and_public_history_without_it_still_agrees():
+    team = SignedInTeam(789, {"chips": [*EARLIER_CHIPS, ACTIVE_WILDCARD]})
+    earlier = [{"name": "freehit", "event": 12}, {"name": "bboost", "event": 6},
+               {"name": "3xc", "event": 3}]  # fmt: skip
+
+    expected = [("freehit", 12), ("bboost", 6), ("3xc", 3), ("wildcard", 15)]
+    for history in (None, earlier, [*earlier, {"name": "wildcard", "event": 15}]):
+        used = cross_check_used_chips(team, history)
+        assert used is not None and sorted((c.name, c.event) for c in used) == sorted(expected)
+    assert cross_check_used_chips(team, earlier[1:]) is None  # a played chip still disagrees
+
+
+def test_a_refused_picks_save_reports_fpls_reason_without_the_token(caplog):
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("openid-configuration"):
+            return httpx.Response(200, json={"token_endpoint": "https://issuer.test/token"})
+        if request.url.path == "/token":
+            return httpx.Response(200, json={"access_token": "secret-access", "refresh_token": "r"})
+        return httpx.Response(400, json={"non_field_errors": ["Invalid " + "x" * 600]})
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as http:
+        reader = FplAccountReader(MemoryTokenStore(), authority="https://issuer.test", http=http)
+        with caplog.at_level("WARNING"), pytest.raises(ApplyError) as raised:
+            reader.save_picks(789, {"chip": None, "picks": []})
+
+    message = str(raised.value)
+    assert message.startswith("FPL picks save failed (HTTP 400): ")
+    assert "Invalid" in message and len(message) < 400
+    assert "Invalid" in caplog.text
+    assert "secret-access" not in message + caplog.text and "Bearer" not in caplog.text

@@ -63,6 +63,10 @@ class ChipError(ValueError):
     """The chip confirmation does not match what the Plan recommends."""
 
 
+class ApprovalBudgetError(ValueError):
+    """The saved Plan has a negative Bank after."""
+
+
 class StalePlanError(Exception):
     def __init__(self, reasons: list[str], found: dict[str, Any] | None = None) -> None:
         self.reasons = reasons
@@ -967,10 +971,6 @@ class ReviewService:
         # An existing squad's budget comes from its bank and actual sales. Keeping an owned
         # player costs nothing, even if price rises have taken the squad over the starting budget.
         bank = rec.team.bank + sum(t.sell_price - t.buy_price for t in transfers)
-        if bank < 0:
-            raise EditError(
-                f"the transfer is unaffordable; it exceeds your bank by £{abs(bank) / 10:.1f}m"
-            )
         count = len(transfers)
         is_no_hit = (rec.chip or "").lower().replace("_", " ") in {
             "wildcard",
@@ -1031,9 +1031,14 @@ class ReviewService:
             plan, projected_points=projected, net_gain=projected - plan.keep_points - plan.hit_cost
         )
 
-    def check_chip(self, plan_id: str, play_chip: bool) -> None:
-        """Refuse an Approval whose Chip confirmation does not match the Plan (no FPL read)."""
+    def check_approval(self, plan_id: str, play_chip: bool) -> None:
+        """Validate the saved Plan's Bank after and Chip confirmation without reading FPL."""
         rec = self._record(plan_id)
+        if rec.plan.bank_after < 0:
+            amount = f"£{-rec.plan.bank_after / 10:.1f}m"
+            raise ApprovalBudgetError(
+                f"{amount} over budget: replace players to free at least {amount}"
+            )
         if play_chip and rec.chip is None:
             raise ChipError("no chip is recommended for this Plan, so there is none to play")
         if rec.chip is not None and not play_chip:
@@ -1058,7 +1063,7 @@ class ReviewService:
         outside the review lock either way. `gate(gameweek)` runs after validation and before
         anything is recorded; it raises to refuse the Approval.
         """
-        self.check_chip(plan_id, play_chip)
+        self.check_approval(plan_id, play_chip)
         reasons = self.upstream_reasons(plan_id, include_team=True, current=current)
         with self._state_lock:
             rec = self._record(plan_id)

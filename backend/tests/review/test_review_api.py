@@ -525,21 +525,54 @@ def test_manual_transfer_can_cancel_a_sale_above_the_starting_budget(tmp_path):
     assert response.json()["bank_after"] == 0
 
 
-def test_manual_transfer_rejects_unaffordable_move_without_mutating_plan(tmp_path):
+def test_manual_transfer_saves_a_plan_with_negative_bank_after(tmp_path):
     players = [dict(p, now_cost=120) if p["id"] == 78 else p for p in owned_players(universe())]
     write_data(tmp_path, players)
+    finish_run(tmp_path, SnapshotStore(tmp_path).latest(), lambda: TEST_NOW)
     client = TestClient(create_app(tmp_path), base_url="http://localhost")
     plan = open_review(client)["plan"]
     response = client.post(
         f"/api/plans/{plan['id']}/edit", json={"transfer": {"out": 87, "in": 78}}
     )
-    assert response.status_code == 422
-    assert "unaffordable" in response.json()["detail"]
-    assert open_review(client)["plan"]["id"] == plan["id"]
+    assert response.status_code == 200, response.text
+    edited = response.json()
+    assert edited["bank_after"] == -55
+    assert edited["grounding_valid"] is True
+    assert edited["transfers"][0]["in"]["id"] == 78
+    assert open_review(client)["plan"] == edited
+    reopened = TestClient(create_app(tmp_path), base_url="http://localhost")
+    assert open_review(reopened)["plan"] == edited
+
+
+@pytest.mark.parametrize(
+    "price, bank_after, status", [(120, -55, 422), (65, 0, 200)], ids=["negative-bank", "zero-bank"]
+)
+def test_approval_checks_the_bank_after_a_manual_transfer(tmp_path, price, bank_after, status):
+    players = [dict(p, now_cost=price) if p["id"] == 78 else p for p in owned_players(universe())]
+    write_data(tmp_path, players)
+    finish_run(tmp_path, SnapshotStore(tmp_path).latest(), lambda: TEST_NOW)
+    client = TestClient(create_app(tmp_path), base_url="http://localhost")
+    plan = open_review(client)["plan"]
+    edit = client.post(f"/api/plans/{plan['id']}/edit", json={"transfer": {"out": 87, "in": 78}})
+    assert edit.status_code == 200, edit.text
+    edited = edit.json()
+    assert edited["bank_after"] == bank_after
+
+    approval = client.post(f"/api/plans/{edited['id']}/approve")
+
+    assert approval.status_code == status, approval.text
+    if bank_after < 0:
+        detail = "£5.5m over budget: replace players to free at least £5.5m"
+        assert approval.json()["detail"] == detail
+        assert client.get("/api/apply").status_code == 404
+        assert open_review(client)["plan"] == edited
+    else:
+        assert approval.json()["plan_id"] == edited["id"]
+        assert client.get("/api/apply").json()["plan_id"] == edited["id"]
 
 
 @pytest.mark.usefixtures("accepted_target")
-def test_manual_transfer_rejects_three_from_one_club_without_mutating_plan(client):
+def test_manual_transfer_rejects_four_from_one_club_without_mutating_plan(client):
     plan = open_review(client)["plan"]
     response = client.post(
         f"/api/plans/{plan['id']}/edit", json={"transfer": {"out": 77, "in": 38}}

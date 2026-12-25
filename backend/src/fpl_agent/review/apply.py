@@ -37,6 +37,7 @@ from fpl_agent.chips import label
 from fpl_agent.fpl_client import FplApiError, FplRateLimited
 from fpl_agent.plan import OwnedPlayer, Plan, Team
 from fpl_agent.review.service import (
+    ApprovalBudgetError,
     ChipError,
     CurrentFpl,
     ReviewService,
@@ -103,7 +104,7 @@ def action_message(error: BaseException) -> str:
         return fpl_unreadable_message(error)
     if isinstance(error, StalePlanError | ApprovalInvalid):
         return "This Plan no longer fits FPL's latest data: " + "; ".join(error.reasons) + "."
-    if isinstance(error, ApplyConflict | ChipError | ApplyError):
+    if isinstance(error, ApplyConflict | ApprovalBudgetError | ChipError | ApplyError):
         return str(error)
     return f"It stopped unexpectedly ({type(error).__name__})."
 
@@ -147,7 +148,7 @@ class ApplyService:
                 if started is not None:
                     # Apply of this revision has begun: keep its read-back and differences.
                     return self._view(started)
-            self._review.check_chip(plan_id, play_chip)
+            self._review.check_approval(plan_id, play_chip)
             current = self._review.read_current(plan_id, include_team=True, step=progress.step)
             progress.step(CHECKING_FIT)
             reasons = self._review.upstream_reasons(plan_id, current=current)

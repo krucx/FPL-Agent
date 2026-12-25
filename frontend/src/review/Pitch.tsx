@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from "react";
+import { useId, useRef, useState, type ReactNode } from "react";
 import type { CurrentTeam, Player, Plan } from "./types";
 import { availability, money, pts } from "./format";
 import { Avatar } from "../players/PlayerSearch";
@@ -78,9 +78,9 @@ function Card({ p, captain, vice, players, benchOrder, change, editable, instruc
   );
 }
 
-export function Pitch({ xi, bench, captain, vice, label, players = [], changes, editable = false, plan, onEdit }: {
+export function Pitch({ xi, bench, captain, vice, label, bankLine, players = [], changes, editable = false, plan, onEdit }: {
   xi: Player[]; bench: Player[]; captain: number | null; vice: number | null; label: string; players?: SearchPlayer[];
-  changes?: Map<number, string[]>; editable?: boolean; plan?: Plan; onEdit?: (body: EditBody) => void;
+  bankLine?: ReactNode; changes?: Map<number, string[]>; editable?: boolean; plan?: Plan; onEdit?: (body: EditBody) => void;
 }) {
   const rows = (["GK", "DEF", "MID", "FWD"] as const).map((pos) => xi.filter((p) => p.position === pos));
   const [dragSource, setDragSource] = useState<DragSource | null>(null);
@@ -189,6 +189,7 @@ export function Pitch({ xi, bench, captain, vice, label, players = [], changes, 
       {editable && <p className="sr-only" id={cardInstructionsId}>Press Space to pick up. Use an arrow key to choose a target, then press Space to drop. Press Escape to cancel.</p>}
       <p className={`drag-status${editable ? " editable" : ""}`} role={editable ? "status" : undefined}>{dragSource ? announcement : editable ? "Drag or tap a player to swap; drag C or V to change captain." : " "}</p>
       <p className="sr-only" aria-live="polite" aria-atomic="true">{announcement}</p>
+      {bankLine}
       <div className={`pitch${dragSource ? " has-active-drag" : ""}`}>
         {rows.map((row, i) => <div className="pitch-row" key={i}>
           <span className="position-label">{(["GK", "DEF", "MID", "FWD"] as const)[i]}</span>

@@ -20,6 +20,10 @@ function Card({ p, captain, vice, players, benchOrder, change, editable, instruc
   onTargetFocus?: (target: Player) => void; onCancel?: () => void; onDragEnd?: () => void; onMoveTarget?: (direction: -1 | 1) => void; onReplace?: (target: Player) => void;
 }) {
   const flag = availability(p);
+  const price = money(p.price);
+  const currentPrice = p.current_price != null && p.current_price !== p.price
+    ? `now ${money(p.current_price)}`
+    : null;
   const warningName = flag?.replace(/\s+(\d+)%$/, ", $1% chance of playing") ?? "";
   const warningClass = p.status === "d" ? "warning-doubtful" : ["i", "s", "u"].includes(p.status) ? "warning-severe" : "warning-neutral";
   const indexed = players.find((player) => player.id === p.id);
@@ -62,8 +66,12 @@ function Card({ p, captain, vice, players, benchOrder, change, editable, instruc
         data-edit-target={editable ? "true" : undefined} data-player-position={p.position} aria-grabbed={isSource || undefined}
         tabIndex={editable ? 0 : undefined} title={dropDecision && !dropDecision.legal ? dropDecision.reason : undefined}
         onKeyDown={onCardKeyDown} onFocus={editable ? () => onTargetFocus?.(p) : undefined}>
-      <div className="card-details" title={`${visual.full_name} · ${p.club} · ${money(p.price)}${p.news ? ` · ${p.news}` : ""}`}>
+      <div className="card-details" title={[visual.full_name, p.club, price, currentPrice, p.news].filter(Boolean).join(" · ")}>
         <span className="player-title"><Avatar player={visual} size="small" initialsCount={1} /><strong>{visual.web_name}</strong></span>
+        <span className="card-prices">
+          <span>{price}</span>
+          {currentPrice && <span className="card-current-price">{currentPrice}</span>}
+        </span>
       </div>
       <span className="card-key-info">{pts(p.projected_points)} pts</span>
       </div>

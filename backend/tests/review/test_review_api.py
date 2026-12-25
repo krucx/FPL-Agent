@@ -161,6 +161,91 @@ def test_plan_diff_has_transfers_prices_bank_hit_and_comparison(client):
     assert plan["id"]
 
 
+def test_pitch_prices_distinguish_owned_players_and_transfer_targets(tmp_path):
+    players = [
+        dict(p, now_cost={10: 48, 67: 68}.get(p["id"], p["now_cost"]))
+        for p in owned_players(universe()) + [STAR]
+    ]
+    write_data(tmp_path, players)
+    team_path = tmp_path / "team.json"
+    team = json.loads(team_path.read_text())
+    for p in team["players"]:
+        p["selling_price"] = {10: 45, 67: 65}.get(p["id"], p["selling_price"])
+    team_path.write_text(json.dumps(team))
+    client = TestClient(create_app(tmp_path), base_url="http://localhost")
+    original = open_review(client)["plan"]
+
+    edit = client.post(
+        f"/api/plans/{original['id']}/edit", json={"transfer": {"out": 67, "in": 99}}
+    )
+
+    assert edit.status_code == 200, edit.text
+    review = open_review(client)
+    current = {p["id"]: p for p in review["current_team"]["xi"] + review["current_team"]["bench"]}
+    proposed = {p["id"]: p for p in edit.json()["xi"] + edit.json()["bench"]}
+    assert (current[67]["price"], current[67]["current_price"]) == (65, 68)
+    assert 67 not in proposed
+    for pitch in (current, proposed):
+        assert (pitch[10]["price"], pitch[10]["current_price"]) == (45, 48)
+    assert (proposed[99]["price"], proposed[99]["current_price"]) == (65, 65)
+    assert 99 not in current
+    assert edit.json()["bank_after"] == 0
+
+
+def test_an_older_edited_approved_review_gets_current_prices_from_its_snapshot(tmp_path):
+    players = [
+        dict(p, now_cost={10: 48, 67: 68}.get(p["id"], p["now_cost"]))
+        for p in owned_players(universe()) + [STAR]
+    ]
+    write_data(tmp_path, players)
+    team_path = tmp_path / "team.json"
+    team = json.loads(team_path.read_text())
+    for p in team["players"]:
+        p["selling_price"] = {10: 45, 67: 65}.get(p["id"], p["selling_price"])
+    team_path.write_text(json.dumps(team))
+    finish_run(tmp_path, SnapshotStore(tmp_path).latest(), lambda: TEST_NOW)
+    client = TestClient(create_app(tmp_path), base_url="http://localhost")
+    original = open_review(client)["plan"]
+    edited = client.post(
+        f"/api/plans/{original['id']}/edit", json={"transfer": {"out": 67, "in": 99}}
+    ).json()
+    approved = client.post(f"/api/plans/{edited['id']}/approve")
+    assert approved.status_code == 200, approved.text
+    complete = open_review(client)
+    state_path = tmp_path / "review-state.json"
+    state = json.loads(state_path.read_text())
+
+    def strip(node):
+        if isinstance(node, dict):
+            node.pop("current_price", None)
+            for value in node.values():
+                strip(value)
+        elif isinstance(node, list):
+            for value in node:
+                strip(value)
+
+    for name in ("current_team", "plan"):
+        strip(state["review"][name])
+    state_path.write_text(json.dumps(state))
+
+    restarted_client = TestClient(create_app(tmp_path), base_url="http://localhost")
+    restarted = open_review(restarted_client)
+
+    assert restarted["current_team"] == complete["current_team"]
+    assert restarted["plan"] == complete["plan"]
+    assert restarted["plan"]["id"] == edited["id"]
+    assert restarted["plan"]["edited_by_owner"] is True
+    cards = restarted["current_team"]["xi"] + restarted["current_team"]["bench"]
+    assert {p["id"]: (p["price"], p["current_price"]) for p in cards}[67] == (65, 68)
+    plan_cards = restarted["plan"]["xi"] + restarted["plan"]["bench"]
+    assert {p["id"]: p["current_price"] for p in plan_cards}[99] == 65
+    assert (
+        restarted_client.post(f"/api/plans/{edited['id']}/edit", json={"undo": True}).status_code
+        == 200
+    )
+    assert restarted_client.post(f"/api/plans/{original['id']}/approve").status_code == 200
+
+
 def test_edit_can_choose_a_different_starting_xi_vice_captain(client):
     opened = open_review(client)
     plan = opened["plan"]

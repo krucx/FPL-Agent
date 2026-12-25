@@ -8,9 +8,9 @@ differences and needs another confirmation, and an unavailable read-back leaves 
 unverified so nothing can be retried blindly. The manual checklist is completed the same way:
 by a read-back that matches the approved Plan.
 
-Confirm Approval and the Apply confirmation each read FPL live once and compare it with the
-data the Plan was made or approved on; differences are shown and nothing is approved or written.
-Opening either stage shows what is stored and reads nothing.
+Confirm Approval and the Apply confirmation each read FPL live once. Apply checks that the
+approved changes still fit the live Bank before recording a write attempt. Opening either
+stage shows what is stored and reads nothing.
 """
 
 from __future__ import annotations
@@ -43,7 +43,9 @@ from fpl_agent.review.service import (
     ReviewService,
     StalePlanError,
     UnknownPlanError,
+    check_bank_after,
     plan_from_doc,
+    reprice_plan,
     same_team,
 )
 from fpl_agent.snapshot import StaleSnapshotError
@@ -279,7 +281,7 @@ class ApplyService:
                         "Read the FPL team back and review the remaining differences before "
                         "confirming again."
                     )
-                reasons = self._stored_reasons(checkpoint) or self._live_reasons(checkpoint)
+                reasons = self._stored_reasons(checkpoint)
                 if reasons:
                     self.withdraw()
                     raise ApprovalInvalid(reasons)
@@ -290,9 +292,11 @@ class ApplyService:
                     )
                 run_id = self._run().run_id
                 approval = checkpoint["approval"]
+                plan, team, signed = self._prepare_write(checkpoint, self._applier.read_team)
                 attempt: ApplyCheckpoint = {
                     **checkpoint,
                     "phase": "before_write",
+                    "live_bank_after": plan.bank_after,
                     "outcome": {
                         "status": "writing",
                         "message": "Writing to FPL. The result is checked by reading FPL back.",
@@ -306,7 +310,7 @@ class ApplyService:
                 progress.step(WRITING)
                 try:
                     result = self._applier.apply(
-                        _plan(approval), team=_team(approval), chip=approval["chip"]
+                        plan, team=team, chip=approval["chip"], before=signed
                     )
                 except Exception as error:  # the write may have reached FPL: stay unverified
                     result = ApplyOutcome(
@@ -397,7 +401,9 @@ class ApplyService:
             except ApplyError as error:
                 status, message, differences = "unavailable", str(error), []
             else:
-                differences = team_differences(_plan(approval), team, chip=approval["chip"])
+                plan = _plan(approval)
+                plan = replace(plan, bank_after=checkpoint.get("live_bank_after", plan.bank_after))
+                differences = team_differences(plan, team, chip=approval["chip"])
                 status = "mismatch" if differences else "matched"
                 message = (
                     "FPL still differs from the approved Plan."
@@ -456,45 +462,64 @@ class ApplyService:
             return ["The Plan changed after Approval."]
         return list(checkpoint.get("stale_reasons", []))
 
-    def _live_reasons(self, checkpoint: ApplyCheckpoint) -> list[str]:
-        """How FPL differs now from the data the Plan was approved on, from one live read.
-
-        The squad may have moved along the Plan (transfers made by hand), never away from it.
-        Differences found before Apply has begun are adopted by the review from the same read.
-        An FPL read that fails raises: the Approval is neither used nor withdrawn.
-        """
+    def _prepare_write(
+        self, checkpoint: ApplyCheckpoint, read_team: Callable[[], SignedInTeam]
+    ) -> tuple[Plan, Team, SignedInTeam]:
+        """Check the live squad, reprice outstanding transfers and keep that read for the write."""
         approval = checkpoint["approval"]
         plan_id, approved = checkpoint["plan_id"], checkpoint["phase"] == "approved"
         plan, before = _plan(approval), _team(approval)
         try:
-            current = self._review.read_current(plan_id, include_team=True)
-            assert current.team is not None
-            now = current.team
-            picks = SignedInTeam(0, {"picks": [{"element": p.player_id} for p in now.players]})
-            remaining = remaining_transfers(plan, before, picks)
+            current = self._review.read_current(plan_id)
+            signed = read_team()
+            now, _, _ = signed.as_review_team()
+            remaining = remaining_transfers(plan, before, signed)
             reasons: list[str] = []
             settled: set[int] = set()
+            repriced: set[int] = set()
+            sales = frozenset(t.out_id for t in remaining or ())
+            live_plan = plan
             if remaining is not None:
-                made = [t for t in plan.transfers if t not in remaining]
-                settled = {i for t in made for i in (t.out_id, t.in_id)}
+                settled = {
+                    i for t in plan.transfers if t not in remaining for i in (t.out_id, t.in_id)
+                }
+                repriced = {i for t in remaining for i in (t.out_id, t.in_id)}
+                if current.snapshot.gameweek == plan.gameweek:
+                    live_plan = reprice_plan(
+                        replace(plan, transfers=remaining), current.snapshot, now
+                    )
+                    try:
+                        check_bank_after(live_plan)
+                    except ApprovalBudgetError:
+                        self._review.save_repriced_plan(plan_id, live_plan, current.snapshot, now)
+                        self.withdraw()
+                        raise
             if approved:
                 if remaining is None:
                     reasons.append("the FPL squad changed outside the approved Plan")
-                elif len(remaining) == len(plan.transfers) and not same_team(before, now):
+                elif len(remaining) == len(plan.transfers) and not same_team(
+                    before, now, repriced_sales=sales
+                ):
                     reasons.append("the current FPL squad, bank, or free transfers changed")
             reasons += self._review.upstream_reasons(
                 plan_id,
-                current=replace(current, team=None),  # the squad is compared above
+                current=current,  # the squad is compared above
                 every_change=approved,
                 settled=frozenset(settled),
+                repriced=frozenset(repriced),
             )
             if reasons and approved:
-                self._review.refresh(plan_id, current)
+                self._review.refresh(plan_id, replace(current, team=now))
         except StalePlanError as error:
-            return error.reasons
+            reasons = error.reasons
         except UnknownPlanError:
-            return []
-        return reasons
+            reasons = ["The Plan changed after Approval."]
+        if reasons:
+            self.withdraw()
+            raise ApprovalInvalid(reasons)
+        # If a previously attempted Apply has left the Plan's path, the applier reports
+        # differences against the approved squad and writes nothing, as on a retry today.
+        return live_plan, before if remaining is None else now, signed
 
     def _view(self, checkpoint: ApplyCheckpoint) -> dict[str, Any]:
         approval = checkpoint["approval"]
@@ -508,7 +533,10 @@ class ApplyService:
             "phase": checkpoint["phase"],
             "approved_at": approval["approved_at"],
             "chip": None if chip is None else {"name": chip, "label": label(chip)},
-            "changes": approval["changes"],
+            "changes": {
+                **approval["changes"],
+                "bank_after": checkpoint.get("live_bank_after", approval["changes"]["bank_after"]),
+            },
             "checklist": {
                 **approval["checklist"],
                 "done": list(checkpoint.get("checklist_done", [])),

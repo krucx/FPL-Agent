@@ -14,9 +14,11 @@ import pytest
 from fastapi.testclient import TestClient
 
 from fpl_agent.api import create_app
-from fpl_agent.applier import ApplyError, PlanApplier, SignedInTeam
+from fpl_agent.applier import ApplyError, PlanApplier, SignedInTeam, transfer_payload
 from fpl_agent.chips import ChipAdvice, ChipReport
+from fpl_agent.fpl_client import FplClient
 from fpl_agent.snapshot import SnapshotStore
+from fpl_agent.workflow.graph import live_snapshot
 from plan_helpers import GW, OWNED_IDS, owned_players, player, snapshot, universe
 from run_support import finish_run
 
@@ -432,12 +434,127 @@ class TransferWriter:
     def __init__(self, account: FakeAccount) -> None:
         self.account = account
         self.calls = 0
+        self.transfers: list[dict] = []
 
-    def write(self, _entry_id, plan, _team) -> None:
+    def write(self, entry_id, plan, team) -> None:
         self.calls += 1
+        self.transfers.extend(transfer_payload(entry_id, plan, team)["transfers"])
         swaps = {t.out_id: t.in_id for t in plan.transfers}
         for pick in self.account.doc["picks"]:
             pick["element"] = swaps.get(pick["element"], pick["element"])
+
+
+@pytest.fixture
+def priced_apply(tmp_path, routes, transport, clock):
+    """A draft prices one transfer at £6.4m funded by a £6.5m sale, with a warm FPL cache."""
+    roster = players(player(99, 3, 4, ppg=9.0, cost=64))
+    write_data(tmp_path, roster)
+    snap = snapshot(roster)
+    finish_run(tmp_path, snap, lambda: TEST_NOW)
+    routes.update({f"/api{path}": response.body for path, response in snap.responses.items()})
+    public = FplClient(
+        transport=transport,
+        monotonic=clock.monotonic,
+        sleep=clock.sleep,
+        wall_clock=lambda: TEST_NOW,
+    )
+    source = live_snapshot(public, now=lambda: TEST_NOW)
+    account = FakeAccount(roster)
+    writer = TransferWriter(account)
+
+    def open_app():
+        return TestClient(
+            create_app(
+                tmp_path,
+                now=lambda: TEST_NOW,
+                fetch_snapshot=source,
+                account_reader=account,
+                plan_applier=PlanApplier(
+                    account,
+                    dry_run=False,
+                    transfers_write_verified=True,
+                    transfer_writer=writer,
+                ),
+            ),
+            base_url="http://localhost",
+        )
+
+    client = open_app()
+    plan = (
+        client.post(f"/api/plans/{plan_id(client)}/edit", json={"transfer": {"out": 87, "in": 99}})
+        .raise_for_status()
+        .json()
+    )
+    assert plan["bank_after"] == 1
+    approved = client.post(
+        f"/api/plans/{plan['id']}/approve", json={"play_chip": bool(plan["chip"])}
+    )
+    assert approved.status_code == 200, approved.text
+    return client, plan, account, writer, public, open_app
+
+
+def test_live_price_rise_blocks_every_write_and_keeps_the_repriced_plan(
+    priced_apply, routes, tmp_path
+):
+    client, plan, account, writer, public, open_app = priced_apply
+    for item in routes["/api/bootstrap-static/"]["elements"]:
+        if item["id"] == 99:
+            item["now_cost"] = 66
+    next(p for p in account.doc["picks"] if p["element"] == 87)["selling_price"] = 64
+    cached = public.get("/bootstrap-static/").body["elements"]
+    assert next(p for p in cached if p["id"] == 99)["now_cost"] == 64
+
+    response = client.post("/api/apply/confirm", json={"plan_id": plan["id"], "confirm": True})
+
+    assert response.status_code == 409
+    assert writer.calls == 0 and account.saved == []
+    assert not (tmp_path / "apply-events.jsonl").exists()
+    assert response.json()["detail"]["code"] == "over_budget"
+    assert client.get("/api/apply").status_code == 404
+    restarted = open_app()
+    reopened = restarted.get("/api/review").raise_for_status().json()
+    assert reopened["prices_as_of"] == TEST_NOW.isoformat()
+    saved = reopened["plan"]
+    assert saved["bank_after"] == -2
+    (transfer,) = saved["transfers"]
+    assert (transfer["out"]["id"], transfer["out"]["price"]) == (87, 64)
+    assert (transfer["in"]["id"], transfer["in"]["price"]) == (99, 66)
+    for key in ("xi", "bench"):
+        assert [p["id"] for p in saved[key]] == [p["id"] for p in plan[key]]
+    assert saved["captain"]["id"] == plan["captain"]["id"]
+    assert saved["edited_by_owner"] is True
+    blocked = restarted.post(f"/api/plans/{saved['id']}/approve")
+    assert blocked.status_code == 422 and "£0.2m over budget" in blocked.json()["detail"]
+
+
+@pytest.mark.parametrize("buy_price, bank_after", [(65, 1), (66, 0)])
+def test_live_price_rise_still_applies_if_the_plan_fits(
+    priced_apply, routes, buy_price, bank_after
+):
+    client, plan, account, writer, _, _ = priced_apply
+    for item in routes["/api/bootstrap-static/"]["elements"]:
+        if item["id"] == 99:
+            item["now_cost"] = buy_price
+        elif item["id"] == 87:
+            item["now_cost"] = 68  # only the live £6.6m Selling price funds the transfer
+    next(p for p in account.doc["picks"] if p["element"] == 87)["selling_price"] = 66
+    save_picks = account.save_picks
+
+    def save_after_transfer(team_id, payload):
+        account.doc["transfers"]["bank"] = bank_after  # the Bank reported by FPL after the trade
+        save_picks(team_id, payload)
+
+    account.save_picks = save_after_transfer
+
+    response = client.post("/api/apply/confirm", json={"plan_id": plan["id"], "confirm": True})
+
+    assert response.status_code == 200, response.text
+    assert response.json()["phase"] == "verified"
+    assert response.json()["changes"]["bank_after"] == bank_after
+    assert writer.transfers == [
+        {"element_in": 99, "element_out": 87, "purchase_price": buy_price, "selling_price": 66}
+    ]
+    assert len(account.saved) == 1
 
 
 @pytest.mark.usefixtures("accepted_target")

@@ -71,6 +71,7 @@ export interface Plan {
 export interface Review {
   gameweek: number;
   deadline: string | null;
+  prices_as_of?: string;
   // The Gameweek whose Deadline has passed and that is still being played (team locked).
   gameweek_in_play?: number | null;
   approval?: { allowed: boolean; reason: string | null };

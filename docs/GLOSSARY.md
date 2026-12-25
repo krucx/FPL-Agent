@@ -53,6 +53,18 @@ _Avoid_: Fact-checking, hallucination check
 The agent's proposed changes for one Gameweek: transfers, starting XI, bench order, captain, vice-captain and any Chip.
 _Avoid_: Recommendation, suggestion, team (for the proposal)
 
+**Bank**:
+The money in the owner's FPL team that is not spent on players, as FPL reports it.
+_Avoid_: Budget, ITB
+
+**Selling price**:
+What FPL pays the owner for a player they sell: the purchase price plus half of any rise, rounded down to £0.1m. It can be lower than the player's current price.
+_Avoid_: Value, sell value
+
+**Bank after**:
+The Bank once a Plan's transfers are made: Bank plus Selling prices of players sold, minus current prices of players bought. It may go below £0.0m while the owner edits, but a Plan can be approved only at £0.0m or more.
+_Avoid_: Remaining budget, ITB after
+
 **Shortlist**:
 The 5 to 10 cards shown to the owner for one Gameweek: transfer targets chosen from the Candidate pool, plus owned bench players worth starting. No position is guaranteed a card.
 _Avoid_: Watchlist, candidates

@@ -1,11 +1,14 @@
-import { useId, useRef, useState } from "react";
+import { Suspense, lazy, useId, useRef, useState, type ReactNode } from "react";
 import type { CurrentTeam, Player, Plan } from "./types";
 import { availability, money, pts } from "./format";
 import { Avatar } from "../players/PlayerSearch";
 import type { Player as SearchPlayer } from "../players/search";
 import { clubAccents } from "../ui/clubs";
-import { ReplaceModal, type Insight } from "./ReplaceModal";
+import type { Insight } from "./ReplaceModal";
 import { benchReorderEdit, captainDropDecision, lineupEdit, lineupSwapDecision, replacementEdit, type DropDecision, type EditBody } from "./PlanEditActions";
+
+// Loaded on first use: the modal and its dialog library stay out of the first-load bundle.
+const ReplaceModal = lazy(() => import("./ReplaceModal").then((module) => ({ default: module.ReplaceModal })));
 
 type DragSource = { kind: "player"; player: Player } | { kind: "captain" | "vice_captain"; player: Player };
 
@@ -79,9 +82,9 @@ function Card({ p, captain, vice, players, benchOrder, change, editable, instruc
   );
 }
 
-export function Pitch({ xi, bench, captain, vice, label, players = [], insights = {}, changes, editable = false, plan, onEdit }: {
+export function Pitch({ xi, bench, captain, vice, label, bankLine, players = [], insights = {}, changes, editable = false, plan, onEdit }: {
   xi: Player[]; bench: Player[]; captain: number | null; vice: number | null; label: string; players?: SearchPlayer[]; insights?: Record<string, Insight>;
-  changes?: Map<number, string[]>; editable?: boolean; plan?: Plan; onEdit?: (body: EditBody) => void;
+  bankLine?: ReactNode; changes?: Map<number, string[]>; editable?: boolean; plan?: Plan; onEdit?: (body: EditBody) => void;
 }) {
   const rows = (["GK", "DEF", "MID", "FWD"] as const).map((pos) => xi.filter((p) => p.position === pos));
   const [dragSource, setDragSource] = useState<DragSource | null>(null);
@@ -184,6 +187,7 @@ export function Pitch({ xi, bench, captain, vice, label, players = [], insights 
       {editable && <p className="sr-only" id={cardInstructionsId}>Press Space to pick up. Use an arrow key to choose a target, then press Space to drop. Press Escape to cancel.</p>}
       <p className={`drag-status${editable ? " editable" : ""}`} role={editable ? "status" : undefined}>{dragSource ? announcement : editable ? "Drag or tap a player to swap; drag C or V to change captain." : " "}</p>
       <p className="sr-only" aria-live="polite" aria-atomic="true">{announcement}</p>
+      {bankLine}
       <div className={`pitch${dragSource ? " has-active-drag" : ""}`}>
         {rows.map((row, i) => <div className="pitch-row" key={i}>
           <span className="position-label">{(["GK", "DEF", "MID", "FWD"] as const)[i]}</span>
@@ -198,7 +202,7 @@ export function Pitch({ xi, bench, captain, vice, label, players = [], insights 
           <button type="button" data-edit-target="true" aria-label="Add player to bench" title={slotDecision && !slotDecision.legal ? slotDecision.reason : undefined} onClick={finishAddDrop} onFocus={() => { if (dragSource) setAnnouncement("Add player slot is ready as a target."); }} onKeyDown={(event) => { if ((event.key === " " || event.key === "Enter") && dragSource) { event.preventDefault(); finishAddDrop(); } }}><span className="add-player-plus" aria-hidden="true">+</span><span className="add-player-label">Add player</span></button>
         </li>}
       </ul>
-      {replacePlayer && plan && <ReplaceModal outgoing={replacePlayer} plan={plan} players={players} insights={insights} onPick={selectReplacement} onClose={() => setReplacePlayer(null)} />}
+      {replacePlayer && plan && <Suspense fallback={null}><ReplaceModal outgoing={replacePlayer} plan={plan} players={players} insights={insights} onPick={selectReplacement} onClose={() => setReplacePlayer(null)} /></Suspense>}
     </section>
   );
 }

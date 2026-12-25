@@ -81,7 +81,7 @@ export function PlanSummary({ plan, players, chips, busy = false, onEdit }: { pl
       <section><h3>Vice-captain</h3><PlayerCard player={plan.vice_captain} players={players} label="Vice-captain" /></section>
     </div>
     <dl className="plan-stats" aria-label="Plan statistics">
-      <div className="plan-stat"><dt>Bank after</dt><dd className="plan-stat-value">{money(plan.bank_after)}</dd></div>
+      <div className={`plan-stat${plan.bank_after < 0 ? " plan-stat-negative" : ""}`}><dt>Bank after</dt><dd className="plan-stat-value">{money(plan.bank_after)}</dd></div>
       <div className={`plan-stat${plan.hit_cost > 0 ? " plan-stat-hit" : ""}`}><dt>Hit cost</dt><dd className="plan-stat-value">{plan.hit_cost === 0 ? "No hit" : `${plan.hit_cost} point hit`}</dd></div>
       <div className={`plan-stat${plan.net_gain < 0 ? " plan-stat-negative" : ""}`}><dt>Projected points vs keeping the current team</dt><dd className="plan-stat-value">{pts(plan.projected_points)} vs {pts(plan.keep_points)} · {plan.net_gain < 0 ? `${signed(plan.net_gain)} net loss` : `${signed(plan.net_gain)} net`}{plan.hit_cost > 0 ? " after the hit" : ""}</dd></div>
     </dl>

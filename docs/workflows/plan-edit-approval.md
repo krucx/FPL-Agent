@@ -8,6 +8,8 @@ Review combines the current Run's [Snapshot](../GLOSSARY.md#snapshot) and the te
 
 The owner can shape the proposed XI, bench order, transfers, captain, and vice-captain. A Lock and Ban describe Constraints; they are surfaced when an edit overrides the agent's original constraint source. A manual edit applies exactly the requested legal change and recomputes derived values from the Snapshot. Approval records the owner's decision; the [Approval](../GLOSSARY.md#approval) does not itself submit a change to FPL. The Plan states its [Hit](../GLOSSARY.md#hit) cost before confirmation.
 
+The Current pitch shows the [Bank](../GLOSSARY.md#bank), and the Proposed pitch shows [Bank after](../GLOSSARY.md#bank-after). Both figures appear next to the phone's team toggle. Manual transfers can save a negative Bank after, and the draft stays saved when you leave and return. The club limit still applies to every edit. Above the pitches, a red warning gives the amount you need to free. For example, “£1.5m over budget: replace players to free at least £1.5m.” The warning clears and Approve becomes available when Bank after reaches £0.0m or more. Approval checks the saved Bank after before reading FPL.
+
 ### Replacing a player
 
 Every card on the Proposed pitch, bench included, has a **⇄ Replace** button. It, and dropping or tapping a picked-up player on the **Add player** slot, opens one replacement modal for that player. Tapping a card and then another card is still the starter/bench swap. The modal is full screen on phones. It stays open until the owner picks a player, presses Close or presses Escape; scrolling or clicking inside does not close it. The list is locked to the outgoing player's position, with search by name and filters for club, max price and availability. Each row shows price, form, the agent's projected points for the Gameweek, the next 3 fixtures, ownership % and availability; the default sort is projected points, with a toggle for form or price. A player who would make a fourth from one club stays listed, greyed out, with "Already 3 from <club>". Players above the Bank stay greyed out as before, until the budget-fit ticket (#227) replaces that. Picking a player sends the same `{"transfer": {"out", "in"}}` edit as before. Form, ownership, fixtures and projections come from `replacement_insights` in `GET /api/review`, computed from the Snapshot by `replacement_insights` in `backend/src/fpl_agent/review/view.py`; the modal is `frontend/src/review/ReplaceModal.tsx`.
@@ -23,7 +25,9 @@ flowchart LR
   C --> D[Validate squad rules; recompute Plan]
   D --> E[review-state.json cache]
   E --> F[POST /api/plans/id/approve]
-  F --> G[Freshness check and record Approval]
+  F --> K{Bank after is zero or higher?}
+  K -->|Yes| G[Freshness check and record Approval]
+  K -->|No| L[Refuse Approval with amount to free]
   G --> H[Separate play_chip confirmation or Chip declined]
   H --> I[Approval recorded in the Run checkpoint]
   I --> J[Separate Apply confirmation]

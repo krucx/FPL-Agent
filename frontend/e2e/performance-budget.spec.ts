@@ -36,8 +36,8 @@ const firstLoadBundleBytes = 140_500;
 // Raised from 163,000 for the Retrospective's team and trends parts (#199): 164,103 after.
 // Raised from 165,000 for its cards and experts part (#200): 165,812 after.
 // Raised from 167,000 for the Lesson cards, which load in their own chunk: 168,469 after.
-// Raised from 169,500 for the replacement modal and its Radix dialog, which load with the Plan: 171,459 after.
-const bundleBudgetBytes = 172_500;
+// Raised from 169,500 for the replacement modal and its Radix dialog, which load in their own chunk: 172,730 after.
+const bundleBudgetBytes = 173_500;
 
 test("key API reads stay within their fixture budgets", async ({ request }, testInfo) => {
   for (const route of readRoutes) {

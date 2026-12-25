@@ -8,6 +8,8 @@ Review combines the current Run's [Snapshot](../GLOSSARY.md#snapshot) and the te
 
 The owner can shape the proposed XI, bench order, transfers, captain, and vice-captain. A Lock and Ban describe Constraints; they are surfaced when an edit overrides the agent's original constraint source. A manual edit applies exactly the requested legal change and recomputes derived values from the Snapshot. Approval records the owner's decision; the [Approval](../GLOSSARY.md#approval) does not itself submit a change to FPL. The Plan states its [Hit](../GLOSSARY.md#hit) cost before confirmation.
 
+The Current pitch shows the [Bank](../GLOSSARY.md#bank), and the Proposed pitch shows [Bank after](../GLOSSARY.md#bank-after). Both figures appear next to the phone's team toggle. Manual transfers can save a negative Bank after, and the draft stays saved when you leave and return. The club limit still applies to every edit. Above the pitches, a red warning gives the amount you need to free. For example, “£1.5m over budget: replace players to free at least £1.5m.” The warning clears and Approve becomes available when Bank after reaches £0.0m or more. Approval checks the saved Bank after before reading FPL.
+
 ## 3. Memory and reasoning
 
 **Deterministic code** loads the Plan, validates edits against Snapshot squad rules, recomputes bank, hit, free transfers, and projected totals, then revalidates before Approval. The review cache and edits live in the backend process and `review-state.json`, keyed by the Run, its Snapshot and the Plan revision, and saved once per change; a new Run, or a recomputed Plan, invalidates the cached review. A revisit or restart reopens the saved review without recomputing projections or the Plan. No LLM call is made for a manual edit or Approval. `POST /api/plans/{plan_id}/approve` records Approval of that exact revision in the Run's checkpoint and writes nothing to FPL; [Apply](apply.md) is a separate confirmation. A Plan with a Chip is approved only with the `play_chip` confirmation described in [Chips](chips.md); declining the Chip returns to the Plan, recalculated without it. An edit that changes the Plan's revision withdraws an earlier Approval. Confirm approval reads FPL's current data and the owner's squad once, live (never from the FPL client's 60-second response cache, which serves other reads; concurrent identical requests still share one download), before taking the review and Apply locks, so the Apply stage and Plan views stay responsive while FPL is read. Its steps (reading FPL, checking the team, checking the Plan still fits, saving the Approval) appear on the Approval screen.
@@ -19,7 +21,9 @@ flowchart LR
   C --> D[Validate squad rules; recompute Plan]
   D --> E[review-state.json cache]
   E --> F[POST /api/plans/id/approve]
-  F --> G[Freshness check and record Approval]
+  F --> K{Bank after is zero or higher?}
+  K -->|Yes| G[Freshness check and record Approval]
+  K -->|No| L[Refuse Approval with amount to free]
   G --> H[Separate play_chip confirmation or Chip declined]
   H --> I[Approval recorded in the Run checkpoint]
   I --> J[Separate Apply confirmation]

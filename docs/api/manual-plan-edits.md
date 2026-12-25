@@ -21,3 +21,7 @@ that overrides a saved Conviction bet or Run Swipe includes a warning naming its
 player; the saved bet/Swipe remains unchanged. Invalid edits return HTTP 422 with a plain `detail`
 reason and leave the stored Plan unchanged. The older `{"swap": {"out": ..., "in": ...}}`
 payload remains available for compatibility and retains its previous optimiser-backed behavior.
+
+A manual `transfer` can save a Plan with `bank_after < 0`. Squad limits still apply. Approval
+returns HTTP 422 with the amount over budget for such a Plan. A `bank_after` of zero satisfies
+the budget requirement for Approval.

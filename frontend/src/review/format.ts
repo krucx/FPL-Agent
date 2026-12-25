@@ -1,4 +1,4 @@
-export const money = (tenths: number): string => `£${(tenths / 10).toFixed(1)}m`;
+export const money = (tenths: number): string => `${tenths < 0 ? "−" : ""}£${(Math.abs(tenths) / 10).toFixed(1)}m`;
 export const pts = (n: number): string => n.toFixed(1);
 export const signed = (n: number): string => `${n >= 0 ? "+" : "−"}${Math.abs(n).toFixed(1)}`;
 

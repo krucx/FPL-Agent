@@ -39,7 +39,14 @@ from fpl_agent.plan import (
 )
 from fpl_agent.prior import PlayerPrior
 from fpl_agent.review.checklist import build_checklist
-from fpl_agent.review.view import Squad, current_team_view, fixture_grid, plan_view, swap_candidates
+from fpl_agent.review.view import (
+    Squad,
+    current_team_view,
+    fixture_grid,
+    plan_view,
+    replacement_insights,
+    swap_candidates,
+)
 from fpl_agent.rules import gameweek_window, is_final
 from fpl_agent.run_data import RunData
 from fpl_agent.shortlist.dataset import fit_to_play
@@ -299,6 +306,7 @@ class ReviewService:
             "plan": view,
             "chips": asdict(chips),
             "swap_candidates": candidates,
+            "replacement_insights": replacement_insights(sq),
             "dry_run": self._dry_run,
             "transfers_write_verified": self._transfers_write_verified,
         }

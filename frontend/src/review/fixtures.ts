@@ -41,4 +41,8 @@ export const review: Review = {
   },
   chips: noChips,
   swap_candidates: [p(20, "Salah", "MID", { price: 100 }), p(21, "Isak", "FWD", { price: 90 })],
+  replacement_insights: {
+    20: { projected_points: 6.4, form: 7.1, ownership: 48.2, fixtures: [{ gameweek: 14, opponent: "AVL", home: true, difficulty: 2 }, { gameweek: 15, opponent: "BOU", home: false, difficulty: 3 }, { gameweek: 16, opponent: "BRE", home: true, difficulty: 4 }] },
+    21: { projected_points: 5.1, form: 5.5, ownership: 12.0, fixtures: [] },
+  },
 };

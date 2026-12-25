@@ -16,6 +16,10 @@ const incoming = p(115, "Palmer", "MID", { price: 105, projected_points: 7.7 });
 const currentBench = [p(111, "Flekken", "GK"), p(112, "Lewis", "DEF"), p(113, "Gordon", "MID"), p(114, "Watkins", "FWD")];
 const swapIn = p(116, "Bowen", "MID", { price: 55, projected_points: 6.8 });
 const unaffordable = p(117, "Expensive MID", "MID", { price: 120 });
+// Spread the squad over clubs so the 3-per-club limit does not hide every candidate.
+const clubFor = (id: number) => ["ARS", "MCI", "LIV", "CHE", "TOT", "NEW"][id % 6]!;
+[...currentXI, ...currentBench, incoming].forEach((player) => { player.club = clubFor(player.id); });
+swapIn.club = "WHU"; unaffordable.club = "WHU";
 const fixturePlayers = [...currentXI, ...currentBench, incoming, swapIn, unaffordable];
 const searchIndex = {
   gameweek: 14,
@@ -215,7 +219,7 @@ test("captures drag hints and aligned responsive pitches in both themes", async 
   }
 });
 
-test("replacement search sends one exact manual transfer", async ({ page }) => {
+test("the replacement modal sends one exact manual transfer", async ({ page }) => {
   await page.route("**/api/review", (route) => route.fulfill({ json: screenshotReview }));
   await page.route("**/api/players", (route) => route.fulfill({ json: searchIndex }));
   let editBody: unknown;
@@ -223,13 +227,14 @@ test("replacement search sends one exact manual transfer", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 1500 });
   await page.goto("/?stage=plan");
   await page.getByRole("region", { name: "Proposed team" }).locator('[data-testid="player-115"]').dragTo(page.getByRole("region", { name: "Proposed team" }).getByRole("button", { name: "Add player to bench" }));
-  const search = page.getByRole("combobox", { name: "Replace Palmer with" });
+  const modal = page.getByRole("dialog", { name: "Replace Palmer" });
+  const search = modal.getByRole("searchbox", { name: "Search by name" });
   await search.fill("Expensive MID");
-  const expensive = page.getByRole("option", { name: /Expensive MID/ });
+  const expensive = modal.getByRole("option", { name: /Expensive MID/ });
   await expect(expensive).toHaveAttribute("aria-disabled", "true");
   await expect(expensive).toContainText("£1.5m over your bank");
   await search.fill("Bowen");
-  await page.getByRole("option", { name: /Bowen/ }).click();
+  await modal.getByRole("option", { name: /Bowen/ }).click();
   await expect.poll(() => editBody).toEqual({ transfer: { out: 115, in: 116 } });
 });
 
@@ -241,9 +246,10 @@ test("restoring the original player is sent as an exact edit that cancels the tr
   await page.setViewportSize({ width: 1280, height: 1500 });
   await page.goto("/?stage=plan");
   await page.getByRole("region", { name: "Proposed team" }).locator('[data-testid="player-115"]').dragTo(page.getByRole("region", { name: "Proposed team" }).getByRole("button", { name: "Add player to bench" }));
-  const search = page.getByRole("combobox", { name: "Replace Palmer with" });
+  const modal = page.getByRole("dialog", { name: "Replace Palmer" });
+  const search = modal.getByRole("searchbox", { name: "Search by name" });
   await search.fill("Saka");
-  await page.getByRole("option", { name: /Saka/ }).click();
+  await modal.getByRole("option", { name: /Saka/ }).click();
   await expect.poll(() => editBody).toEqual({ transfer: { out: 115, in: 106 } });
 });
 
@@ -255,9 +261,10 @@ test("a bench player can use the Add player slot", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 1500 });
   await page.goto("/?stage=plan");
   await page.getByRole("region", { name: "Proposed team" }).locator('[data-testid="player-113"]').dragTo(page.getByRole("region", { name: "Proposed team" }).getByRole("button", { name: "Add player to bench" }));
-  const search = page.getByRole("combobox", { name: "Replace Gordon with" });
+  const modal = page.getByRole("dialog", { name: "Replace Gordon" });
+  const search = modal.getByRole("searchbox", { name: "Search by name" });
   await search.fill("Bowen");
-  await page.getByRole("option", { name: /Bowen/ }).click();
+  await modal.getByRole("option", { name: /Bowen/ }).click();
   await expect.poll(() => editBody).toEqual({ transfer: { out: 113, in: 116 } });
 });
 
@@ -340,4 +347,58 @@ test("illegal lineup drop is highlighted with its reason and makes no edit", asy
   await proposed.locator('[data-testid="player-110"]').dragTo(proposed.locator('[data-testid="player-111"]'));
   await expect(proposed.locator('[aria-live="polite"]')).toContainText("GK players in the XI must be between 1 and 1");
   expect(editCalled).toBe(false);
+});
+
+test("the Replace button opens the modal, which stays open until closed or a pick", async ({ page }) => {
+  await page.route("**/api/review", (route) => route.fulfill({ json: screenshotReview }));
+  await page.route("**/api/players", (route) => route.fulfill({ json: searchIndex }));
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto("/?stage=plan");
+  await page.getByRole("region", { name: "Proposed team" }).getByRole("button", { name: "Replace Gordon" }).click();
+  const modal = page.getByRole("dialog", { name: "Replace Gordon" });
+  await expect(modal).toBeVisible();
+  await modal.getByRole("listbox").evaluate((list) => { list.scrollTop = 40; });
+  await modal.getByRole("button", { name: "Form" }).click();
+  await expect(modal).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(modal).toBeHidden();
+  await page.setViewportSize({ width: 390, height: 800 });
+  await page.getByRole("region", { name: "Proposed team" }).getByRole("button", { name: "Replace Gordon" }).click();
+  const box = await page.getByRole("dialog", { name: "Replace Gordon" }).boundingBox();
+  expect(box).toMatchObject({ x: 0, y: 0, width: 390, height: 800 });
+});
+
+test("the Replace button never overlaps a card's name, points or badges, and keeps a 24px target", async ({ page }) => {
+  await page.route("**/api/review", (route) => route.fulfill({ json: screenshotReview }));
+  await page.route("**/api/players", (route) => route.fulfill({ json: searchIndex }));
+  for (const width of [390, 1280]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto("/?stage=plan");
+    const proposed = page.getByRole("region", { name: "Proposed team" });
+    await expect(proposed.locator(".line").nth(1).locator(".card")).toHaveCount(5); // five-defender row
+    const palmer = proposed.getByTestId("player-115");
+    await expect(palmer.locator(".change-marker")).toHaveCount(1);
+    await expect(palmer.locator(".label-vice")).toHaveCount(1); // two badges on one card
+    const cards = proposed.locator(".card:not(.add-player-slot)");
+    const count = await cards.count();
+    expect(count).toBeGreaterThanOrEqual(15);
+    const overlaps = await cards.evaluateAll((elements) => {
+      const box = (element: Element) => element.getBoundingClientRect();
+      const meets = (a: DOMRect, b: DOMRect) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+      return elements.flatMap((card) => {
+        const button = card.querySelector(".replace-button")!;
+        const b = box(button); const c = box(card);
+        const problems: string[] = [];
+        if (b.width < 24 || b.height < 24) problems.push(`small ${b.width}x${b.height}`);
+        if (b.left < c.left || b.right > c.right || b.bottom > c.bottom) problems.push("outside card");
+        for (const other of card.querySelectorAll(".player-title strong, .card-key-info, .player-avatar, .card-corner-icon, .bench-order")) {
+          if (meets(b, box(other))) problems.push(`${card.getAttribute("data-testid")} overlaps ${other.className || other.tagName}`);
+        }
+        const name = card.querySelector(".player-title strong")!;
+        if (name.scrollWidth > name.clientWidth + 1) problems.push("name clipped");
+        return problems;
+      });
+    });
+    expect(overlaps, `width ${width}`).toEqual([]);
+  }
 });

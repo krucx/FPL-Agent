@@ -174,7 +174,7 @@ test("compact pitch badges stay separate at desktop, tablet and phone widths", a
       const heights = await cards.evaluateAll((elements) => elements.map((element) => element.getBoundingClientRect().height));
       expect(heights.length).toBeGreaterThanOrEqual(15);
       expect(heights.every((height) => Math.abs(height - heights[0]!) < 1)).toBe(true);
-      expect(heights[0]).toBeLessThanOrEqual(76);
+      expect(heights[0]).toBeLessThanOrEqual(112);
       const contentGeometry = await cards.evaluateAll((elements) => elements.map((card) => {
         const cardRect = card.getBoundingClientRect();
         const content = [...card.querySelectorAll<HTMLElement>(".player-avatar, .player-title strong, .card-key-info")];
@@ -200,7 +200,8 @@ test("compact pitch badges stay separate at desktop, tablet and phone widths", a
       }));
       for (const { card, contentTop, contentBottom, contentHeight, icons, pieces } of contentGeometry) {
         expect(contentHeight, JSON.stringify({ card, contentHeight })).toBeLessThanOrEqual(card.height);
-        expect(card.height - contentHeight, JSON.stringify({ card, contentHeight })).toBeLessThanOrEqual(20);
+        // Slack holds the Replace button row and one reserved line for the price (#223).
+        expect(card.height - contentHeight, JSON.stringify({ card, contentHeight })).toBeLessThanOrEqual(44);
         expect(contentTop).toBeGreaterThanOrEqual(card.y);
         expect(contentBottom).toBeLessThanOrEqual(card.bottom);
         for (const icon of icons) for (const piece of pieces) {

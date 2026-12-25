@@ -203,7 +203,7 @@ export function ReviewPage({ view, onView, onApproved, onEdited }: { view?: Plan
       {latestRun?.approved && latestRun.gameweek === review.gameweek && <p role="note" className="muted">This Plan is approved. Editing it withdraws the Approval; approve it and Apply again. A team already applied on FPL is not changed until you Apply again.</p>}
       {staleReasons.length > 0 && <p className="warnings" role="status">The Snapshot changed while this Plan was open. Review it before approval. {staleReasons.join(" ")}</p>}
       {budgetReason && <p className="plan-budget-warning" role="alert">{budgetReason}</p>}
-      <TeamComparison current={review.current_team} proposed={plan} players={players} busy={busy} onEdit={edit} />
+      <TeamComparison current={review.current_team} proposed={plan} players={players} insights={review.replacement_insights} busy={busy} onEdit={edit} />
       <FixturesSection grid={review.fixture_grid} players={players} />
       <PlanDiff plan={plan} players={players} busy={busy} chips={review.chips} onEdit={edit} />
       {runProducedPlan && latestRun.explanation && explainsPlan(latestRun.plan, plan) && <CollapsibleSection id="plan-explanation" title={latestRun.explanation.source === "llm" ? "Why this Plan" : "Plan summary"} regionLabel="Plan explanation">

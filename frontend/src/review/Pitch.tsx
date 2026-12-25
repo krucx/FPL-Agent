@@ -1,20 +1,23 @@
-import { useId, useRef, useState, type ReactNode } from "react";
+import { Suspense, lazy, useId, useRef, useState, type ReactNode } from "react";
 import type { CurrentTeam, Player, Plan } from "./types";
 import { availability, money, pts } from "./format";
 import { Avatar } from "../players/PlayerSearch";
 import type { Player as SearchPlayer } from "../players/search";
 import { clubAccents } from "../ui/clubs";
-import { PlayerSearch } from "../players/PlayerSearch";
+import type { Insight } from "./ReplaceModal";
 import { benchReorderEdit, captainDropDecision, lineupEdit, lineupSwapDecision, replacementEdit, type DropDecision, type EditBody } from "./PlanEditActions";
+
+// Loaded on first use: the modal and its dialog library stay out of the first-load bundle.
+const ReplaceModal = lazy(() => import("./ReplaceModal").then((module) => ({ default: module.ReplaceModal })));
 
 type DragSource = { kind: "player"; player: Player } | { kind: "captain" | "vice_captain"; player: Player };
 
-function Card({ p, captain, vice, players, benchOrder, change, editable, instructionsId, dragSource, dropDecision, onPickUp, onDrop, onActivate, onDragHover, onTargetFocus, onCancel, onDragEnd, onMoveTarget }: {
+function Card({ p, captain, vice, players, benchOrder, change, editable, instructionsId, dragSource, dropDecision, onPickUp, onDrop, onActivate, onDragHover, onTargetFocus, onCancel, onDragEnd, onMoveTarget, onReplace }: {
   p: Player; captain: boolean; vice: boolean; players: SearchPlayer[]; benchOrder?: string; change?: string[]; editable?: boolean;
   instructionsId?: string;
   dragSource?: DragSource | null; dropDecision?: DropDecision | null;
   onPickUp?: (source: DragSource) => void; onDrop?: (target: Player) => void; onActivate?: (target: Player) => void; onDragHover?: (target: Player) => void;
-  onTargetFocus?: (target: Player) => void; onCancel?: () => void; onDragEnd?: () => void; onMoveTarget?: (direction: -1 | 1) => void;
+  onTargetFocus?: (target: Player) => void; onCancel?: () => void; onDragEnd?: () => void; onMoveTarget?: (direction: -1 | 1) => void; onReplace?: (target: Player) => void;
 }) {
   const flag = availability(p);
   const warningName = flag?.replace(/\s+(\d+)%$/, ", $1% chance of playing") ?? "";
@@ -73,13 +76,14 @@ function Card({ p, captain, vice, players, benchOrder, change, editable, instruc
         </> : <>{captain && <abbr className="role-label card-corner-icon label-captain" title="Captain" aria-label="Captain" role="img">C</abbr>}{vice && <abbr className="role-label card-corner-icon label-vice" title="Vice-captain" aria-label="Vice-captain" role="img">V</abbr>}</>}
         {flag && <span className={`flag-icon card-corner-icon ${warningClass}`} title={warningName} aria-label={warningName} role="img">!</span>}
       </span>
+      {onReplace && <button type="button" className="replace-button" title={`Replace ${p.name}`} aria-label={`Replace ${p.name}`} onClick={(event) => { event.stopPropagation(); onReplace(p); }}>⇄</button>}
       <span className="sr-only">{isXi ? "Starting XI" : "Bench"}{dropDecision && !dropDecision.legal ? `. Cannot drop here: ${dropDecision.reason}` : ""}</span>
     </li>
   );
 }
 
-export function Pitch({ xi, bench, captain, vice, label, bankLine, players = [], changes, editable = false, plan, onEdit }: {
-  xi: Player[]; bench: Player[]; captain: number | null; vice: number | null; label: string; players?: SearchPlayer[];
+export function Pitch({ xi, bench, captain, vice, label, bankLine, players = [], insights = {}, changes, editable = false, plan, onEdit }: {
+  xi: Player[]; bench: Player[]; captain: number | null; vice: number | null; label: string; players?: SearchPlayer[]; insights?: Record<string, Insight>;
   bankLine?: ReactNode; changes?: Map<number, string[]>; editable?: boolean; plan?: Plan; onEdit?: (body: EditBody) => void;
 }) {
   const rows = (["GK", "DEF", "MID", "FWD"] as const).map((pos) => xi.filter((p) => p.position === pos));
@@ -88,12 +92,6 @@ export function Pitch({ xi, bench, captain, vice, label, bankLine, players = [],
   const [announcement, setAnnouncement] = useState("");
   const cardInstructionsId = useId();
   const [replacePlayer, setReplacePlayer] = useState<Player | null>(null);
-  const [searchOpen, setSearchOpen] = useState(false);
-  const originalOutgoing = replacePlayer && plan ? plan.transfers.find(({ in: incoming }) => incoming.id === replacePlayer.id)?.out : undefined;
-  const currentMembers = plan ? [...plan.xi, ...plan.bench] : [];
-  const replacementBudget = replacePlayer && plan ? (plan.bank_after + replacePlayer.price) / 10 : 0;
-  const replacementPosition = replacePlayer?.position === "GK" ? "Goalkeeper" : replacePlayer?.position === "DEF" ? "Defender" : replacePlayer?.position === "MID" ? "Midfielder" : replacePlayer?.position === "FWD" ? "Forward" : undefined;
-  const replacementCandidates = players.filter((candidate) => candidate.position === replacementPosition && (!currentMembers.some((member) => member.id === candidate.id) || candidate.id === originalOutgoing?.id));
   const pickUp = (source: DragSource) => {
     dragRef.current = source;
     setDragSource(source);
@@ -158,7 +156,6 @@ export function Pitch({ xi, bench, captain, vice, label, bankLine, players = [],
     if (!dragSource) { setAnnouncement("Pick up a player, then drop them in this slot to replace them."); return; }
     if (dragSource.kind !== "player") { setAnnouncement("Only a player card can be dropped in the Add player slot."); dragRef.current = null; setDragSource(null); return; }
     setReplacePlayer(dragSource.player);
-    setSearchOpen(true);
     setAnnouncement(`${dragSource.player.name} is out. Choose an eligible replacement.`);
     dragRef.current = null; setDragSource(null);
   };
@@ -170,7 +167,7 @@ export function Pitch({ xi, bench, captain, vice, label, bankLine, players = [],
       projected_points: candidate.projected_points ?? 0, horizon_points: 0,
     };
     if (candidate.id !== replacePlayer.id) onEdit(replacementEdit(replacePlayer, incoming));
-    setReplacePlayer(null); setSearchOpen(false);
+    setReplacePlayer(null);
     setAnnouncement(`${candidate.web_name} replaces ${replacePlayer.name}.`);
   };
   const moveFocusedTarget = (direction: -1 | 1) => {
@@ -180,9 +177,10 @@ export function Pitch({ xi, bench, captain, vice, label, bankLine, players = [],
     next?.focus();
   };
   const slotDecision: DropDecision | null = dragSource ? dragSource.kind === "player" ? { legal: true } : { legal: false, reason: "Only a player card can be dropped in the Add player slot." } : null;
+  const openReplace = (target: Player) => { setReplacePlayer(target); setAnnouncement(`Choose a replacement for ${target.name}.`); };
   const cardProps = (p: Player, benchOrder?: string) => {
     const decision = playerDecision(p);
-    return { p, captain: p.id === captain, vice: p.id === vice, players, benchOrder, change: changes?.get(p.id), editable, instructionsId: cardInstructionsId, dragSource, dropDecision: decision, onPickUp: pickUp, onDrop: finishDrop, onActivate: activatePlayer, onDragHover: showHover, onTargetFocus: (target: Player) => { if (dragSource) showHover(target); }, onCancel: cancelDrag, onDragEnd: handleDragEnd, onMoveTarget: moveFocusedTarget };
+    return { p, captain: p.id === captain, vice: p.id === vice, players, benchOrder, change: changes?.get(p.id), editable, instructionsId: cardInstructionsId, dragSource, dropDecision: decision, onPickUp: pickUp, onDrop: finishDrop, onActivate: activatePlayer, onDragHover: showHover, onTargetFocus: (target: Player) => { if (dragSource) showHover(target); }, onCancel: cancelDrag, onDragEnd: handleDragEnd, onMoveTarget: moveFocusedTarget, onReplace: editable && plan && onEdit ? openReplace : undefined };
   };
   return (
     <section aria-label={label} className="pitch-wrap" onKeyDown={(event) => { if (event.key === "Escape" && dragSource) { event.preventDefault(); cancelDrag(); } }}>
@@ -201,9 +199,10 @@ export function Pitch({ xi, bench, captain, vice, label, bankLine, players = [],
       <ul className="bench" aria-label="Bench">
         {bench.map((p, i) => <Card key={p.id} {...cardProps(p, i === 0 ? "Bench GK" : `Bench ${i}`)} />)}
         {editable && plan && onEdit && <li className={`card add-player-slot${dragSource && slotDecision?.legal ? " legal-drop" : ""}${dragSource && slotDecision && !slotDecision.legal ? " illegal-drop" : ""}`} onDragOver={(event) => { event.preventDefault(); setAnnouncement(slotDecision?.legal ? "Add player slot is a legal target." : slotDecision?.reason ?? "Pick up a player to use this slot."); }} onDrop={(event) => { event.preventDefault(); finishAddDrop(); }}>
-          {replacePlayer ? <><strong>Replace {replacePlayer.name}</strong>{searchOpen && <PlayerSearch label={`Replace ${replacePlayer.name} with`} players={replacementCandidates} selectedId={originalOutgoing?.id} disabled={(candidate) => candidate.price > replacementBudget} reason={(candidate) => candidate.price > replacementBudget ? `£${(candidate.price - replacementBudget).toFixed(1)}m over your bank` : undefined} onSelect={selectReplacement} />}</> : <button type="button" data-edit-target="true" aria-label="Add player to bench" title={slotDecision && !slotDecision.legal ? slotDecision.reason : undefined} onClick={finishAddDrop} onFocus={() => { if (dragSource) setAnnouncement("Add player slot is ready as a target."); }} onKeyDown={(event) => { if ((event.key === " " || event.key === "Enter") && dragSource) { event.preventDefault(); finishAddDrop(); } }}><span className="add-player-plus" aria-hidden="true">+</span><span className="add-player-label">Add player</span></button>}
+          <button type="button" data-edit-target="true" aria-label="Add player to bench" title={slotDecision && !slotDecision.legal ? slotDecision.reason : undefined} onClick={finishAddDrop} onFocus={() => { if (dragSource) setAnnouncement("Add player slot is ready as a target."); }} onKeyDown={(event) => { if ((event.key === " " || event.key === "Enter") && dragSource) { event.preventDefault(); finishAddDrop(); } }}><span className="add-player-plus" aria-hidden="true">+</span><span className="add-player-label">Add player</span></button>
         </li>}
       </ul>
+      {replacePlayer && plan && <Suspense fallback={null}><ReplaceModal outgoing={replacePlayer} plan={plan} players={players} insights={insights} onPick={selectReplacement} onClose={() => setReplacePlayer(null)} /></Suspense>}
     </section>
   );
 }

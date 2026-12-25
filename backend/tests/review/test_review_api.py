@@ -372,6 +372,20 @@ def test_review_offers_swap_candidates_outside_the_squad(client):
     assert all("price" in c and "horizon_points" in c for c in cands)
 
 
+def test_review_offers_replacement_insights_for_every_player(client):
+    body = open_review(client)
+    insights = body["replacement_insights"]
+    squad = body["plan"]["xi"][0]
+    entry = insights[str(squad["id"])]
+    assert set(entry) == {"projected_points", "form", "ownership", "fixtures"}
+    assert entry["projected_points"] == squad["projected_points"]
+    assert isinstance(entry["form"], float) and isinstance(entry["ownership"], float)
+    assert len(entry["fixtures"]) <= 3
+    assert all(set(f) == {"gameweek", "opponent", "home", "difficulty"} for f in entry["fixtures"])
+    gameweeks = [f["gameweek"] for f in entry["fixtures"]]
+    assert gameweeks == sorted(gameweeks)
+
+
 def test_end_to_end_approval_flow(client, tmp_path):
     """Open, edit the captain, approve: the approved plan is the edited one."""
     first = open_review(client)["plan"]

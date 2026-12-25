@@ -21,7 +21,7 @@ from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from fpl_agent.chips import ChipReport, UsedChip, advise, label, load_used_chips
 from fpl_agent.fpl_client import FplResponse
@@ -126,6 +126,31 @@ class _Record:
     undo_manual_edits: bool = False
     # FPL differences adopted by a check, listed until the Plan is approved.
     changes: tuple[str, ...] = ()
+
+
+# Review fields computed from the Snapshot alone, by name; a new review gets them all.
+DERIVED_VIEW_FIELDS: dict[str, Callable[[Squad], Any]] = {
+    "replacement_insights": replacement_insights,
+}
+
+
+class Backfill(NamedTuple):
+    """One fix for a saved review from an older version: `needs` says whether it lacks something,
+    `apply` adds it in place from the record's own Snapshot. `apply` may reach into the plan's
+    players (the Plan id is the record's, so it does not change). Add new ones to BACKFILLS."""
+
+    needs: Callable[[dict[str, Any]], bool]
+    apply: Callable[[dict[str, Any], Squad], None]
+
+
+def top_level_backfill(name: str) -> Backfill:
+    return Backfill(
+        lambda review: name not in review,
+        lambda review, sq: review.__setitem__(name, DERIVED_VIEW_FIELDS[name](sq)),
+    )
+
+
+BACKFILLS: list[Backfill] = [top_level_backfill(name) for name in DERIVED_VIEW_FIELDS]
 
 
 def load_team(path: Path) -> tuple[Team, int | None, int | None]:
@@ -306,7 +331,7 @@ class ReviewService:
             "plan": view,
             "chips": asdict(chips),
             "swap_candidates": candidates,
-            "replacement_insights": replacement_insights(sq),
+            **{name: derive(sq) for name, derive in DERIVED_VIEW_FIELDS.items()},
             "dry_run": self._dry_run,
             "transfers_write_verified": self._transfers_write_verified,
         }
@@ -1334,6 +1359,30 @@ class ReviewService:
             self._built_from = doc.get("built_from")
         except (FileNotFoundError, KeyError, TypeError, ValueError):
             self._cached_review = None
+            return
+        self._backfill_derived_fields(rec)
+
+    def _backfill_derived_fields(self, rec: _Record) -> None:
+        """Add the view fields a state saved by an older version lacks, from the record's own
+        Snapshot: no new Plan, no model call, the owner's edits and Approval untouched. Saved
+        once, so later opens just read it. Register a new one in BACKFILLS."""
+        review = self._cached_review
+        if review is None:
+            return
+        pending = [step for step in BACKFILLS if step.needs(review)]
+        if not pending:
+            return
+        try:
+            sq = Squad(
+                rec.snap, self._project(rec.snap, rec.rules.horizon, rec.rules.risk_aversion)
+            )
+            filled = deepcopy(review)
+            for step in pending:
+                step.apply(filled, sq)
+        except Exception:  # noqa: BLE001 - the saved review stays usable, just without the field
+            return
+        self._cached_review = filled
+        self._save_state()
 
     def _save_state(self) -> None:
         with self._state_lock:

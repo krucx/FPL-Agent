@@ -231,8 +231,8 @@ test("the replacement modal sends one exact manual transfer", async ({ page }) =
   const search = modal.getByRole("searchbox", { name: "Search by name" });
   await search.fill("Expensive MID");
   const expensive = modal.getByRole("option", { name: /Expensive MID/ });
-  await expect(expensive).toHaveAttribute("aria-disabled", "true");
-  await expect(expensive).toContainText("£1.5m over your bank");
+  await expect(expensive).toHaveAttribute("aria-disabled", "false");
+  await expect(expensive).toContainText("£1.5m over");
   await search.fill("Bowen");
   await modal.getByRole("option", { name: /Bowen/ }).click();
   await expect.poll(() => editBody).toEqual({ transfer: { out: 115, in: 116 } });

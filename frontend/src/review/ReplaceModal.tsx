@@ -1,5 +1,5 @@
 import * as Dialog from "@radix-ui/react-dialog";
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Avatar } from "../players/PlayerSearch";
 import { rankPlayers, type Player as SearchPlayer } from "../players/search";
 import { money } from "./format";
@@ -26,6 +26,8 @@ export function ReplaceModal({ outgoing, plan, players, insights, onPick, onClos
   outgoing: Player; plan: Plan; players: SearchPlayer[]; insights: Record<string, Insight>;
   onPick: (candidate: SearchPlayer) => void; onClose: () => void;
 }) {
+  // The modal has no Dialog.Trigger, so Radix cannot return focus; give it back to whatever opened us.
+  const opener = useRef(document.activeElement);
   const [query, setQuery] = useState(""); const [club, setClub] = useState(""); const [maxPrice, setMaxPrice] = useState(""); const [available, setAvailable] = useState("");
   const [sort, setSort] = useState<Sort>("projected");
   // Money is in tenths of £1m (integers): the Plan's own figures, and what each row costs.
@@ -48,7 +50,10 @@ export function ReplaceModal({ outgoing, plan, players, insights, onPick, onClos
   return <Dialog.Root open onOpenChange={(open) => { if (!open) onClose(); }}>
     <Dialog.Portal>
       <Dialog.Overlay className="replace-overlay" />
-      <Dialog.Content className="replace-modal" aria-describedby={undefined}>
+      <Dialog.Content className="replace-modal" aria-describedby={undefined} onCloseAutoFocus={(event) => {
+        event.preventDefault();
+        if (opener.current instanceof HTMLElement && opener.current.isConnected) opener.current.focus();
+      }}>
         <header className="replace-head">
           <Dialog.Title>Replace {outgoing.name}</Dialog.Title>
           <p className="muted">Only {POSITION_NAME[outgoing.position].toLowerCase()}s are listed. {spend >= 0 ? `${money(spend)} to spend on this swap.` : `${money(-spend)} over budget before this swap.`}</p>

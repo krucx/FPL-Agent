@@ -1,4 +1,5 @@
 import type { ChipReport } from "../chips/types";
+import type { Insight } from "./ReplaceModal";
 
 // Shapes returned by GET /api/review and the plan endpoints. Prices are tenths of a million.
 export interface Player {
@@ -7,6 +8,7 @@ export interface Player {
   position: "GK" | "DEF" | "MID" | "FWD";
   club: string;
   price: number;
+  current_price?: number;
   status: string;
   chance: number | null;
   news: string;
@@ -71,6 +73,7 @@ export interface Plan {
 export interface Review {
   gameweek: number;
   deadline: string | null;
+  prices_as_of?: string;
   // The Gameweek whose Deadline has passed and that is still being played (team locked).
   gameweek_in_play?: number | null;
   approval?: { allowed: boolean; reason: string | null };
@@ -81,6 +84,8 @@ export interface Review {
   plan: Plan;
   chips: ChipReport;
   swap_candidates: Player[];
+  // Per player id: projection, form, ownership and next fixtures for the replacement modal.
+  replacement_insights: Record<string, Insight>;
 }
 
 export interface Checklist {

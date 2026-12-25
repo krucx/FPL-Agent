@@ -205,13 +205,30 @@ class Account:
 
     def __init__(self) -> None:
         self.reads, self.saved = 0, []
+        prices = {p["id"]: p["now_cost"] for p in roster()}
+        self.team = {
+            "bank": 0,
+            "free_transfers": 1,
+            "players": [{"id": pid, "selling_price": prices[pid]} for pid in OWNED_IDS],
+        }
 
     def my_team(self, _team_id=None) -> SignedInTeam:
         self.reads += 1
-        prices = {p["id"]: p["now_cost"] for p in roster()}
-        picks = [{"element": i, "position": n, "selling_price": prices[i]}
-                 for n, i in enumerate(OWNED_IDS, start=1)]  # fmt: skip
-        return SignedInTeam(7, {"picks": picks, "transfers": {"bank": 0, "limit": 1}, "chips": []})
+        picks = [
+            {"element": p["id"], "position": n, "selling_price": p["selling_price"]}
+            for n, p in enumerate(self.team["players"], start=1)
+        ]
+        return SignedInTeam(
+            7,
+            {
+                "picks": picks,
+                "transfers": {
+                    "bank": self.team["bank"],
+                    "limit": self.team["free_transfers"],
+                },
+                "chips": [],
+            },
+        )
 
     def save_picks(self, _team_id, payload) -> None:
         self.saved.append(payload)
@@ -271,10 +288,10 @@ def test_apply_writes_nothing_over_a_difference_and_shows_it_at_approval(tmp_pat
     assert client.post(f"/api/plans/{pid}/approve").status_code == 200
 
 
-def test_a_squad_changed_outside_the_plan_blocks_apply(tmp_path, fpl):
+def test_a_changed_bank_still_blocks_apply_when_the_plan_fits(tmp_path, fpl):
     account = Account()
     client, pid = approved(tmp_path, fpl, account)
-    write_team(tmp_path, bank=15)
+    account.team.update(bank=15)
 
     response = confirm(client, pid)
 
@@ -286,13 +303,25 @@ def test_a_squad_changed_outside_the_plan_blocks_apply(tmp_path, fpl):
     assert account.saved == []
 
 
+def test_a_squad_changed_outside_the_plan_still_blocks_apply(tmp_path, fpl):
+    account = Account()
+    client, pid = approved(tmp_path, fpl, account)
+    account.team.update(players=squad_with({87: 99}))
+
+    response = confirm(client, pid)
+
+    assert response.status_code == 409
+    assert "the FPL squad changed outside the approved Plan" in response.json()["detail"]["reasons"]
+    assert account.saved == []
+
+
 @pytest.mark.usefixtures("accepted_target")
 def test_the_plans_own_transfers_made_by_hand_do_not_block_apply(tmp_path, fpl):
     account = Account()
     client, pid = approved(tmp_path, fpl, account)
     (move,) = client.get("/api/apply").json()["changes"]["transfers"]
     swap = {move["out"]["id"]: move["in"]["id"]}
-    write_team(tmp_path, players=squad_with(swap), free_transfers=0)
+    account.team.update(players=squad_with(swap), free_transfers=0)
     fpl.players = roster(p99={"now_cost": STAR["now_cost"] + 5})  # after it was bought
 
     response = confirm(client, pid)

@@ -6,6 +6,7 @@ import { ApproveScreen } from "./ApproveScreen";
 import { FixturesSection } from "./FixturesSection";
 import { TeamComparison } from "./TeamComparison";
 import { PlanDiff } from "./PlanDiff";
+import { overBudgetReason } from "./PlanBudget";
 import type { EditBody } from "./PlanEditActions";
 import type { ApplyState, Plan, Review } from "./types";
 import type { Player as SearchPlayer } from "../players/search";
@@ -52,7 +53,7 @@ export function ReviewPage({ view, onView, onApproved, onEdited }: { view?: Plan
   const review = waiting ? undefined : reviewQuery.data;
   const plan = review?.plan ?? null;
   const players: SearchPlayer[] = playersQuery.data?.players ?? [];
-  const playersSnapshotTime = playersQuery.data?.snapshot_time ?? null;
+  const pricesAsOf = review?.prices_as_of ?? playersQuery.data?.snapshot_time ?? null;
   const options: Options = optionsQuery.data ?? { gameweek: null, positions: [] };
   const latestRun = runQuery.data ?? null;
   const latestRunState = runQuery.data ? "available"
@@ -148,15 +149,16 @@ export function ReviewPage({ view, onView, onApproved, onEdited }: { view?: Plan
                 ? "Provisional Plan · latest Run failed"
                 : "Provisional Plan · complete a Run first";
   const fplBlocksApproval = review.approval?.allowed === false;
-  const approvalDisabled = !runProducedPlan || fplBlocksApproval;
+  const budgetReason = overBudgetReason(plan.bank_after);
+  const approvalDisabled = !runProducedPlan || fplBlocksApproval || Boolean(budgetReason);
   const lockedGameweek = review.gameweek_in_play != null && review.gameweek_in_play !== review.gameweek ? review.gameweek_in_play : null;
-  const approvalReason = fplBlocksApproval
+  const approvalReason = budgetReason ?? (fplBlocksApproval
     ? review.approval?.reason ?? "FPL does not accept changes for this Gameweek yet."
     : latestRunState === "checking"
     ? "Checking whether a Run produced this Plan."
     : latestRunState === "unavailable"
       ? "Run status is unavailable. Refresh before approving this Plan."
-      : "Run the recommendation before approving this Plan.";
+      : "Run the recommendation before approving this Plan.");
 
   if (approvedHere) return <div className="panel"><h2>Approved</h2><p>Nothing has been changed on FPL. Apply asks for its own confirmation.</p><a className="button-primary inline-block" href="/?stage=apply">Go to Apply</a></div>;
   if (showing === "approval") {
@@ -195,12 +197,13 @@ export function ReviewPage({ view, onView, onApproved, onEdited }: { view?: Plan
           <p className="muted">Projections use the statistics FPL has published so far; Gameweek {lockedGameweek} is not finished, so its results are not final.</p>
         </>}</div>
         <span className="run-status">{runStatus}</span></header>
-      {playersSnapshotTime && <p className="muted">Prices as of {new Date(playersSnapshotTime).toLocaleString()}</p>}
+      {pricesAsOf && <p className="muted">Prices as of {new Date(pricesAsOf).toLocaleString()}</p>}
       {error && <p role="alert">{error}</p>}
       {notice && <p role="status" className="warnings">{notice}</p>}
       {latestRun?.approved && latestRun.gameweek === review.gameweek && <p role="note" className="muted">This Plan is approved. Editing it withdraws the Approval; approve it and Apply again. A team already applied on FPL is not changed until you Apply again.</p>}
       {staleReasons.length > 0 && <p className="warnings" role="status">The Snapshot changed while this Plan was open. Review it before approval. {staleReasons.join(" ")}</p>}
-      <TeamComparison current={review.current_team} proposed={plan} players={players} busy={busy} onEdit={edit} />
+      {budgetReason && <p className="plan-budget-warning" role="alert">{budgetReason}</p>}
+      <TeamComparison current={review.current_team} proposed={plan} players={players} insights={review.replacement_insights} busy={busy} onEdit={edit} />
       <FixturesSection grid={review.fixture_grid} players={players} />
       <PlanDiff plan={plan} players={players} busy={busy} chips={review.chips} onEdit={edit} />
       {runProducedPlan && latestRun.explanation && explainsPlan(latestRun.plan, plan) && <CollapsibleSection id="plan-explanation" title={latestRun.explanation.source === "llm" ? "Why this Plan" : "Plan summary"} regionLabel="Plan explanation">
@@ -213,9 +216,9 @@ export function ReviewPage({ view, onView, onApproved, onEdited }: { view?: Plan
         <ChipPanel chips={review.chips} showWarnings={false} />
       </CollapsibleSection>
       {!latestRun?.approved && <a className="button-secondary back-shortlist" href="/?stage=swipes">Back to Shortlist</a>}
-      {approvalDisabled && <p id="approval-run-reason" className="muted">{approvalReason}</p>}
+      {approvalDisabled && <p id="plan-approval-reason" className={budgetReason ? "bank-negative" : "muted"}>{approvalReason}</p>}
       <p>
-        <button type="button" className="button-primary" onClick={() => show("approval")} disabled={approvalDisabled} aria-describedby={approvalDisabled ? "approval-run-reason" : undefined}>
+        <button type="button" className="button-primary plan-approve" onClick={() => show("approval")} disabled={approvalDisabled} aria-describedby={approvalDisabled ? "plan-approval-reason" : undefined}>
           Approve
         </button>
       </p>

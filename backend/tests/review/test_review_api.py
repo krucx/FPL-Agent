@@ -161,6 +161,91 @@ def test_plan_diff_has_transfers_prices_bank_hit_and_comparison(client):
     assert plan["id"]
 
 
+def test_pitch_prices_distinguish_owned_players_and_transfer_targets(tmp_path):
+    players = [
+        dict(p, now_cost={10: 48, 67: 68}.get(p["id"], p["now_cost"]))
+        for p in owned_players(universe()) + [STAR]
+    ]
+    write_data(tmp_path, players)
+    team_path = tmp_path / "team.json"
+    team = json.loads(team_path.read_text())
+    for p in team["players"]:
+        p["selling_price"] = {10: 45, 67: 65}.get(p["id"], p["selling_price"])
+    team_path.write_text(json.dumps(team))
+    client = TestClient(create_app(tmp_path), base_url="http://localhost")
+    original = open_review(client)["plan"]
+
+    edit = client.post(
+        f"/api/plans/{original['id']}/edit", json={"transfer": {"out": 67, "in": 99}}
+    )
+
+    assert edit.status_code == 200, edit.text
+    review = open_review(client)
+    current = {p["id"]: p for p in review["current_team"]["xi"] + review["current_team"]["bench"]}
+    proposed = {p["id"]: p for p in edit.json()["xi"] + edit.json()["bench"]}
+    assert (current[67]["price"], current[67]["current_price"]) == (65, 68)
+    assert 67 not in proposed
+    for pitch in (current, proposed):
+        assert (pitch[10]["price"], pitch[10]["current_price"]) == (45, 48)
+    assert (proposed[99]["price"], proposed[99]["current_price"]) == (65, 65)
+    assert 99 not in current
+    assert edit.json()["bank_after"] == 0
+
+
+def test_an_older_edited_approved_review_gets_current_prices_from_its_snapshot(tmp_path):
+    players = [
+        dict(p, now_cost={10: 48, 67: 68}.get(p["id"], p["now_cost"]))
+        for p in owned_players(universe()) + [STAR]
+    ]
+    write_data(tmp_path, players)
+    team_path = tmp_path / "team.json"
+    team = json.loads(team_path.read_text())
+    for p in team["players"]:
+        p["selling_price"] = {10: 45, 67: 65}.get(p["id"], p["selling_price"])
+    team_path.write_text(json.dumps(team))
+    finish_run(tmp_path, SnapshotStore(tmp_path).latest(), lambda: TEST_NOW)
+    client = TestClient(create_app(tmp_path), base_url="http://localhost")
+    original = open_review(client)["plan"]
+    edited = client.post(
+        f"/api/plans/{original['id']}/edit", json={"transfer": {"out": 67, "in": 99}}
+    ).json()
+    approved = client.post(f"/api/plans/{edited['id']}/approve")
+    assert approved.status_code == 200, approved.text
+    complete = open_review(client)
+    state_path = tmp_path / "review-state.json"
+    state = json.loads(state_path.read_text())
+
+    def strip(node):
+        if isinstance(node, dict):
+            node.pop("current_price", None)
+            for value in node.values():
+                strip(value)
+        elif isinstance(node, list):
+            for value in node:
+                strip(value)
+
+    for name in ("current_team", "plan"):
+        strip(state["review"][name])
+    state_path.write_text(json.dumps(state))
+
+    restarted_client = TestClient(create_app(tmp_path), base_url="http://localhost")
+    restarted = open_review(restarted_client)
+
+    assert restarted["current_team"] == complete["current_team"]
+    assert restarted["plan"] == complete["plan"]
+    assert restarted["plan"]["id"] == edited["id"]
+    assert restarted["plan"]["edited_by_owner"] is True
+    cards = restarted["current_team"]["xi"] + restarted["current_team"]["bench"]
+    assert {p["id"]: (p["price"], p["current_price"]) for p in cards}[67] == (65, 68)
+    plan_cards = restarted["plan"]["xi"] + restarted["plan"]["bench"]
+    assert {p["id"]: p["current_price"] for p in plan_cards}[99] == 65
+    assert (
+        restarted_client.post(f"/api/plans/{edited['id']}/edit", json={"undo": True}).status_code
+        == 200
+    )
+    assert restarted_client.post(f"/api/plans/{original['id']}/approve").status_code == 200
+
+
 def test_edit_can_choose_a_different_starting_xi_vice_captain(client):
     opened = open_review(client)
     plan = opened["plan"]
@@ -372,6 +457,20 @@ def test_review_offers_swap_candidates_outside_the_squad(client):
     assert all("price" in c and "horizon_points" in c for c in cands)
 
 
+def test_review_offers_replacement_insights_for_every_player(client):
+    body = open_review(client)
+    insights = body["replacement_insights"]
+    squad = body["plan"]["xi"][0]
+    entry = insights[str(squad["id"])]
+    assert set(entry) == {"projected_points", "form", "ownership", "fixtures"}
+    assert entry["projected_points"] == squad["projected_points"]
+    assert isinstance(entry["form"], float) and isinstance(entry["ownership"], float)
+    assert len(entry["fixtures"]) <= 3
+    assert all(set(f) == {"gameweek", "opponent", "home", "difficulty"} for f in entry["fixtures"])
+    gameweeks = [f["gameweek"] for f in entry["fixtures"]]
+    assert gameweeks == sorted(gameweeks)
+
+
 def test_end_to_end_approval_flow(client, tmp_path):
     """Open, edit the captain, approve: the approved plan is the edited one."""
     first = open_review(client)["plan"]
@@ -525,21 +624,54 @@ def test_manual_transfer_can_cancel_a_sale_above_the_starting_budget(tmp_path):
     assert response.json()["bank_after"] == 0
 
 
-def test_manual_transfer_rejects_unaffordable_move_without_mutating_plan(tmp_path):
+def test_manual_transfer_saves_a_plan_with_negative_bank_after(tmp_path):
     players = [dict(p, now_cost=120) if p["id"] == 78 else p for p in owned_players(universe())]
     write_data(tmp_path, players)
+    finish_run(tmp_path, SnapshotStore(tmp_path).latest(), lambda: TEST_NOW)
     client = TestClient(create_app(tmp_path), base_url="http://localhost")
     plan = open_review(client)["plan"]
     response = client.post(
         f"/api/plans/{plan['id']}/edit", json={"transfer": {"out": 87, "in": 78}}
     )
-    assert response.status_code == 422
-    assert "unaffordable" in response.json()["detail"]
-    assert open_review(client)["plan"]["id"] == plan["id"]
+    assert response.status_code == 200, response.text
+    edited = response.json()
+    assert edited["bank_after"] == -55
+    assert edited["grounding_valid"] is True
+    assert edited["transfers"][0]["in"]["id"] == 78
+    assert open_review(client)["plan"] == edited
+    reopened = TestClient(create_app(tmp_path), base_url="http://localhost")
+    assert open_review(reopened)["plan"] == edited
+
+
+@pytest.mark.parametrize(
+    "price, bank_after, status", [(120, -55, 422), (65, 0, 200)], ids=["negative-bank", "zero-bank"]
+)
+def test_approval_checks_the_bank_after_a_manual_transfer(tmp_path, price, bank_after, status):
+    players = [dict(p, now_cost=price) if p["id"] == 78 else p for p in owned_players(universe())]
+    write_data(tmp_path, players)
+    finish_run(tmp_path, SnapshotStore(tmp_path).latest(), lambda: TEST_NOW)
+    client = TestClient(create_app(tmp_path), base_url="http://localhost")
+    plan = open_review(client)["plan"]
+    edit = client.post(f"/api/plans/{plan['id']}/edit", json={"transfer": {"out": 87, "in": 78}})
+    assert edit.status_code == 200, edit.text
+    edited = edit.json()
+    assert edited["bank_after"] == bank_after
+
+    approval = client.post(f"/api/plans/{edited['id']}/approve")
+
+    assert approval.status_code == status, approval.text
+    if bank_after < 0:
+        detail = "£5.5m over budget: replace players to free at least £5.5m"
+        assert approval.json()["detail"] == detail
+        assert client.get("/api/apply").status_code == 404
+        assert open_review(client)["plan"] == edited
+    else:
+        assert approval.json()["plan_id"] == edited["id"]
+        assert client.get("/api/apply").json()["plan_id"] == edited["id"]
 
 
 @pytest.mark.usefixtures("accepted_target")
-def test_manual_transfer_rejects_three_from_one_club_without_mutating_plan(client):
+def test_manual_transfer_rejects_four_from_one_club_without_mutating_plan(client):
     plan = open_review(client)["plan"]
     response = client.post(
         f"/api/plans/{plan['id']}/edit", json={"transfer": {"out": 77, "in": 38}}
@@ -822,6 +954,57 @@ def test_a_cold_review_is_saved_once_and_reopens_from_the_saved_state(client, mo
     reopened = TestClient(create_app(client.app.state.data_dir), base_url="http://localhost")
     monkeypatch.setattr("fpl_agent.review.service.make_plan", _no_recompute)
     assert open_review(reopened) == body
+
+
+def test_a_review_saved_without_derived_fields_is_filled_once_from_its_own_snapshot(
+    client, tmp_path, monkeypatch
+):
+    """A state written by an older version lacks newer view fields; they are added from the
+    record's own Snapshot, keeping the owner's edits and Approval, and stored (not per read)."""
+    plan = open_review(client)["plan"]
+    incoming = plan["xi"][0]["id"]
+    edited = client.post(f"/api/plans/{plan['id']}/edit", json={"captain": incoming}).json()
+    assert client.post(f"/api/plans/{edited['id']}/approve").status_code == 200
+    complete = open_review(client)
+    path = tmp_path / "review-state.json"
+    doc = json.loads(path.read_text())
+    del doc["review"]["replacement_insights"]
+    path.write_text(json.dumps(doc))
+
+    monkeypatch.setattr("fpl_agent.review.service.make_plan", _no_recompute)
+    reopened = TestClient(create_app(tmp_path), base_url="http://localhost")
+    body = open_review(reopened)
+
+    assert body["replacement_insights"] == complete["replacement_insights"]
+    assert body["replacement_insights"][str(incoming)]["fixtures"]
+    assert body["plan"] == complete["plan"]
+    assert body["plan"]["id"] == edited["id"] and body["plan"]["edited_by_owner"] is True
+    assert body["plan"]["captain"]["id"] == incoming
+    assert reopened.post(f"/api/plans/{edited['id']}/edit", json={"undo": True}).status_code == 200
+    assert "replacement_insights" in json.loads(path.read_text())["review"]
+    # Stored: later opens do not compute it again.
+    monkeypatch.setattr("fpl_agent.review.service.replacement_insights", _no_recompute)
+    assert "replacement_insights" in open_review(
+        TestClient(create_app(tmp_path), base_url="http://localhost")
+    )
+
+
+def test_a_backfill_can_fill_a_field_on_the_plans_players_without_changing_the_plan_id(
+    client, tmp_path, monkeypatch
+):
+    import fpl_agent.review.service as service
+
+    plan_id = open_review(client)["plan"]["id"]
+    step = service.Backfill(
+        lambda review: "tag" not in review["plan"]["xi"][0],
+        lambda review, sq: [p.__setitem__("tag", len(sq.players)) for p in review["plan"]["xi"]],
+    )
+    monkeypatch.setattr(service, "BACKFILLS", [*service.BACKFILLS, step])
+
+    body = open_review(TestClient(create_app(tmp_path), base_url="http://localhost"))
+
+    assert body["plan"]["id"] == plan_id
+    assert all(p["tag"] for p in body["plan"]["xi"])
 
 
 def _no_recompute(*_args, **_kwargs):

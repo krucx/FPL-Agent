@@ -21,7 +21,7 @@ from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from fpl_agent.chips import ChipReport, UsedChip, advise, label, load_used_chips
 from fpl_agent.fpl_client import FplResponse
@@ -39,7 +39,14 @@ from fpl_agent.plan import (
 )
 from fpl_agent.prior import PlayerPrior
 from fpl_agent.review.checklist import build_checklist
-from fpl_agent.review.view import Squad, current_team_view, fixture_grid, plan_view, swap_candidates
+from fpl_agent.review.view import (
+    Squad,
+    current_team_view,
+    fixture_grid,
+    plan_view,
+    replacement_insights,
+    swap_candidates,
+)
 from fpl_agent.rules import gameweek_window, is_final
 from fpl_agent.run_data import RunData
 from fpl_agent.shortlist.dataset import fit_to_play
@@ -61,6 +68,10 @@ class EditError(ValueError):
 
 class ChipError(ValueError):
     """The chip confirmation does not match what the Plan recommends."""
+
+
+class ApprovalBudgetError(ValueError):
+    """The saved Plan has a negative Bank after."""
 
 
 class StalePlanError(Exception):
@@ -115,6 +126,63 @@ class _Record:
     undo_manual_edits: bool = False
     # FPL differences adopted by a check, listed until the Plan is approved.
     changes: tuple[str, ...] = ()
+
+
+# Review fields computed from the Snapshot alone, by name; a new review gets them all.
+DERIVED_VIEW_FIELDS: dict[str, Callable[[Squad], Any]] = {
+    "replacement_insights": replacement_insights,
+}
+
+
+class Backfill(NamedTuple):
+    """One fix for a saved review from an older version: `needs` says whether it lacks something,
+    `apply` adds it in place from the record's own Snapshot. `apply` may reach into the plan's
+    players (the Plan id is the record's, so it does not change). Add new ones to BACKFILLS."""
+
+    needs: Callable[[dict[str, Any]], bool]
+    apply: Callable[[dict[str, Any], Squad], None]
+
+
+def top_level_backfill(name: str) -> Backfill:
+    return Backfill(
+        lambda review: name not in review,
+        lambda review, sq: review.__setitem__(name, DERIVED_VIEW_FIELDS[name](sq)),
+    )
+
+
+def _fill_current_prices(node: Any, sq: Squad) -> None:
+    """Set `current_price` on every player card (a dict with an id and a price) under `node`."""
+    if isinstance(node, dict):
+        if "price" in node and "position" in node:
+            player = sq.players.get(node.get("id"))
+            if player is not None and "current_price" not in node:
+                node["current_price"] = player["now_cost"]
+        for value in node.values():
+            _fill_current_prices(value, sq)
+    elif isinstance(node, list):
+        for value in node:
+            _fill_current_prices(value, sq)
+
+
+def _needs_current_prices(review: dict[str, Any]) -> bool:
+    cards = [
+        *review.get("current_team", {}).get("xi", []),
+        *review.get("current_team", {}).get("bench", []),
+        *review.get("plan", {}).get("xi", []),
+        *review.get("plan", {}).get("bench", []),
+    ]
+    return any("current_price" not in card for card in cards)
+
+
+def _backfill_current_prices(review: dict[str, Any], sq: Squad) -> None:
+    for name in ("current_team", "plan"):
+        _fill_current_prices(review.get(name), sq)
+
+
+BACKFILLS: list[Backfill] = [
+    *(top_level_backfill(name) for name in DERIVED_VIEW_FIELDS),
+    Backfill(_needs_current_prices, _backfill_current_prices),
+]
 
 
 def load_team(path: Path) -> tuple[Team, int | None, int | None]:
@@ -287,6 +355,7 @@ class ReviewService:
         return {
             "gameweek": snap.gameweek,
             "deadline": snap.rules.next_deadline.isoformat() if snap.rules.next_deadline else None,
+            "prices_as_of": snap.responses["/bootstrap-static/"].fetched_at.isoformat(),
             "gameweek_in_play": gameweek_window(snap.bootstrap, now=self._now()).in_play,
             "approval": _approval(snap),
             "current_team": current_team_view(sq, record.team, captain, vice_captain),
@@ -294,6 +363,7 @@ class ReviewService:
             "plan": view,
             "chips": asdict(chips),
             "swap_candidates": candidates,
+            **{name: derive(sq) for name, derive in DERIVED_VIEW_FIELDS.items()},
             "dry_run": self._dry_run,
             "transfers_write_verified": self._transfers_write_verified,
         }
@@ -350,6 +420,61 @@ class ReviewService:
             latest = current.snapshot.with_priors(self._record(plan_id).snap.priors)
             team = current.team or self._record(plan_id).team
             return self._recheck(plan_id, latest, (team, cap, vice, used_chips))
+
+    def save_repriced_plan(self, plan_id: str, plan: Plan, snapshot: Snapshot, team: Team) -> None:
+        """Keep the proposed squad and its edits when live prices prevent Apply."""
+        with self._state_lock:
+            rec = self._record(plan_id)
+            latest = snapshot.with_priors(rec.snap.priors)
+            run = self._run_data()
+            if run is not None and run.account is not None:
+                cap, vice, used_chips = (
+                    run.account.captain,
+                    run.account.vice_captain,
+                    run.account.used_chips,
+                )
+            else:
+                _, cap, vice, used_chips = self._team_data()
+            squad = Squad(latest, self._project(latest, rec.rules.horizon, rec.rules.risk_aversion))
+            chips = self._chip_advice(latest, team, used_chips, squad.proj)
+            updated = replace(
+                rec,
+                plan=plan,
+                snap=latest,
+                team=team,
+                signature=self._signature(latest, plan, team),
+                chip_warnings=chips.warnings,
+            )
+            same_squad = {p.player_id for p in team.players} == {
+                p.player_id for p in rec.team.players
+            }
+
+            def reprice_edit(edit: Plan | None, chip: str | None) -> Plan | None:
+                if edit is None:
+                    return None
+                if same_squad:
+                    return reprice_plan(edit, latest, team)
+                # Some trades have already been made on FPL. Derive these edits' transfers
+                # from the new starting squad, just as for a new manual transfer edit.
+                return self._rebuild_transfers(
+                    replace(updated, chip=chip),
+                    edit,
+                    edit.starting_xi,
+                    edit.bench,
+                    {*edit.starting_xi, *edit.bench},
+                )
+
+            updated = replace(
+                updated,
+                original_plan=reprice_edit(rec.original_plan, rec.original_chip),
+                undo_plan=reprice_edit(rec.undo_plan, rec.undo_chip),
+            )
+            view = self._plan_view(squad, updated, store=False)
+            self._cached_review = self._review_doc(squad, updated, view, cap, vice, chips)
+            self._records.pop(plan_id)
+            self._records[view["id"]] = updated
+            self._mark_schedule_plan_changed(latest.gameweek)
+            self._save_state()
 
     def _recheck(
         self,
@@ -490,6 +615,7 @@ class ReviewService:
         *,
         every_change: bool = True,
         settled: frozenset[int] = frozenset(),
+        repriced: frozenset[int] = frozenset(),
     ) -> list[str]:
         """How FPL's data differs from the record's. `every_change=False`, once Apply has begun,
         keeps only what threatens the rest of it; `settled` players are already traded."""
@@ -508,7 +634,12 @@ class ReviewService:
         players = {p["id"]: p for p in latest.bootstrap["elements"]}
         bought = {t.in_id for t in rec.plan.transfers}
         dropped = _dropped_accepted(
-            rec, latest, current_team or rec.team, affordability=every_change, skip=settled
+            rec,
+            latest,
+            current_team or rec.team,
+            affordability=every_change,
+            skip=settled,
+            budget_checked=repriced,
         )
         reasons.extend(
             _dropped_notice(players[pid]["web_name"], why)
@@ -521,7 +652,7 @@ class ReviewService:
             p = players[pid]
             now_status, now_cost, now_chance = _facts(p)
             price = now_cost != cost if every_change else pid in bought and now_cost > cost
-            if price:
+            if price and pid not in repriced:
                 reasons.append(
                     f"{p['web_name']} price changed from {cost / 10:.1f}m to {now_cost / 10:.1f}m"
                 )
@@ -967,10 +1098,6 @@ class ReviewService:
         # An existing squad's budget comes from its bank and actual sales. Keeping an owned
         # player costs nothing, even if price rises have taken the squad over the starting budget.
         bank = rec.team.bank + sum(t.sell_price - t.buy_price for t in transfers)
-        if bank < 0:
-            raise EditError(
-                f"the transfer is unaffordable; it exceeds your bank by £{abs(bank) / 10:.1f}m"
-            )
         count = len(transfers)
         is_no_hit = (rec.chip or "").lower().replace("_", " ") in {
             "wildcard",
@@ -1031,9 +1158,10 @@ class ReviewService:
             plan, projected_points=projected, net_gain=projected - plan.keep_points - plan.hit_cost
         )
 
-    def check_chip(self, plan_id: str, play_chip: bool) -> None:
-        """Refuse an Approval whose Chip confirmation does not match the Plan (no FPL read)."""
+    def check_approval(self, plan_id: str, play_chip: bool) -> None:
+        """Validate the saved Plan's Bank after and Chip confirmation without reading FPL."""
         rec = self._record(plan_id)
+        check_bank_after(rec.plan)
         if play_chip and rec.chip is None:
             raise ChipError("no chip is recommended for this Plan, so there is none to play")
         if rec.chip is not None and not play_chip:
@@ -1058,7 +1186,7 @@ class ReviewService:
         outside the review lock either way. `gate(gameweek)` runs after validation and before
         anything is recorded; it raises to refuse the Approval.
         """
-        self.check_chip(plan_id, play_chip)
+        self.check_approval(plan_id, play_chip)
         reasons = self.upstream_reasons(plan_id, include_team=True, current=current)
         with self._state_lock:
             rec = self._record(plan_id)
@@ -1135,6 +1263,7 @@ class ReviewService:
         current: CurrentFpl | None = None,
         every_change: bool = True,
         settled: frozenset[int] = frozenset(),
+        repriced: frozenset[int] = frozenset(),
     ) -> list[str]:
         """Why FPL's current data no longer supports this Plan; empty when it still does.
 
@@ -1143,7 +1272,12 @@ class ReviewService:
         rec = self._record(plan_id)
         current = current or self.read_current(plan_id, include_team=include_team)
         reasons = self._check_reasons(
-            rec, current.snapshot, current.team, every_change=every_change, settled=settled
+            rec,
+            current.snapshot,
+            current.team,
+            every_change=every_change,
+            settled=settled,
+            repriced=repriced,
         )
         blocked = _approval(current.snapshot)["reason"]
         if blocked:
@@ -1257,6 +1391,30 @@ class ReviewService:
             self._built_from = doc.get("built_from")
         except (FileNotFoundError, KeyError, TypeError, ValueError):
             self._cached_review = None
+            return
+        self._backfill_derived_fields(rec)
+
+    def _backfill_derived_fields(self, rec: _Record) -> None:
+        """Add the view fields a state saved by an older version lacks, from the record's own
+        Snapshot: no new Plan, no model call, the owner's edits and Approval untouched. Saved
+        once, so later opens just read it. Register a new one in BACKFILLS."""
+        review = self._cached_review
+        if review is None:
+            return
+        pending = [step for step in BACKFILLS if step.needs(review)]
+        if not pending:
+            return
+        try:
+            sq = Squad(
+                rec.snap, self._project(rec.snap, rec.rules.horizon, rec.rules.risk_aversion)
+            )
+            filled = deepcopy(review)
+            for step in pending:
+                step.apply(filled, sq)
+        except Exception:  # noqa: BLE001 - the saved review stays usable, just without the field
+            return
+        self._cached_review = filled
+        self._save_state()
 
     def _save_state(self) -> None:
         with self._state_lock:
@@ -1493,6 +1651,7 @@ def _dropped_accepted(
     *,
     affordability: bool = True,
     skip: frozenset[int] = frozenset(),
+    budget_checked: frozenset[int] = frozenset(),
 ) -> dict[int, str]:
     """Accepted players FPL's live data now rules out, with the reason: unavailable (or doubtful
     under 75%), or costing more than the bank plus the best sale in his position (#196, A5)."""
@@ -1507,7 +1666,7 @@ def _dropped_accepted(
         if not fit_to_play(status, chance):
             out[pid] = "he is injured, suspended or doubtful in FPL's data"
             continue
-        if not affordability:  # mid-Apply the bank moves with each transfer
+        if not affordability or pid in budget_checked:
             continue
         sellable = [
             price
@@ -1526,6 +1685,28 @@ def _dropped_notice(name: str, why: str) -> str:
 def _buys_repriced(rec: _Record, latest: Snapshot) -> bool:
     costs = {p["id"]: p["now_cost"] for p in latest.bootstrap["elements"]}
     return any(costs[t.in_id] != t.buy_price for t in rec.plan.transfers)
+
+
+def reprice_plan(plan: Plan, snapshot: Snapshot, team: Team) -> Plan:
+    """Price the Plan's outstanding transfers against this FPL squad and its current Bank."""
+    costs = {p["id"]: p["now_cost"] for p in snapshot.bootstrap["elements"]}
+    selling = {p.player_id: p.selling_price for p in team.players}
+    transfers = tuple(
+        replace(t, sell_price=selling[t.out_id], buy_price=costs[t.in_id]) for t in plan.transfers
+    )
+    return replace(
+        plan,
+        transfers=transfers,
+        bank_after=team.bank + sum(t.sell_price - t.buy_price for t in transfers),
+    )
+
+
+def check_bank_after(plan: Plan) -> None:
+    if plan.bank_after < 0:
+        amount = f"£{-plan.bank_after / 10:.1f}m"
+        raise ApprovalBudgetError(
+            f"{amount} over budget: replace players to free at least {amount}"
+        )
 
 
 def _approval(snap: Snapshot) -> dict[str, Any]:
@@ -1554,10 +1735,15 @@ def _finished_since(planned: Snapshot, latest: Snapshot) -> list[str]:
     return [f"Gameweek {in_play} has finished; refresh the Plan on its final data"]
 
 
-def same_team(left: Team, right: Team) -> bool:
+def same_team(left: Team, right: Team, *, repriced_sales: frozenset[int] = frozenset()) -> bool:
+    def prices(team: Team) -> dict[int, int | None]:
+        return {
+            p.player_id: None if p.player_id in repriced_sales else p.selling_price
+            for p in team.players
+        }
+
     return (
-        {(player.player_id, player.selling_price) for player in left.players}
-        == {(player.player_id, player.selling_price) for player in right.players}
+        prices(left) == prices(right)
         and left.bank == right.bank
         and left.free_transfers == right.free_transfers
     )

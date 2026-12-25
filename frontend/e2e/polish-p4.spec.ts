@@ -8,14 +8,18 @@ test.afterEach(async ({ page }) => { await page.unrouteAll({ behavior: "ignoreEr
 
 const currentXI = [
   p(100, "Raya", "GK"),
-  p(101, "Saliba", "DEF"), p(102, "Gabriel", "DEF"), p(103, "White", "DEF"), p(104, "Timber", "DEF"), p(105, "Kiwior", "DEF"),
-  p(106, "Saka", "MID", { price: 100 }), p(107, "Rice", "MID"), p(108, "Odegaard", "MID"), p(109, "Martinelli", "MID"),
+  p(101, "Saliba", "DEF"), p(102, "Gabriel", "DEF", { price: 150, current_price: 153 }), p(103, "White", "DEF"), p(104, "Timber", "DEF"), p(105, "Kiwior", "DEF"),
+  p(106, "Saka", "MID", { price: 100, current_price: 102 }), p(107, "Rice", "MID"), p(108, "Odegaard", "MID"), p(109, "Martinelli", "MID"),
   p(110, "Haaland", "FWD"),
 ];
-const incoming = p(115, "Palmer", "MID", { price: 105, projected_points: 7.7 });
+const incoming = p(115, "Palmer", "MID", { price: 105, current_price: 105, projected_points: 7.7 });
 const currentBench = [p(111, "Flekken", "GK"), p(112, "Lewis", "DEF"), p(113, "Gordon", "MID"), p(114, "Watkins", "FWD")];
 const swapIn = p(116, "Bowen", "MID", { price: 55, projected_points: 6.8 });
 const unaffordable = p(117, "Expensive MID", "MID", { price: 120 });
+// Spread the squad over clubs so the 3-per-club limit does not hide every candidate.
+const clubFor = (id: number) => ["ARS", "MCI", "LIV", "CHE", "TOT", "NEW"][id % 6]!;
+[...currentXI, ...currentBench, incoming].forEach((player) => { player.club = clubFor(player.id); });
+swapIn.club = "WHU"; unaffordable.club = "WHU";
 const fixturePlayers = [...currentXI, ...currentBench, incoming, swapIn, unaffordable];
 const searchIndex = {
   gameweek: 14,
@@ -27,7 +31,7 @@ const searchIndex = {
     club_name: player.club,
     club_code: player.club,
     position: ({ GK: "Goalkeeper", DEF: "Defender", MID: "Midfielder", FWD: "Forward" } as const)[player.position],
-    price: player.price / 10,
+    price: (player.current_price ?? player.price) / 10,
     availability: "Available",
     photo_url: null,
     badge_url: null,
@@ -131,6 +135,9 @@ test("keeps each position in one row and captures a positive one-transfer compar
           expect(boxes.every((box) => Math.abs(box.top - boxes[0]!.top) < 1)).toBe(true);
           expect(boxes.every((box) => box.left >= pitchBounds!.x && box.right <= pitchBounds!.x + pitchBounds!.width)).toBe(true);
         }
+        if (width === 390 && pitch === current) {
+          await page.screenshot({ path: `../docs/screenshots/ui/polish-p4/team-comparison-current-${theme}-${width}.png`, fullPage: true });
+        }
       }
       if (width === 390) await page.getByRole("button", { name: "Proposed", exact: true }).click();
       if (width === 390) {
@@ -215,7 +222,7 @@ test("captures drag hints and aligned responsive pitches in both themes", async 
   }
 });
 
-test("replacement search sends one exact manual transfer", async ({ page }) => {
+test("the replacement modal sends one exact manual transfer", async ({ page }) => {
   await page.route("**/api/review", (route) => route.fulfill({ json: screenshotReview }));
   await page.route("**/api/players", (route) => route.fulfill({ json: searchIndex }));
   let editBody: unknown;
@@ -223,13 +230,14 @@ test("replacement search sends one exact manual transfer", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 1500 });
   await page.goto("/?stage=plan");
   await page.getByRole("region", { name: "Proposed team" }).locator('[data-testid="player-115"]').dragTo(page.getByRole("region", { name: "Proposed team" }).getByRole("button", { name: "Add player to bench" }));
-  const search = page.getByRole("combobox", { name: "Replace Palmer with" });
+  const modal = page.getByRole("dialog", { name: "Replace Palmer" });
+  const search = modal.getByRole("searchbox", { name: "Search by name" });
   await search.fill("Expensive MID");
-  const expensive = page.getByRole("option", { name: /Expensive MID/ });
-  await expect(expensive).toHaveAttribute("aria-disabled", "true");
-  await expect(expensive).toContainText("£1.5m over your bank");
+  const expensive = modal.getByRole("option", { name: /Expensive MID/ });
+  await expect(expensive).toHaveAttribute("aria-disabled", "false");
+  await expect(expensive).toContainText("£1.5m over");
   await search.fill("Bowen");
-  await page.getByRole("option", { name: /Bowen/ }).click();
+  await modal.getByRole("option", { name: /Bowen/ }).click();
   await expect.poll(() => editBody).toEqual({ transfer: { out: 115, in: 116 } });
 });
 
@@ -241,9 +249,10 @@ test("restoring the original player is sent as an exact edit that cancels the tr
   await page.setViewportSize({ width: 1280, height: 1500 });
   await page.goto("/?stage=plan");
   await page.getByRole("region", { name: "Proposed team" }).locator('[data-testid="player-115"]').dragTo(page.getByRole("region", { name: "Proposed team" }).getByRole("button", { name: "Add player to bench" }));
-  const search = page.getByRole("combobox", { name: "Replace Palmer with" });
+  const modal = page.getByRole("dialog", { name: "Replace Palmer" });
+  const search = modal.getByRole("searchbox", { name: "Search by name" });
   await search.fill("Saka");
-  await page.getByRole("option", { name: /Saka/ }).click();
+  await modal.getByRole("option", { name: /Saka/ }).click();
   await expect.poll(() => editBody).toEqual({ transfer: { out: 115, in: 106 } });
 });
 
@@ -255,9 +264,10 @@ test("a bench player can use the Add player slot", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 1500 });
   await page.goto("/?stage=plan");
   await page.getByRole("region", { name: "Proposed team" }).locator('[data-testid="player-113"]').dragTo(page.getByRole("region", { name: "Proposed team" }).getByRole("button", { name: "Add player to bench" }));
-  const search = page.getByRole("combobox", { name: "Replace Gordon with" });
+  const modal = page.getByRole("dialog", { name: "Replace Gordon" });
+  const search = modal.getByRole("searchbox", { name: "Search by name" });
   await search.fill("Bowen");
-  await page.getByRole("option", { name: /Bowen/ }).click();
+  await modal.getByRole("option", { name: /Bowen/ }).click();
   await expect.poll(() => editBody).toEqual({ transfer: { out: 113, in: 116 } });
 });
 
@@ -340,4 +350,95 @@ test("illegal lineup drop is highlighted with its reason and makes no edit", asy
   await proposed.locator('[data-testid="player-110"]').dragTo(proposed.locator('[data-testid="player-111"]'));
   await expect(proposed.locator('[aria-live="polite"]')).toContainText("GK players in the XI must be between 1 and 1");
   expect(editCalled).toBe(false);
+});
+
+test("the Replace button opens the modal, which stays open until closed or a pick", async ({ page }) => {
+  await page.route("**/api/review", (route) => route.fulfill({ json: screenshotReview }));
+  await page.route("**/api/players", (route) => route.fulfill({ json: searchIndex }));
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto("/?stage=plan");
+  await page.getByRole("region", { name: "Proposed team" }).getByRole("button", { name: "Replace Gordon" }).click();
+  const modal = page.getByRole("dialog", { name: "Replace Gordon" });
+  await expect(modal).toBeVisible();
+  await modal.getByRole("listbox").evaluate((list) => { list.scrollTop = 40; });
+  await modal.getByRole("button", { name: "Form" }).click();
+  await expect(modal).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(modal).toBeHidden();
+  await page.setViewportSize({ width: 390, height: 800 });
+  await page.getByRole("region", { name: "Proposed team" }).getByRole("button", { name: "Replace Gordon" }).click();
+  const box = await page.getByRole("dialog", { name: "Replace Gordon" }).boundingBox();
+  expect(box).toMatchObject({ x: 0, y: 0, width: 390, height: 800 });
+});
+
+test("both pitches show the right prices without overlapping card content or the Replace button", async ({ page }) => {
+  await page.route("**/api/review", (route) => route.fulfill({ json: screenshotReview }));
+  await page.route("**/api/players", (route) => route.fulfill({ json: searchIndex }));
+  for (const width of [390, 768, 1280]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto("/?stage=plan");
+    const proposed = page.getByRole("region", { name: "Proposed team" });
+    const current = page.getByRole("region", { name: "Current team" });
+    await expect(proposed.locator(".line").nth(1).locator(".card")).toHaveCount(5); // five-defender row
+    const palmer = proposed.getByTestId("player-115");
+    await expect(palmer.locator(".change-marker")).toHaveCount(1);
+    await expect(palmer.locator(".label-vice")).toHaveCount(1); // two badges on one card
+    await expect(palmer.getByText("£10.5m", { exact: true })).toBeVisible();
+    await expect(palmer.getByText(/^now £/)).toHaveCount(0);
+    await expect(palmer.locator(".card-details")).not.toHaveAttribute("title", /now £/);
+    await expect(current.getByTestId("player-115")).toHaveCount(0);
+    await expect(proposed.getByTestId("player-106")).toHaveCount(0);
+
+    for (const pitch of [proposed, current]) {
+      if (width < 768) await page.getByRole("button", { name: pitch === current ? "Current" : "Proposed", exact: true }).click();
+      const gabriel = pitch.getByTestId("player-102");
+      await expect(gabriel.getByText("£15.0m", { exact: true })).toBeVisible();
+      await expect(gabriel.locator(".card-details")).toHaveAttribute("title", /£15\.0m · now £15\.3m/);
+      const now = gabriel.getByText("now £15.3m", { exact: true });
+      if (width < 768) await expect(now).toBeHidden();
+      else await expect(now).toBeVisible();
+      if (pitch === current) {
+        const saka = current.getByTestId("player-106");
+        await expect(saka.getByText("£10.0m", { exact: true })).toBeVisible();
+        await expect(saka.locator(".card-details")).toHaveAttribute("title", /£10\.0m · now £10\.2m/);
+        if (width < 768) await expect(saka.getByText("now £10.2m", { exact: true })).toBeHidden();
+        else await expect(saka.getByText("now £10.2m", { exact: true })).toBeVisible();
+      }
+      const cards = pitch.locator(".card:not(.add-player-slot)");
+      await expect(cards).toHaveCount(15);
+      const overlaps = await cards.evaluateAll((elements) => {
+        const box = (element: Element) => element.getBoundingClientRect();
+        const meets = (a: DOMRect, b: DOMRect) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+        return elements.flatMap((card) => {
+          const button = card.querySelector(".replace-button");
+          const price = card.querySelector(".card-prices")!;
+          const bounds = box(card);
+          const problems: string[] = [];
+          const content = card.querySelectorAll(".player-title strong, .card-key-info, .player-avatar, .card-corner-icon, .bench-order");
+          const name = card.querySelector(".player-title strong")!;
+          if (name.scrollWidth > name.clientWidth + 1) problems.push("name clipped");
+          if (!box(price).height || box(price).top < box(name).bottom) problems.push("missing price under name");
+          if (price.scrollWidth > price.clientWidth + 1) problems.push("price clipped");
+          for (const item of [price, ...(button ? [button] : [])]) {
+            const b = box(item);
+            if (item === button && (b.width < 24 || b.height < 24)) problems.push(`small button ${b.width}x${b.height}`);
+            if (b.left < bounds.left || b.right > bounds.right || b.bottom > bounds.bottom) problems.push(`${item.className} outside card`);
+            for (const other of [...content, ...(item === button ? [price] : [])]) {
+              if (meets(b, box(other))) problems.push(`${item.className} overlaps ${other.className || other.tagName}`);
+            }
+          }
+          return problems.map((problem) => `${card.getAttribute("data-testid")} ${problem}`);
+        });
+      });
+      expect(overlaps, `${pitch === current ? "Current" : "Proposed"} at ${width}px`).toEqual([]);
+    }
+
+    if (width >= 768) {
+      for (const selector of [".player-title strong", ".card-prices", ".card-key-info"]) {
+        const currentText = await current.getByTestId("player-102").locator(selector).boundingBox();
+        const proposedText = await proposed.getByTestId("player-102").locator(selector).boundingBox();
+        expect(proposedText!.y).toBeCloseTo(currentText!.y, 0);
+      }
+    }
+  }
 });

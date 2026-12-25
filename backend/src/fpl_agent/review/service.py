@@ -1330,6 +1330,13 @@ class ReviewService:
             rec = _record_from_doc(doc["record"])
             self._records[_plan_id(rec.plan)] = rec
             self._cached_review = doc.get("review")
+            if self._cached_review is not None:
+                # Older saved reviews contain Selling prices but no Snapshot prices on the cards.
+                current_prices = {p["id"]: p["now_cost"] for p in rec.snap.bootstrap["elements"]}
+                for name in ("current_team", "plan"):
+                    for group in ("xi", "bench"):
+                        for p in self._cached_review[name][group]:
+                            p.setdefault("current_price", current_prices[p["id"]])
             self._state_run_id = doc.get("run_id")
             self._built_from = doc.get("built_from")
         except (FileNotFoundError, KeyError, TypeError, ValueError):

@@ -36,6 +36,7 @@ class Squad:
             "position": POSITIONS.get(p["element_type"], "?"),
             "club": self.clubs[p["team"]]["short_name"],
             "price": p["now_cost"] if price is None else price,
+            "current_price": p["now_cost"],
             "status": p.get("status", "a"),
             "chance": chance,
             "news": p.get("news", ""),

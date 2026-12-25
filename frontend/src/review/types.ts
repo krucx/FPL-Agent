@@ -8,6 +8,7 @@ export interface Player {
   position: "GK" | "DEF" | "MID" | "FWD";
   club: string;
   price: number;
+  current_price?: number;
   status: string;
   chance: number | null;
   news: string;

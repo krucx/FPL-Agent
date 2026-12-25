@@ -161,6 +161,55 @@ def test_plan_diff_has_transfers_prices_bank_hit_and_comparison(client):
     assert plan["id"]
 
 
+def test_pitch_prices_distinguish_owned_players_and_transfer_targets(tmp_path):
+    players = [
+        dict(p, now_cost={10: 48, 67: 68}.get(p["id"], p["now_cost"]))
+        for p in owned_players(universe()) + [STAR]
+    ]
+    write_data(tmp_path, players)
+    team_path = tmp_path / "team.json"
+    team = json.loads(team_path.read_text())
+    for p in team["players"]:
+        p["selling_price"] = {10: 45, 67: 65}.get(p["id"], p["selling_price"])
+    team_path.write_text(json.dumps(team))
+    client = TestClient(create_app(tmp_path), base_url="http://localhost")
+    original = open_review(client)["plan"]
+
+    edit = client.post(
+        f"/api/plans/{original['id']}/edit", json={"transfer": {"out": 67, "in": 99}}
+    )
+
+    assert edit.status_code == 200, edit.text
+    review = open_review(client)
+    current = {p["id"]: p for p in review["current_team"]["xi"] + review["current_team"]["bench"]}
+    proposed = {p["id"]: p for p in edit.json()["xi"] + edit.json()["bench"]}
+    assert (current[67]["price"], current[67]["current_price"]) == (65, 68)
+    assert 67 not in proposed
+    for pitch in (current, proposed):
+        assert (pitch[10]["price"], pitch[10]["current_price"]) == (45, 48)
+    assert (proposed[99]["price"], proposed[99]["current_price"]) == (65, 65)
+    assert 99 not in current
+    assert edit.json()["bank_after"] == 0
+
+
+def test_saved_review_restores_current_prices_from_its_snapshot(tmp_path):
+    write_data(tmp_path)
+    client = TestClient(create_app(tmp_path), base_url="http://localhost")
+    opened = open_review(client)
+    state_path = tmp_path / "review-state.json"
+    state = json.loads(state_path.read_text())
+    for name in ("current_team", "plan"):
+        for card in state["review"][name]["xi"] + state["review"][name]["bench"]:
+            del card["current_price"]
+    state_path.write_text(json.dumps(state))
+
+    restarted = open_review(TestClient(create_app(tmp_path), base_url="http://localhost"))
+
+    for name in ("current_team", "plan"):
+        for group in ("xi", "bench"):
+            assert restarted[name][group] == opened[name][group]
+
+
 def test_edit_can_choose_a_different_starting_xi_vice_captain(client):
     opened = open_review(client)
     plan = opened["plan"]

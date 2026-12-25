@@ -367,3 +367,38 @@ test("the Replace button opens the modal, which stays open until closed or a pic
   const box = await page.getByRole("dialog", { name: "Replace Gordon" }).boundingBox();
   expect(box).toMatchObject({ x: 0, y: 0, width: 390, height: 800 });
 });
+
+test("the Replace button never overlaps a card's name, points or badges, and keeps a 24px target", async ({ page }) => {
+  await page.route("**/api/review", (route) => route.fulfill({ json: screenshotReview }));
+  await page.route("**/api/players", (route) => route.fulfill({ json: searchIndex }));
+  for (const width of [390, 1280]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto("/?stage=plan");
+    const proposed = page.getByRole("region", { name: "Proposed team" });
+    await expect(proposed.locator(".line").nth(1).locator(".card")).toHaveCount(5); // five-defender row
+    const palmer = proposed.getByTestId("player-115");
+    await expect(palmer.locator(".change-marker")).toHaveCount(1);
+    await expect(palmer.locator(".label-vice")).toHaveCount(1); // two badges on one card
+    const cards = proposed.locator(".card:not(.add-player-slot)");
+    const count = await cards.count();
+    expect(count).toBeGreaterThanOrEqual(15);
+    const overlaps = await cards.evaluateAll((elements) => {
+      const box = (element: Element) => element.getBoundingClientRect();
+      const meets = (a: DOMRect, b: DOMRect) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+      return elements.flatMap((card) => {
+        const button = card.querySelector(".replace-button")!;
+        const b = box(button); const c = box(card);
+        const problems: string[] = [];
+        if (b.width < 24 || b.height < 24) problems.push(`small ${b.width}x${b.height}`);
+        if (b.left < c.left || b.right > c.right || b.bottom > c.bottom) problems.push("outside card");
+        for (const other of card.querySelectorAll(".player-title strong, .card-key-info, .player-avatar, .card-corner-icon, .bench-order")) {
+          if (meets(b, box(other))) problems.push(`${card.getAttribute("data-testid")} overlaps ${other.className || other.tagName}`);
+        }
+        const name = card.querySelector(".player-title strong")!;
+        if (name.scrollWidth > name.clientWidth + 1) problems.push("name clipped");
+        return problems;
+      });
+    });
+    expect(overlaps, `width ${width}`).toEqual([]);
+  }
+});

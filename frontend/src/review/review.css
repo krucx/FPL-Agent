@@ -26,8 +26,8 @@
 .comparison-side .pitch > * { position:relative; z-index:1; }
 .comparison-side .line { flex-wrap:nowrap; justify-content:center; gap:clamp(3px,.4vw,6px); align-items:flex-start; min-height:0; }
 .comparison-side .card { flex:0 1 calc(20% - 3px); width:calc(20% - 3px); max-width:148px; padding:clamp(.1rem,.55vw,.55rem); justify-items:center; align-content:start; text-align:center; }
-.comparison-side .card:not(.add-player-slot) { box-sizing:border-box; container-type:inline-size; display:grid; grid-template-rows:auto 1fr; gap:0; height:76px; padding:0 2px 2px; }
-.comparison-side .card-action { grid-row:2; box-sizing:border-box; min-height:0; padding:0; align-content:center; }
+.comparison-side .card:not(.add-player-slot) { box-sizing:border-box; container-type:inline-size; display:grid; grid-template-rows:auto 1fr auto; gap:0; height:102px; padding:0 2px 2px; }
+.comparison-side .card-action { grid-row:2; margin-top:5px; box-sizing:border-box; min-height:0; padding:0; align-content:center; }
 .comparison-side .card-highlights { grid-row:1; grid-column:1 / -1; display:flex; flex-wrap:nowrap; align-items:center; justify-content:center; gap:2px; min-width:0; min-height:24px; --highlight-size:clamp(13px,28cqw,20px); }
 .comparison-side .card-corner-icon { flex:0 0 auto; display:inline-grid; place-items:center; box-sizing:border-box; width:var(--highlight-size); height:var(--highlight-size); margin:0; padding:0; border:0; border-radius:50%; font-size:calc(var(--highlight-size) * .62); font-weight:750; line-height:1; text-align:center; text-decoration:none; }
 .comparison-side .flag-icon { color:var(--team-label-out-fg); background:var(--team-label-out-bg); cursor:help; }
@@ -162,8 +162,8 @@ button.primary, a.primary { border-radius: .6rem; padding: .55rem 1rem; text-dec
 .edited-plan { padding:.5rem .7rem; border-inline-start:3px solid var(--primary); background:var(--accent); }
 @media (max-width:520px) { .card-replace-search .player-popover { width:100%; } }
 .comparison-side .pitch { overflow:visible; }
-.comparison-side .pitch-row { height:94px; }
-.comparison-side .pitch-row .line { height:78px; min-height:78px; align-items:stretch; }
+.comparison-side .pitch-row { height:120px; }
+.comparison-side .pitch-row .line { height:104px; min-height:104px; align-items:stretch; }
 .comparison-side .pitch-wrap { padding-top:2.25rem; }
 .comparison-side .drag-status { height:auto; min-height:1.3rem; overflow:hidden; line-height:1.05rem; text-overflow:clip; white-space:normal; }
 .comparison-side .bench { gap:6px; }
@@ -190,6 +190,8 @@ button.primary, a.primary { border-radius: .6rem; padding: .55rem 1rem; text-dec
 .plan-chip-choice select:focus-visible { outline:3px solid var(--primary); outline-offset:2px; }
 .plan-chip-delta { font-weight:700; }
 .approve-progress { margin-top: 1rem; }
-.comparison-side .card:not(.add-player-slot) { position:relative; }
-.comparison-side .replace-button { position:absolute; right:1px; bottom:5px; z-index:1; display:grid; place-items:center; box-sizing:border-box; width:24px; height:24px; padding:0; border:1px solid var(--border); border-radius:50%; background:var(--accent); color:var(--foreground); font-size:.8rem; line-height:1; cursor:pointer; }
+.comparison-side .replace-button { position:relative; z-index:1; grid-row:3; margin-top:3px; grid-column:1 / -1; justify-self:end; display:grid; place-items:center; box-sizing:border-box; width:24px; height:24px; margin:0; padding:0; border:1px solid var(--border); border-radius:50%; background:var(--accent); color:var(--foreground); font-size:.8rem; line-height:1; cursor:pointer; }
 .comparison-side .replace-button:hover, .comparison-side .replace-button:focus-visible { border-color:var(--primary); }
+/* Room under the name for one more short line (the price, #223), and a row for the Replace button. */
+@media (max-width:520px) { .comparison-side .card:not(.add-player-slot) { height:112px; } .comparison-side .pitch-row .line { height:114px; min-height:114px; } .comparison-side .pitch-row { height:130px; } }
+@media (max-width:520px) { .comparison-side .pitch { gap:14px; } }

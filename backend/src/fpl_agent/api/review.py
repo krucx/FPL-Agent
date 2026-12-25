@@ -226,6 +226,8 @@ def apply_confirm(body: ApplyRequest, request: Request) -> dict[str, Any]:
         raise HTTPException(422, "Apply needs an explicit confirmation")
     try:
         return _apply(request).confirm(body.plan_id, check_id=body.check_id)
+    except ApprovalBudgetError as e:
+        raise HTTPException(409, {"code": "over_budget", "message": str(e)}) from e
     except (ApplyConflict, ActionBusy) as e:
         raise _conflict(e) from e
     except (FplApiError, StaleSnapshotError) as e:

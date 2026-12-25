@@ -39,7 +39,7 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-const show = () => render(<ApplyStage onChanged={() => undefined} onApprove={() => undefined} />);
+const show = () => render(<ApplyStage onChanged={() => undefined} onApprove={() => undefined} onOverBudget={() => undefined} />);
 const writes = () => calls.filter((call) => call.key === "POST /api/apply/confirm");
 
 test("Apply shows the exact changes and writes only after its own explicit confirmation", async () => {
@@ -128,6 +128,19 @@ test("a difference found by Apply stays on screen, and nothing more can be writt
   const consent = screen.getByRole("checkbox", { name: "I confirm writing these changes to my FPL team" }) as HTMLInputElement;
   expect([consent.disabled, consent.checked]).toEqual([true, false]);
   expect(screen.getByText("Nothing was sent to FPL. Approve the Plan again before Apply.")).toBeTruthy();
+});
+
+test("an over-budget Apply returns to the Plan when live prices change", async () => {
+  const user = userEvent.setup();
+  const onOverBudget = vi.fn();
+  replies["POST /api/apply/confirm"] = () => ({ status: 409, json: {
+    detail: { code: "over_budget", message: "£0.2m over budget: replace players to free at least £0.2m" },
+  } });
+  render(<ApplyStage onChanged={() => undefined} onApprove={() => undefined} onOverBudget={onOverBudget} />);
+  await user.click(await screen.findByRole("checkbox", { name: "I confirm writing these changes to my FPL team" }));
+  await user.click(screen.getByRole("button", { name: "Apply to FPL" }));
+
+  await waitFor(() => expect(onOverBudget).toHaveBeenCalledOnce());
 });
 
 test("Apply reads the server again first and sends nothing when the approved Plan moved", async () => {

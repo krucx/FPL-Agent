@@ -160,7 +160,7 @@ function CurrentStage({ stage, gameweek, run, retrospectives, positions, finishe
   }
   if (stage === "apply") {
     if (!run?.approved) return <Locked message="Approve the Plan before Apply." action="Go to Plan" onAction={() => go("plan")} />;
-    return <ApplyStage key={run.run_id} onChanged={refresh} onApprove={() => go("approval")} />;
+    return <ApplyStage key={run.run_id} onChanged={refresh} onApprove={() => go("approval")} onOverBudget={onAdvanced} />;
   }
   return <RetrospectivePage key={gameweek} gameweek={gameweek} onChanged={onReviewChanged} />;
 }

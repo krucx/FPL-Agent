@@ -640,9 +640,11 @@ class PlanApplier:
         """Read the owner's FPL team; raises ApplyError when it cannot be read."""
         return self.reader.my_team(self.team_id_override)
 
-    def apply(self, plan: Any, *, team: Any, chip: str | None = None) -> ApplyOutcome:
+    def apply(
+        self, plan: Any, *, team: Any, chip: str | None = None, before: SignedInTeam | None = None
+    ) -> ApplyOutcome:
         with self.tracer.start_as_current_span("apply.step") as span:
-            outcome = self._apply(plan, team=team, chip=chip)
+            outcome = self._apply(plan, team=team, chip=chip, before=before)
             span.set_attribute("apply.success", outcome.success)
             span.set_attribute("apply.sent", outcome.sent)
             span.set_attribute("apply.readback", outcome.readback)
@@ -650,11 +652,13 @@ class PlanApplier:
                 span.set_attribute("apply.dry_run", True)
             return outcome
 
-    def _apply(self, plan: Any, *, team: Any, chip: str | None) -> ApplyOutcome:
+    def _apply(
+        self, plan: Any, *, team: Any, chip: str | None, before: SignedInTeam | None
+    ) -> ApplyOutcome:
         if self.dry_run:
             return ApplyOutcome(False, "Dry run: no FPL changes were sent.", record_event=False)
         try:
-            before = self.read_team()
+            before = before if before is not None else self.read_team()
         except ApplyError as error:
             return ApplyOutcome(False, f"{error}. Nothing was sent.", readback="unavailable")
         if not team_differences(plan, before, chip=chip):

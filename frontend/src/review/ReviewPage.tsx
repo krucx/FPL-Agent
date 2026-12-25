@@ -53,7 +53,7 @@ export function ReviewPage({ view, onView, onApproved, onEdited }: { view?: Plan
   const review = waiting ? undefined : reviewQuery.data;
   const plan = review?.plan ?? null;
   const players: SearchPlayer[] = playersQuery.data?.players ?? [];
-  const playersSnapshotTime = playersQuery.data?.snapshot_time ?? null;
+  const pricesAsOf = review?.prices_as_of ?? playersQuery.data?.snapshot_time ?? null;
   const options: Options = optionsQuery.data ?? { gameweek: null, positions: [] };
   const latestRun = runQuery.data ?? null;
   const latestRunState = runQuery.data ? "available"
@@ -197,7 +197,7 @@ export function ReviewPage({ view, onView, onApproved, onEdited }: { view?: Plan
           <p className="muted">Projections use the statistics FPL has published so far; Gameweek {lockedGameweek} is not finished, so its results are not final.</p>
         </>}</div>
         <span className="run-status">{runStatus}</span></header>
-      {playersSnapshotTime && <p className="muted">Prices as of {new Date(playersSnapshotTime).toLocaleString()}</p>}
+      {pricesAsOf && <p className="muted">Prices as of {new Date(pricesAsOf).toLocaleString()}</p>}
       {error && <p role="alert">{error}</p>}
       {notice && <p role="status" className="warnings">{notice}</p>}
       {latestRun?.approved && latestRun.gameweek === review.gameweek && <p role="note" className="muted">This Plan is approved. Editing it withdraws the Approval; approve it and Apply again. A team already applied on FPL is not changed until you Apply again.</p>}

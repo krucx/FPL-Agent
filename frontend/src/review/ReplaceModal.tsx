@@ -39,7 +39,7 @@ export function ReplaceModal({ outgoing, plan, players, insights, onPick, onClos
     return players.filter((candidate) => candidate.position === POSITION_NAME[outgoing.position] && (!squad.has(candidate.id) || candidate.id === originalOutgoing?.id));
   }, [originalOutgoing?.id, outgoing.position, plan.bench, plan.xi, players]);
   const clubs = useMemo(() => [...new Set(pool.map((candidate) => candidate.club_code))].sort(), [pool]);
-  const projected = (candidate: SearchPlayer) => insights[candidate.id]?.projected_points ?? candidate.projected_points ?? -Infinity;
+  const projected = (candidate: SearchPlayer) => insights[candidate.id]?.projected_points ?? -Infinity;
   const metric: Record<Sort, (candidate: SearchPlayer) => number> = { projected, form: (candidate) => insights[candidate.id]?.form ?? -Infinity, price: cost };
   const rows = useMemo(() => {
     const filtered = pool.filter((candidate) => (!club || candidate.club_code === club) && (!maxPrice || cost(candidate) <= Math.round(Number(maxPrice) * 10)) && (!available || (available === "Available") === (candidate.availability === "Available")));
@@ -75,7 +75,7 @@ export function ReplaceModal({ outgoing, plan, players, insights, onPick, onClos
               <dl className="replace-stats">
                 <div><dt className="sr-only">Price</dt><dd><strong>{money(price)}</strong>{price !== now && <small className="replace-now"> now {money(now)}</small>}</dd></div>
                 <div><dt className="sr-only">Form</dt><dd>Form {info ? info.form.toFixed(1) : "–"}</dd></div>
-                <div><dt className="sr-only">Projected points</dt><dd>{info ? info.projected_points.toFixed(1) : candidate.projected_points?.toFixed(1) ?? "–"} pts</dd></div>
+                <div><dt className="sr-only">Projected points</dt><dd>{info ? `${info.projected_points.toFixed(1)} pts` : "–"}</dd></div>
                 <div><dt className="sr-only">Ownership</dt><dd>{info ? `${info.ownership.toFixed(1)}%` : "–"}</dd></div>
               </dl>
               <ol className="replace-fixtures" aria-label="Next fixtures">{(info?.fixtures ?? []).map((fixture, index) => <li key={index} className={`fdr-${fixture.difficulty}`} title={`Gameweek ${fixture.gameweek}, difficulty ${fixture.difficulty} of 5`}>{fixture.opponent} ({fixture.home ? "H" : "A"})</li>)}</ol>

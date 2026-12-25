@@ -156,3 +156,11 @@ test("stays open on a click inside, picks a player, and closes on the button or 
   await user.keyboard("{Escape}");
   expect(onClose).toHaveBeenCalledTimes(2);
 });
+
+test("a player without insights never shows the players-index projection under the Projected label", () => {
+  const { dialog } = open(vi.fn(), vi.fn(), [...players, sp(48, "No Insight", "CHE", "Midfielder", 5.0, { projected_points: 8.4 })]);
+  const row = within(dialog).getByRole("option", { name: /No Insight/ });
+  expect(row.textContent).not.toContain("8.4");
+  expect(within(row).getByText("Projected points").nextElementSibling?.textContent).toBe("–");
+  expect(names(dialog).at(-1)).toBe("No Insight");
+});

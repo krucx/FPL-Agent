@@ -871,6 +871,57 @@ def test_a_cold_review_is_saved_once_and_reopens_from_the_saved_state(client, mo
     assert open_review(reopened) == body
 
 
+def test_a_review_saved_without_derived_fields_is_filled_once_from_its_own_snapshot(
+    client, tmp_path, monkeypatch
+):
+    """A state written by an older version lacks newer view fields; they are added from the
+    record's own Snapshot, keeping the owner's edits and Approval, and stored (not per read)."""
+    plan = open_review(client)["plan"]
+    incoming = plan["xi"][0]["id"]
+    edited = client.post(f"/api/plans/{plan['id']}/edit", json={"captain": incoming}).json()
+    assert client.post(f"/api/plans/{edited['id']}/approve").status_code == 200
+    complete = open_review(client)
+    path = tmp_path / "review-state.json"
+    doc = json.loads(path.read_text())
+    del doc["review"]["replacement_insights"]
+    path.write_text(json.dumps(doc))
+
+    monkeypatch.setattr("fpl_agent.review.service.make_plan", _no_recompute)
+    reopened = TestClient(create_app(tmp_path), base_url="http://localhost")
+    body = open_review(reopened)
+
+    assert body["replacement_insights"] == complete["replacement_insights"]
+    assert body["replacement_insights"][str(incoming)]["fixtures"]
+    assert body["plan"] == complete["plan"]
+    assert body["plan"]["id"] == edited["id"] and body["plan"]["edited_by_owner"] is True
+    assert body["plan"]["captain"]["id"] == incoming
+    assert reopened.post(f"/api/plans/{edited['id']}/edit", json={"undo": True}).status_code == 200
+    assert "replacement_insights" in json.loads(path.read_text())["review"]
+    # Stored: later opens do not compute it again.
+    monkeypatch.setattr("fpl_agent.review.service.replacement_insights", _no_recompute)
+    assert "replacement_insights" in open_review(
+        TestClient(create_app(tmp_path), base_url="http://localhost")
+    )
+
+
+def test_a_backfill_can_fill_a_field_on_the_plans_players_without_changing_the_plan_id(
+    client, tmp_path, monkeypatch
+):
+    import fpl_agent.review.service as service
+
+    plan_id = open_review(client)["plan"]["id"]
+    step = service.Backfill(
+        lambda review: "tag" not in review["plan"]["xi"][0],
+        lambda review, sq: [p.__setitem__("tag", len(sq.players)) for p in review["plan"]["xi"]],
+    )
+    monkeypatch.setattr(service, "BACKFILLS", [*service.BACKFILLS, step])
+
+    body = open_review(TestClient(create_app(tmp_path), base_url="http://localhost"))
+
+    assert body["plan"]["id"] == plan_id
+    assert all(p["tag"] for p in body["plan"]["xi"])
+
+
 def _no_recompute(*_args, **_kwargs):
     raise AssertionError("a saved review reopens without recomputing the Plan")
 

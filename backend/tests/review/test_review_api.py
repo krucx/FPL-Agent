@@ -192,22 +192,58 @@ def test_pitch_prices_distinguish_owned_players_and_transfer_targets(tmp_path):
     assert edit.json()["bank_after"] == 0
 
 
-def test_saved_review_restores_current_prices_from_its_snapshot(tmp_path):
-    write_data(tmp_path)
+def test_an_older_edited_approved_review_gets_current_prices_from_its_snapshot(tmp_path):
+    players = [
+        dict(p, now_cost={10: 48, 67: 68}.get(p["id"], p["now_cost"]))
+        for p in owned_players(universe()) + [STAR]
+    ]
+    write_data(tmp_path, players)
+    team_path = tmp_path / "team.json"
+    team = json.loads(team_path.read_text())
+    for p in team["players"]:
+        p["selling_price"] = {10: 45, 67: 65}.get(p["id"], p["selling_price"])
+    team_path.write_text(json.dumps(team))
+    finish_run(tmp_path, SnapshotStore(tmp_path).latest(), lambda: TEST_NOW)
     client = TestClient(create_app(tmp_path), base_url="http://localhost")
-    opened = open_review(client)
+    original = open_review(client)["plan"]
+    edited = client.post(
+        f"/api/plans/{original['id']}/edit", json={"transfer": {"out": 67, "in": 99}}
+    ).json()
+    approved = client.post(f"/api/plans/{edited['id']}/approve")
+    assert approved.status_code == 200, approved.text
+    complete = open_review(client)
     state_path = tmp_path / "review-state.json"
     state = json.loads(state_path.read_text())
+
+    def strip(node):
+        if isinstance(node, dict):
+            node.pop("current_price", None)
+            for value in node.values():
+                strip(value)
+        elif isinstance(node, list):
+            for value in node:
+                strip(value)
+
     for name in ("current_team", "plan"):
-        for card in state["review"][name]["xi"] + state["review"][name]["bench"]:
-            del card["current_price"]
+        strip(state["review"][name])
     state_path.write_text(json.dumps(state))
 
-    restarted = open_review(TestClient(create_app(tmp_path), base_url="http://localhost"))
+    restarted_client = TestClient(create_app(tmp_path), base_url="http://localhost")
+    restarted = open_review(restarted_client)
 
-    for name in ("current_team", "plan"):
-        for group in ("xi", "bench"):
-            assert restarted[name][group] == opened[name][group]
+    assert restarted["current_team"] == complete["current_team"]
+    assert restarted["plan"] == complete["plan"]
+    assert restarted["plan"]["id"] == edited["id"]
+    assert restarted["plan"]["edited_by_owner"] is True
+    cards = restarted["current_team"]["xi"] + restarted["current_team"]["bench"]
+    assert {p["id"]: (p["price"], p["current_price"]) for p in cards}[67] == (65, 68)
+    plan_cards = restarted["plan"]["xi"] + restarted["plan"]["bench"]
+    assert {p["id"]: p["current_price"] for p in plan_cards}[99] == 65
+    assert (
+        restarted_client.post(f"/api/plans/{edited['id']}/edit", json={"undo": True}).status_code
+        == 200
+    )
+    assert restarted_client.post(f"/api/plans/{original['id']}/approve").status_code == 200
 
 
 def test_edit_can_choose_a_different_starting_xi_vice_captain(client):

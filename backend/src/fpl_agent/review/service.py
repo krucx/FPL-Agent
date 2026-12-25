@@ -150,7 +150,39 @@ def top_level_backfill(name: str) -> Backfill:
     )
 
 
-BACKFILLS: list[Backfill] = [top_level_backfill(name) for name in DERIVED_VIEW_FIELDS]
+def _fill_current_prices(node: Any, sq: Squad) -> None:
+    """Set `current_price` on every player card (a dict with an id and a price) under `node`."""
+    if isinstance(node, dict):
+        if "price" in node and "position" in node:
+            player = sq.players.get(node.get("id"))
+            if player is not None and "current_price" not in node:
+                node["current_price"] = player["now_cost"]
+        for value in node.values():
+            _fill_current_prices(value, sq)
+    elif isinstance(node, list):
+        for value in node:
+            _fill_current_prices(value, sq)
+
+
+def _needs_current_prices(review: dict[str, Any]) -> bool:
+    cards = [
+        *review.get("current_team", {}).get("xi", []),
+        *review.get("current_team", {}).get("bench", []),
+        *review.get("plan", {}).get("xi", []),
+        *review.get("plan", {}).get("bench", []),
+    ]
+    return any("current_price" not in card for card in cards)
+
+
+def _backfill_current_prices(review: dict[str, Any], sq: Squad) -> None:
+    for name in ("current_team", "plan"):
+        _fill_current_prices(review.get(name), sq)
+
+
+BACKFILLS: list[Backfill] = [
+    *(top_level_backfill(name) for name in DERIVED_VIEW_FIELDS),
+    Backfill(_needs_current_prices, _backfill_current_prices),
+]
 
 
 def load_team(path: Path) -> tuple[Team, int | None, int | None]:

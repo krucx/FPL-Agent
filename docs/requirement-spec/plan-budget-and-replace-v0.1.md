@@ -62,4 +62,12 @@ Adds **Bank**, **Selling price** and **Bank after** to [../GLOSSARY.md](../GLOSS
 
 ## Tickets
 
-Listed after the owner approves the breakdown.
+Target branch `integration/plan-budget`. Owner-approved breakdown:
+
+| Issue | Ticket | Blocked by |
+|---|---|---|
+| #223 | Plan cards show each player's price (P1-P3) | None |
+| #224 | Edit the Plan below budget, approve only within it (B1-B6) | None |
+| #225 | Replacement modal opened from a ⇄ button on each card and from Add player (R1-R5, R7) | None |
+| #226 | Apply re-checks the Bank at live prices (B7) | #224 |
+| #227 | Replacement modal shows whether each player fits the Bank (R6) | #224, #225 |
